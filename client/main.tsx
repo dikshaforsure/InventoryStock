@@ -87,12 +87,11 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
       <section aria-labelledby="item">
         <h2 id="item">{item.item}</h2>
         <p>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</p>
-        <label>Calculator mode
-          <select value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
-            <option value="cartons">Cartons and loose units</option>
-            <option value="units">Loose units only</option>
-          </select>
-        </label>
+        <label htmlFor="calculator-mode">Calculator mode</label>
+        <select id="calculator-mode" value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
+          <option value="cartons">Cartons and loose units</option>
+          <option value="units">Loose units only</option>
+        </select>
         <div className="operands">
           {draft.mode === 'cartons' && <label>Cartons
             <input ref={cartonsInput} inputMode="numeric" value={draft.cartons}

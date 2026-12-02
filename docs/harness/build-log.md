@@ -120,3 +120,5 @@ Independent read-only reviewer `/root/h1_review` returned PASS with no blockers.
 ### H1-B gate
 
 FR-04, NFR-03 and the local portions of AC-04, AC-06 and AC-13. Save raw operands and semantic focus in one IndexedDB generation. Hold the write transaction open and check that local confirmation is absent, then allow commit and verify exact reload. Abort a later write and verify that the previous complete generation survives. Use an external Playwright init script to control the transaction and inspect local state.
+
+Initial candidate `c65c9769ed4b6bc1302fd4aba6b84bdfd9d48631`: build, seed and unit exited 0. Browser suite exited 1 before exercising the save because the calculator label included the select's options and conflicted with the loose units field. Repair 1 associates the select with its own text label. Failed report `.local/h1-c65c976.json` SHA-256 `6b7c82fb3250d30bedb6dbd26ce31c89acfb07ef7540d7d1e3a114b2d0c8bbca`.
