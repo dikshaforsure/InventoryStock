@@ -83,3 +83,22 @@ The committed column hashes exact Git blob bytes at 82dc5e9. Candidate entries h
 | docs/harness/checkpoint.md | 1324003044d058221f6bd0bc02106c4f9e900fa36f82e8fe92051ae44ddeec98 | c14ec271b69a21eb38c7cab72a0e7e2a5bb7e6afe712cc86cfd81c86af412ea4 |
 | docs/harness/decisions.md | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d |
 | docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
+
+## Owner approval receipt
+
+On December 3, 2026 the project owner explicitly approved D-08 for SPEC.md SHA-256 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 and D-09 for PLAN.md SHA-256 82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07. The decision register records each scope and the deferral of D-02 and D-04 through D-07. D-10 remains open.
+
+The approval record is uncommitted on main at 19ae0db3f02534d256125ae407b19d486c492097. Git status and inline Python SHA-256 verification confirmed a clean checkout at entry, exact approved fingerprints, and three unstaged harness document edits. Product implementation verification is 0 of 20.
+
+The committed column hashes exact blobs at the approval-record base. The candidate column hashes exact local bytes. For the build-log candidate only, replace the 64 hexadecimal digits of its designated self-digest in this latest manifest with 64 ASCII zeroes before hashing. Preserve all prior entries verbatim.
+
+| File | Committed SHA-256 | Candidate SHA-256 |
+|---|---|---|
+| AGENTS.md | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 |
+| PLAN.md | 82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07 | 82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07 |
+| SPEC.md | 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 | 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 |
+| docs/harness/approval-policy.md | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 |
+| docs/harness/build-log.md | f13dbc426e6707250e9a41dce026d87c4dd24967fda0746482ebf1d817f7467f | ffe82cfbe9e69596b43755a751b90f2f9f7e8a5fe2b4c78caa61cba4058dff1f |
+| docs/harness/checkpoint.md | c14ec271b69a21eb38c7cab72a0e7e2a5bb7e6afe712cc86cfd81c86af412ea4 | 15bbf110ec169e023014bdc5043852f270f4ceb125cd67e9f606d951a2f9c9dd |
+| docs/harness/decisions.md | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d | 7cb349aeecb2f0ebc16e8a8cd61da979861900a4431978c95342a86b74570937 |
+| docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
