@@ -102,3 +102,11 @@ The committed column hashes exact blobs at the approval-record base. The candida
 | docs/harness/checkpoint.md | c14ec271b69a21eb38c7cab72a0e7e2a5bb7e6afe712cc86cfd81c86af412ea4 | 15bbf110ec169e023014bdc5043852f270f4ceb125cd67e9f606d951a2f9c9dd |
 | docs/harness/decisions.md | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d | 7cb349aeecb2f0ebc16e8a8cd61da979861900a4431978c95342a86b74570937 |
 | docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
+
+## H1 entry and H1-A gate
+
+The project owner granted D-10 on December 3, 2026. Entry was clean at `95fb2fcf69295aba1146ec2358e2933f397c64c2`. Exact-byte SHA-256 checks matched D-08 and D-09 before product changes. See the decision register for scope and both digests.
+
+H1-A covers FR-02 and the preview portion of AC-02. Run `npm run build`, `npm run db:seed` twice, `npm run test:unit` and `npm run test:browser -- -g H1-A` with an isolated PostgreSQL database in `DATABASE_URL` and an installed Playwright browser. The fixture is one stocktake, shelf and item, expected 30 and frozen pack size 12. The browser must show 27 for two cartons and three loose units. The displayed and stored official quantities must remain blank.
+
+Environment setup: sandboxed npm initially returned ENOTCACHED, PostgreSQL startup failed to create a restricted token, and Vite and the unit worker returned spawn EPERM. Registry download and the isolated PostgreSQL startup succeeded with command approval. Node's in-process unit runner with type stripping passed (exit 0). The local fixture was seeded successfully (exit 0). These are developmental checks.
