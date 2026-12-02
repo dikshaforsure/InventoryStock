@@ -7,11 +7,19 @@ try {
   await pool.query(await readFile(new URL('../db/001-stocktake.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/002-private-checkpoints.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/003-checkpoint-history.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../db/004-h1-integration.sql', import.meta.url), 'utf8'));
+  await pool.query(`
+    INSERT INTO catalog_item (id, pack_size)
+    VALUES ('training-cones', 12)
+    ON CONFLICT (id) DO NOTHING
+  `);
   await pool.query(`
     INSERT INTO stocktake_item
-      (id, stocktake, shelf, item, expected_quantity, frozen_pack_size)
-    VALUES ('fixture-item', 'Equipment room', 'Shelf A', 'Training cones', 30, 12)
-    ON CONFLICT (id) DO NOTHING
+      (id, stocktake, shelf, item, expected_quantity, frozen_pack_size, catalog_item_id)
+    SELECT 'fixture-item', 'Equipment room', 'Shelf A', 'Training cones', 30, pack_size, id
+    FROM catalog_item WHERE id = 'training-cones'
+    ON CONFLICT (id) DO UPDATE SET catalog_item_id = EXCLUDED.catalog_item_id
+    WHERE stocktake_item.catalog_item_id IS NULL
   `);
   await pool.query(`
     INSERT INTO count_assignment (tenant_id, user_id, item_id)

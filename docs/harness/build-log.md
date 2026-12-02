@@ -142,3 +142,13 @@ Independent read-only reviewer `/root/h1_review` returned PASS. Binary diff from
 ### H1-D gate
 
 FR-04, FR-06, NFR-03 and restoration/branch portions of AC-04, AC-06 and AC-13. Use two isolated authenticated browser contexts. Create and acknowledge A's draft. In B, choose the exact acknowledged generation, then verify its item, mode, raw operands and semantic focus. Save a child source, advance both sources independently and read both final heads and A's original parent.
+
+### H1-D · PASS
+
+Clean candidate `ac80d763d6688c9dbf090f7be1d5346a840d7a06`. Build, fresh PostgreSQL fixture, unit (1/1) and Playwright (5/5) exited 0. Both heads independently reached generation 2, the original parent remained readable, and an older publication returned 409. The additional H1-C request with an invalid prerequisite receipt returned 409. Report `.local/h1-ac80d76.json` SHA-256 `6bac5de575c2c1da05206b6af3f4176cc1b40226ccfe8e54cfc377de568b4265`.
+
+Independent read-only reviewer `/root/h1_review` returned PASS. Binary diff from H1-C candidate SHA-256 `0de80931d4cf9f1ce643d4f106e27e963630b075684017bd4d0a7e2be606af7a`. Reviewer verified exact parent/history, source separation, stale-generation rejection, executable proof and both approved fingerprints.
+
+### H1-E and H1-01 gates
+
+FR-02, FR-04, FR-06, FR-09, NFR-03 and AC-02, AC-04, AC-06, AC-09, AC-13 in the H1 scope. Run the full H1 browser suite, unit tests, build and repeatable seed on one clean revision. In two isolated contexts, distinguish blank from zero, change the catalog pack size, retain the frozen pack size, disconnect A and save a new local generation. B must restore acknowledged preview 27 and edit it to 28. Verify the untransferred A generation stays local while disconnected, both private heads survive, unrelated identities cannot access either head, and PostgreSQL returns NULL official quantity and zero Record events. Use separate read-only review on the same final candidate.

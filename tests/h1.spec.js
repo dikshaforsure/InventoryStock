@@ -142,6 +142,10 @@ test('H1-C · AC-06/09 · publication waits for its receipt and reads stay priva
   const saved = await (await page.request.get(path)).json();
   expect(saved).toMatchObject({ source: head.source, generation: 1, cartons: '2', loose: '3' });
 
+  await expectPrivateHeads(playwright, [head]);
+});
+
+async function expectPrivateHeads(playwright, heads) {
   for (const actor of ['otherUser', 'otherTenant']) {
     const other = await playwright.request.newContext({
       baseURL: 'http://127.0.0.1:4173',
@@ -150,12 +154,15 @@ test('H1-C · AC-06/09 · publication waits for its receipt and reads stay priva
     try {
       expect((await other.get('/api/item')).status()).toBe(200);
       expect(await (await other.get('/api/checkpoints?userId=counter&tenantId=north')).json()).toEqual([]);
-      expect((await other.get(path + '?userId=counter&tenantId=north')).status()).toBe(404);
+      for (const head of heads) {
+        const path = `/api/checkpoints/${head.source}/${head.generation}?userId=counter&tenantId=north`;
+        expect((await other.get(path)).status()).toBe(404);
+      }
     } finally {
       await other.dispose();
     }
   }
-});
+}
 
 test('H1-C · AC-09 · the production artifact cannot use fixture authentication', async ({ playwright }) => {
   const production = await playwright.request.newContext({
@@ -260,5 +267,93 @@ test('H1-D · AC-04/06/13 · restore an exact parent and advance two independent
     expect(await readSynced(a, aHead)).toMatchObject({ loose: '5' });
   } finally {
     await bProfile.close();
+  }
+});
+
+test('H1-E and H1-01 · AC-02/04/06/09/13 · offline handoff leaves official quantity and Record events untouched', async ({
+  page: a, browser, playwright,
+}) => {
+  const bProfile = await browser.newContext({
+    baseURL: 'http://127.0.0.1:4173', extraHTTPHeaders: fixtureHeaders(),
+  });
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  try {
+    const b = await bProfile.newPage();
+    await a.goto('/');
+    await expect(a.getByRole('heading', { name: 'Training cones' })).toBeVisible();
+    await expect(a.getByLabel('Preview')).toBeEmpty();
+    await cartonsInput(a).fill('0');
+    await expect(a.getByLabel('Preview')).toHaveText('0');
+    await expect(a.getByLabel('Official quantity')).toBeEmpty();
+
+    await cartonsInput(a).fill('2');
+    await looseInput(a).fill('3');
+    await expect(a.getByLabel('Preview')).toHaveText('27');
+    await saveLocal(a);
+    const parent = await syncLocal(a);
+    expect(parent.generation).toBe(1);
+
+    const catalogChange = await pool.query("UPDATE catalog_item SET pack_size = 20 WHERE id = 'training-cones'");
+    expect(catalogChange.rowCount).toBe(1);
+    await a.context().setOffline(true);
+    await looseInput(a).fill('04');
+    await expect(a.getByLabel('Preview')).toHaveText('28');
+    await saveLocal(a);
+    await a.getByRole('button', { name: 'Sync saved draft' }).click();
+    await expect(a.getByRole('status', { name: 'Device sync' })).toHaveText(
+      'Could not sync this draft. It is saved on this device.',
+    );
+
+    await b.goto('/');
+    await expect(b.getByText('Expected quantity 30 · 12 units per carton')).toBeVisible();
+    await expect(b.getByLabel('Preview')).toBeEmpty();
+    await openSynced(b, parent);
+    await expect(b.getByRole('heading', { name: 'Training cones' })).toBeVisible();
+    await expect(cartonsInput(b)).toHaveValue('2');
+    await expect(looseInput(b)).toHaveValue('3');
+    await expect(looseInput(b)).toBeFocused();
+    await expect(b.getByLabel('Preview')).toHaveText('27');
+    await looseInput(b).fill('4');
+    await expect(b.getByLabel('Preview')).toHaveText('28');
+    await saveLocal(b);
+    const child = await syncLocal(b);
+    expect(child.source).not.toBe(parent.source);
+    expect(child.generation).toBe(1);
+    expect(await readSynced(b, child)).toMatchObject({ parent, cartons: '2', loose: '4' });
+    await expect(looseInput(a)).toHaveValue('04');
+
+    const whileDisconnected = await (await b.request.get('/api/checkpoints')).json();
+    expect(whileDisconnected.filter(head => head.source === parent.source)).toEqual([
+      { ...parent, itemId: 'fixture-item' },
+    ]);
+    expect(await readSynced(b, parent)).toMatchObject({ cartons: '2', loose: '3' });
+    const unpublished = await b.request.get(`/api/checkpoints/${parent.source}/2`);
+    expect(unpublished.status()).toBe(404);
+
+    await a.context().setOffline(false);
+    const aHead = await syncLocal(a);
+    expect(aHead).toEqual({ source: parent.source, generation: 2 });
+    const finalHeads = await (await b.request.get('/api/checkpoints')).json();
+    expect(finalHeads.filter(head => [parent.source, child.source].includes(head.source))).toEqual(
+      expect.arrayContaining([{ ...aHead, itemId: 'fixture-item' }, { ...child, itemId: 'fixture-item' }]),
+    );
+    expect(await readSynced(b, aHead)).toMatchObject({ cartons: '2', loose: '04', parent: null });
+    expect(await readSynced(b, child)).toMatchObject({ cartons: '2', loose: '4', parent });
+    await expectPrivateHeads(playwright, [aHead, child]);
+    await expect(a.getByLabel('Official quantity')).toBeEmpty();
+    await expect(b.getByLabel('Official quantity')).toBeEmpty();
+
+    const { rows } = await pool.query(`
+      SELECT item.official_quantity, item.frozen_pack_size, catalog.pack_size AS catalog_pack_size,
+             (SELECT count(*)::integer FROM record_event) AS record_events
+      FROM stocktake_item AS item JOIN catalog_item AS catalog ON catalog.id = item.catalog_item_id
+      WHERE item.id = 'fixture-item'
+    `);
+    expect(rows).toEqual([{
+      official_quantity: null, frozen_pack_size: 12, catalog_pack_size: 20, record_events: 0,
+    }]);
+  } finally {
+    await bProfile.close();
+    await pool.end();
   }
 });
