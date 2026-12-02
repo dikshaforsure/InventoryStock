@@ -20,6 +20,27 @@ Show local confirmation only after the transaction commits and remote availabili
 
 The proposed trusted-profile lease permits cached reads, private drafts, and queued recordings for up to 24 hours. Setup, resolution, and review remain online. Revalidate identity, session, assignment, and status before reconnect uploads. Fence old workers during account changes and reject their late responses. Revocation locks data once known. A disconnected device cannot learn revocation immediately. Clear private memory on sign-out and resolve pending work explicitly. The proposed 30-day server windows and deletion policy require approval. Retain sole-copy pending drafts until acknowledged, deliberately discarded, or subject to an approved deletion rule. Quota failure preserves visible input and shows failure. Eviction, clearing, or deletion can destroy the sole copy. See the [decision register](docs/harness/decisions.md) for pending policy choices.
 
+## Proposed H1 handoff boundary (D-03 open)
+
+B may resume the last coherent server-acknowledged checkpoint. Changes never transferred from disconnected A cannot be recovered remotely under this proposal. If the organizers require this, request a separate scope decision before promising a transfer mechanism. In the editor show “Saved on this device” after the IndexedDB transaction commits and “Synced and available on other devices” only after the service acknowledges the exact coherent generation. Neither confirmation creates a Record event.
+
+## Compatibility and consistency
+
+Inspect the schema version before opening a checkpoint for edits. Read supported versions directly or migrate a known older version transactionally with its dependent local data. On failure abort the migration, retain the last readable checkpoint and pending outbox, and require a compatible client or retry. An older client encountering an unknown newer schema preserves the bytes and prevents lossy saves or publication. Prompt for a compatible update. Test a newer checkpoint on an older client and interrupt migration before commit.
+
+A count snapshot at cursor C includes every accepted change through C and none after C. Obtain both in one consistent database read. Pull strictly after C and verify the batch continues from the expected cursor for that count. Apply a contiguous batch and advance its cursor in one local transaction. A gap or expired cursor triggers an authorized fresh snapshot and rebase. An aborted apply retains the prior cursor. Snapshot replacement preserves pending commands and private branches. Test by racing a write with snapshot acquisition, interrupting a pull, and comparing B’s final rows and cursor with the service at quiescence.
+
+## Resuming a private workflow
+
+| Current status | Permitted recovery after current access checks |
+|---|---|
+| Open | Resume the private step. Compare changed rows before recording a draft against the reviewed revision. |
+| Submitted | Show submitted revision and review actions allowed by role. Keep an authorized owner's invalidated draft private and inspectable, outside the submission. |
+| Returned | Show the return reason. Revalidate assignment, row revision and correction step. Present stale inputs for an explicit decision. |
+| Approved | Open the immutable report. Keep any retained authorized draft separate. Restoring it cannot edit or reopen the approved count. |
+
+Exercise the same paused variance-reason draft against all four states. Assert its disposition, displayed revision, focus or explained fallback, and allowed commands.
+
 ## Functional and quality requirements
 
 | ID | Requirement | Gate |
@@ -46,17 +67,17 @@ The proposed trusted-profile lease permits cached reads, private drafts, and que
 |---|---|
 | AC-01 | Create and assign a count. Change the catalog and confirm baseline and pack size stay frozen. Deny an unassigned user. |
 | AC-02 | Preview 27 from two cartons of 12 and three loose against 30. Record to obtain variance −3. Blank, zero, negative, and fractional inputs follow distinct validation rules. |
-| AC-03 | Block missing counts, unexplained variances, and open conflicts. Return with reason, correct, resubmit, and approve the exact eligible revision. Reject stale approval. |
+| AC-03 | Block missing counts, unexplained variances, and open conflicts. Return with reason, correct, resubmit, and approve the exact eligible revision. Reject stale approval. Reopen the same paused private draft in Open, Submitted, Returned and Approved, and assert the four recovery outcomes specified above. |
 | AC-04 | Restore raw inputs, selected row, calculator mode, logical focus/caret, private step, filter, sort, anchor, and Back destination. Exercise narrow/wide layouts, closure and forced termination. Verify blank is distinct from zero and the official row stays unchanged. |
 | AC-05 | Reopen a warmed profile offline and persist two edits through restart. A fresh offline profile explains the bootstrap requirement. Exercise expiry, reconnect validation, and revocation once applicable. |
 | AC-06 | Delay local commit and remote acknowledgment separately. A only confirms committed generations. B sees the last acknowledged coherent generation. Resume that exact source, then independently advance A and B. Both heads survive. Delay prerequisite shared changes and verify coherent publication. |
 | AC-07 | Merge independent rows. Deliver two competing explicit recordings in both orders. Keep both and resolve against the current version. Reject stale resolution. Reads and private drafts create no competing observation. |
 | AC-08 | Drop responses after Record, Resolve, and review commands. Check original IDs, identical retry, changed payload rejection, concurrent duplicate handling, and a single database effect. An absent receipt stays unknown. Expired execution windows cannot be replayed automatically. |
 | AC-09 | Deny direct private reads across users/tenants. Test revocation, downgrade, switching, sign-out and old-worker fencing. A previously valid checkpoint cannot grant current access. |
-| AC-10 | Advance seven days, expire session and cursor, change a row, and retire the selected item. Reauthenticate, rebase, retain permitted pending work, and explain the fallback. Exercise checkpoint expiry, failed migration, and browser-data clearing. |
+| AC-10 | Advance seven days, expire session and cursor, change a row, and retire the selected item. Reauthenticate, rebase, retain permitted pending work, and explain the fallback. Exercise checkpoint expiry, unsupported newer schemas, interrupted migration, and browser-data clearing. Verify a failed migration preserves the last readable checkpoint and outbox. |
 | AC-11 | Inject quota failure, local transaction abort, and missing remote acknowledgment. Keep visible input and show truthful status and retry. |
 | AC-12 | Proposed targets are p95 ≤2 s warmed editable restore and ≤5 s foreground convergence with 500 lines, 100 pending edits, and a 100 ms network round trip for convergence. Thirty samples are exploratory. Use at least 200 runs per reported device/browser/scenario for pilot p95 and disclose failures. |
-| AC-13 | Repeat and reorder delivery, interrupt pull before cursor commit, duplicate a tab, and suspend a stale owner. Verify final rows, cursor, receipts, branch generations, and no stale writes. |
+| AC-13 | Repeat and reorder delivery, interrupt pull before cursor commit, duplicate a tab, and suspend a stale owner. Race snapshot acquisition with a write. Compare the recovered rows and cursor on B to the authoritative snapshot at quiescence. Verify receipts, independent branch generations, and no stale writes. |
 | AC-14 | Run tenant and role checks across snapshot, journal, private checkpoint, conflict, receipt, and session APIs. Exercise cache isolation and CSRF controls. Inspect logs for leaked fixture secrets or drafts. |
 | AC-15 | Complete counting and resolution by keyboard on a narrow layout. Verify focus, readable save announcements, and a diagnostic event without draft content. |
 
@@ -64,25 +85,25 @@ The proposed trusted-profile lease permits cached reads, private drafts, and que
 
 Every row is mapped. Design status applies only to the stated scope. No product implementation is verified. See the [task plan](PLAN.md) for task gates and evidence.
 
-| ID | Challenge item | Design status | Acceptance | Task |
-|---|---|---|---|---|
-| O1 | State capture | Complete | AC-04 | H1-01 |
-| O2 | State synchronization | Partial | AC-06, AC-08, AC-13 | H3-01, H5-02 |
-| O3 | Conflict resolution | Partial | AC-07, AC-08 | H3-02 |
-| O4 | Cross-device recovery | Partial | AC-06, AC-10 | H1-01, H5-02 |
-| O5 | Offline/online transition | Partial | AC-05, AC-09 | H2-01, H5-01 |
-| O6 | Unfinished workflow restoration | Partial | AC-03, AC-04, AC-08, AC-10 | H4-01, H4-02, H5-02 |
-| S1 | UI position | Complete | AC-04 | H1-01 |
-| S2 | Unsaved work | Partial | AC-04, AC-06, AC-10 | H1-01, H5-02 |
-| S3 | Workflow stage | Partial | AC-03, AC-08 | H4-02 |
-| S4 | Selected components | Complete | AC-04, AC-10 | H1-01, H5-02 |
-| S5 | Temporary calculations | Complete | AC-02, AC-04 | H1-01 |
-| S6 | Navigation state | Complete | AC-04 | H4-01 |
-| S7 | Permissions | Partial | AC-09, AC-14 | H5-01 |
-| S8 | Partially completed actions | Partial | AC-08 | H3-01, H3-02, H4-02, H5-02 |
-| I1 | Device switching | Complete | AC-06 | H1-01 |
-| I2 | Network disconnection | Partial | AC-05, AC-06 | H2-01 |
-| I3 | Browser closure | Complete | AC-04 | H2-01 |
-| I4 | Tab switching | Complete | AC-13 | H2-01 |
-| I5 | Application crashes | Complete | AC-04, AC-13 | H2-01 |
-| I6 | Returning after days | Partial | AC-10 | H5-02 |
+| ID | Challenge item | Design status | Requirements | Acceptance | Tasks | Planned proof |
+|---|---|---|---|---|---|---|
+| O1 | State capture | Complete | FR-04, NFR-03 | AC-04, AC-06, AC-13 | H1-B, H2-01 | Abort around local commit and compare whole generations. |
+| O2 | State synchronization | Partial | FR-06, FR-08, NFR-03 | AC-06, AC-08, AC-13 | H3-01, H5-02 | Race snapshot and write, interrupt pull, then compare B’s rows and cursor. |
+| O3 | Conflict resolution | Partial | FR-07, FR-08 | AC-07, AC-08 | H3-02 | Permute recordings, retry resolution and count effects. |
+| O4 | Cross-device recovery | Partial | FR-04, FR-06, FR-10 | AC-04, AC-06, AC-10 | H1-D, H1-E, H5-02 | Restore the chosen acknowledged branch and exclude A’s never-transferred edit. |
+| O5 | Offline/online transition | Partial | FR-05, FR-09, NFR-01 | AC-05, AC-09, AC-11 | H2-01, H5-01 | Compare warm and cold offline launches and validate before draining. |
+| O6 | Unfinished workflow restoration | Partial | FR-03, FR-04, FR-08, FR-10 | AC-03, AC-04, AC-08, AC-10 | H4-01, H4-02, H5-02 | Restore paused work across all four statuses and reconcile pending commands. |
+| S1 | UI position | Complete | FR-04 | AC-04 | H1-D, H1-E | Assert visible row, focused field and valid selection at both widths. |
+| S2 | Unsaved work | Partial | FR-04, FR-06, FR-09 | AC-04, AC-06, AC-09 | H1-B, H1-C, H1-E, H4-01 | Restore raw fields and partial reason text, deny cross-user reads and query official row. |
+| S3 | Workflow stage | Partial | FR-03, FR-04, FR-10 | AC-03, AC-04, AC-10 | H4-02, H5-02 | Inspect private editor step and current server state independently. |
+| S4 | Selected components | Complete | FR-04, FR-10 | AC-04, AC-10 | H1-D, H5-02 | Rename, reorder and remove selected item. Check stable ID or safe parent. |
+| S5 | Temporary calculations | Complete | FR-02, FR-04 | AC-02, AC-04 | H1-A, H1-B, H1-E | Check frozen operands, blank versus zero, preview and untouched official row. |
+| S6 | Navigation state | Complete | FR-04 | AC-04 | H4-01 | Use Back after handoff and compare filter, sort and selection. |
+| S7 | Permissions | Partial | FR-09, NFR-04 | AC-09, AC-14 | H5-01 | Deny direct reads and writes after revocation or tenant switch. |
+| S8 | Partially completed actions | Partial | FR-08, NFR-03 | AC-08, AC-13 | H3-01, H3-02, H4-02, H5-02 | Drop responses and retry across receipt expiry. Inspect database effect counts. |
+| I1 | Device switching | Complete | FR-06 | AC-06 | H1-E, H6-01 | Repeat isolated profile handoff on physical laptop and tablet. |
+| I2 | Network disconnection | Partial | FR-05, FR-06, NFR-01 | AC-05, AC-06, AC-11 | H2-01 | Disconnect A only. Compare local 28 and acknowledged 27 before reconnection. |
+| I3 | Browser closure | Complete | FR-04, FR-05 | AC-04, AC-05 | H2-01 | Normally close all windows and reopen same persistent profile offline. |
+| I4 | Tab switching | Complete | FR-04, NFR-03 | AC-04, AC-13 | H2-01 | Switch live tabs, duplicate, suspend and resume. Assert both routes and fenced saves. |
+| I5 | Application crashes | Complete | FR-04, NFR-03 | AC-04, AC-13 | H2-01 | Kill process after save confirmation and recover exact durable generation. |
+| I6 | Returning after days | Partial | FR-09, FR-10, NFR-03 | AC-09, AC-10, AC-13 | H5-02 | Advance seven days and check reauthentication, snapshot rebase and draft disposition. |

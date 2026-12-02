@@ -18,3 +18,5 @@ One designated writer owns shared changes. A different reviewer uses read-only a
 Allow the initial evaluation plus two bounded automatic repair attempts per task failure across sessions. Keep failed evidence and the attempt count. Escalate immediately if a repair requires a consequential decision. Preserve a regression case when the suite missed the defect. Record improvements in the build log with the original failure, change, and measured or observed effect.
 
 Keep fault controls external to production and verify their absence from the production artifact. Label proposed performance targets separately from measured samples. Use the methodology in SPEC.md for published pilot timing.
+
+Independent review requires a separate read-only session. Supply the exact base and candidate diff, specification fingerprint, task scope, and executable evidence. Record session identity, candidate identity, findings, and disposition. An implementation agent cannot review its own work. Missing product evidence leaves the product gate unverified.
