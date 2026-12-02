@@ -11,7 +11,7 @@ Judging weights are **T** Technical Implementation 25%, **I** Innovation & Origi
 | H0-01 | — | FR-01–FR-10, NFR-01–NFR-05 | AC-01–AC-15 | S, T | Git and Markdown audit. Check exact manifest, statuses, dependencies, IDs, decisions and coverage. See checkpoint. |
 | H1-A | H0-01 | FR-02 | AC-02 | I, T, U | Scaffold the React/TypeScript/Vite client and Node.js/TypeScript/Express service, minimal PostgreSQL configuration, migration and repeatable seed, unit runner and Playwright setup. One stocktake, shelf and item: expected 30, frozen pack size 12. Enter 2 cartons and 3 loose units in the minimal editor. Assert preview 27 and blank official quantity. Preview portion only. Fixture identities provide no production authentication proof. |
 | H1-B | H1-A | FR-04, NFR-03 | AC-04, AC-06, AC-13 | T, I | Local portions only. Preserve raw inputs and focus. Delay or abort the IndexedDB transaction around commit. Assert “Saved on this device” only after commit and reload exactly one complete generation. |
-| H1-C | H1-B | FR-06, FR-09 | AC-06, AC-09 | T, I | Publication and access portions only. Delay prerequisite acknowledgment and verify no premature publication. Acknowledge only the exact eligible generation, distinct from local confirmation. Deny other users and tenants both listing and direct private reads at the server. |
+| H1-C | H1-B | FR-06, FR-09 | AC-06, AC-09 | T, I | Publication and access portions only. Delay prerequisite acknowledgment and verify no premature publication. Acknowledge only the exact eligible generation, distinct from local confirmation. Authorize from a verified server-side principal. Treat client-supplied user and tenant IDs as untrusted input and never as proof of identity. In the test environment, use isolated users and tenants to verify that forged IDs grant neither listing nor direct private reads. Exclude any test-only authentication adapter from the production build so it cannot be enabled there. This gate provides checkpoint authorization evidence. Production OIDC integration is outside this proof. |
 | H1-D | H1-C | FR-04, FR-06, NFR-03 | AC-04, AC-06, AC-13 | U, I | Restoration and branch portions only. B selects the acknowledged parent and restores item, calculator mode, raw operands and semantic focus. Save B as a child branch. Advance both sources independently and assert both heads survive. |
 | H1-E | H1-D | FR-02, FR-04, FR-06, FR-09, NFR-03 | AC-02, AC-04, AC-06, AC-09, AC-13 | I, T, P, U | Integrate the preceding partial proofs in two isolated profiles. Compare blank versus zero, alter catalog pack size, keep disconnected A’s new edits local while B resumes acknowledged 27. Check server isolation, independent branch heads, and database quantity and event count. |
 | H1-01 | H1-E | FR-02, FR-04, FR-06, FR-09, NFR-03 | AC-02, AC-04, AC-06, AC-09, AC-13 | I, T, P, U | Single stop/go milestone. Review all five subtask proofs on the same candidate revision. B restores acknowledged preview 27 and edits it to 28. A and B retain independent private branches. Query the database for blank official quantity and zero Record events. |
@@ -30,9 +30,9 @@ H1-A may begin only when all five conditions hold. The task table lists technica
 
 1. H0-01 passed its document gate.
 2. D-03 was approved by the project owner on December 3, 2026. B can restore the last coherent server-acknowledged checkpoint while A is disconnected. Never-transferred changes are unavailable to B and locally confirmed changes survive only on A until transfer, subject to local storage survival. Stronger organizer requirements require a separate scope and architecture decision.
-3. D-08 is open. The owner must separately approve the exact SPEC.md SHA-256.
-4. D-09 is open. The owner must separately approve the exact PLAN.md SHA-256.
-5. D-10 is open. The owner must explicitly authorize H1-A through H1-E and H1-01 against both approved fingerprints.
+3. D-08 requires explicit project-owner approval of the exact SPEC.md SHA-256.
+4. D-09 requires explicit project-owner approval of the exact PLAN.md SHA-256.
+5. D-10 requires the project owner to explicitly authorize H1-A through H1-E and H1-01, referencing both approved fingerprints.
 
 ## Phase boundaries and approval
 

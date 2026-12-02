@@ -62,3 +62,24 @@ Independent read-only reviewer /root/candidate_review inspected the exact candid
 | docs/harness/checkpoint.md | ab1506bd2ac2a3c3f93493c953a4107fe8a730ee9e9d9d95ccaec572860ede11 | 1324003044d058221f6bd0bc02106c4f9e900fa36f82e8fe92051ae44ddeec98 |
 | docs/harness/decisions.md | 88752b0325752d2618e34dda8e62ec2f858710abe3cc1122d26f28156c5f4ac6 | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d |
 | docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
+
+## Approval-readiness audit
+
+The previously audited candidate was committed as 82dc5e93ef66fcaf4be6f705da3b67e1cdae2d5b on main. Its parent is fbd2fb8e7617ceba3a47d6f3442ed940fa195337. Git diff --name-only between those commits lists the five expected approval-candidate documents. Git cat-file blob and inline Python SHA-256 checks matched all eight committed documents to the prior candidate manifest, including the build log under its self-digest convention. HEAD and working-tree checks found the expected clean checkout at entry. The prior PLAN and SPEC fingerprints matched.
+
+The current uncommitted candidate updates PLAN.md, docs/harness/checkpoint.md and docs/harness/build-log.md. Git status --porcelain --untracked-files=all and git diff --check HEAD plus inline Python assertions verified the authorized paths, 20 requirement mappings, references, judging weights, approval conditions, H1-C proof, checkpoint, links, historical prefix and manifest. These document checks exited 0. Product implementation evidence remains zero.
+
+Independent read-only reviewer /root/candidate_review returned PASS for binary diff SHA-256 48541515b2bf3ed09d5a1f74a8803414d55e40ff0575ac30d9658754bbafc5ea. The reviewer independently verified approval prerequisites, H1-C principal and isolation proof, the checkpoint, the historical prefix and both manifests, with no blocking findings. After review, the writer clarified the earlier revision label in the checkpoint, recorded this receipt and reran the audit.
+
+The committed column hashes exact Git blob bytes at 82dc5e9. Candidate entries hash exact working-tree bytes. For the latest build-log candidate self-digest only, zero the 64 ASCII hexadecimal digits of its designated row before hashing. Require exactly one latest row and preserve all historical bytes verbatim.
+
+| File | Committed SHA-256 | Candidate SHA-256 |
+|---|---|---|
+| AGENTS.md | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 |
+| PLAN.md | 358e7ef4717d7d8360eaa1747f5bf25e19deaefba382446e33c68ea7be4bd4ea | 82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07 |
+| SPEC.md | 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 | 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 |
+| docs/harness/approval-policy.md | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 |
+| docs/harness/build-log.md | bda5a7192c0fbbaa6ba7c1900526d242966403d34190e89367df019c9f284926 | 17e604d31aa365c0995514d377e0cdb9ebe8f4a2f00cc0c91e5ebeca833a4302 |
+| docs/harness/checkpoint.md | 1324003044d058221f6bd0bc02106c4f9e900fa36f82e8fe92051ae44ddeec98 | c14ec271b69a21eb38c7cab72a0e7e2a5bb7e6afe712cc86cfd81c86af412ea4 |
+| docs/harness/decisions.md | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d |
+| docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
