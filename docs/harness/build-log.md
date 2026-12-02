@@ -162,3 +162,22 @@ Blank and zero rendered distinctly. The live catalog pack size changed to 20 and
 Independent read-only reviewer `/root/h1_review` returned PASS for H1-E and H1-01 with no blockers. Exact binary diff SHA-256 `3ca1b847d8a37b9e0f8304aa242f5c8fdfeca8b46e1da0e50c9684e0c978ac25` from H1-D and `840a2c2074269115ee9abe6691ffcd1233b2baa74904c7c4fe5f1ad861222a32` from H1 entry. Reviewer verified all six browser results, artifact separation, both approved digests, and the database quantities, Record event count, and independent heads in a read-only transaction.
 
 D-10 ends at H1-01. Await separate project-owner authorization before H2 or any later implementation, deployment or publication.
+
+## December 3, 2026 D-04 owner approval receipt
+
+The project owner approved [D-04 offline lease rights and duration](decisions.md#d-04-offline-lease-rights-and-duration) on December 3, 2026. The approval covers a 24-hour, server-authoritative offline lease, locking and preserving pending work on expiry, and online reauthentication and server-side revalidation before eligible work can synchronize. D-05 and D-06 remain deferred. H2-01 requires separate project-owner authorization.
+
+Entry checks found a clean Windows checkout in E:\SpectoV on main at 7b4b89b56d41e3f6ec9cb9644b42c50ede2d12f3. Its local origin/main and GitHub's live main matched HEAD, with zero commits ahead or behind. Working-tree bytes matched the committed D-08 and D-09 approval fingerprints. H1-01 remains the last verified product milestone.
+
+This documentation candidate is unstaged. The audit checks the exact three-file diff, the historical build-log byte prefix, and both approved fingerprints. The committed column hashes exact Git blobs at the entry revision. The candidate column hashes exact working-tree bytes. To verify the build-log candidate, replace only the 64 hexadecimal digits of its candidate self-digest in the table below with 64 ASCII zeroes. Hash the complete resulting file, including all prior receipts and the final newline. Require exactly one build-log row in this receipt.
+
+| File | Committed SHA-256 | Candidate SHA-256 |
+|---|---|---|
+| AGENTS.md | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 |
+| PLAN.md | 82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07 | 82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07 |
+| SPEC.md | 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 | 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 |
+| docs/harness/approval-policy.md | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 |
+| docs/harness/build-log.md | b690e00cbe568156cd7e33d38d2cec3edb2b590a75e37609702e4fdfd3608a98 | f71f3a06df5f80153c3a86c1f453e857e178f40589e8614f9dfb5e3dcc572076 |
+| docs/harness/checkpoint.md | 275bc0b843f436889eafcd394677921090205e73ef901da3be55fcb3c4bfc0d7 | 8e9a8572546ab2159e110fb86a9f09efc75ed03c3ad217941f9a6abf83658ced |
+| docs/harness/decisions.md | 69b1e4a510d6025a67d61d254bb612243cf393dba755c120e59e4f6095f9a158 | 3fa0394efc66647dbd63c48fc219decb41d6c8fc1e8b1f28758dbb5a91e66580 |
+| docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
