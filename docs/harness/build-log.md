@@ -122,3 +122,13 @@ Independent read-only reviewer `/root/h1_review` returned PASS with no blockers.
 FR-04, NFR-03 and the local portions of AC-04, AC-06 and AC-13. Save raw operands and semantic focus in one IndexedDB generation. Hold the write transaction open and check that local confirmation is absent, then allow commit and verify exact reload. Abort a later write and verify that the previous complete generation survives. Use an external Playwright init script to control the transaction and inspect local state.
 
 Initial candidate `c65c9769ed4b6bc1302fd4aba6b84bdfd9d48631`: build, seed and unit exited 0. Browser suite exited 1 before exercising the save because the calculator label included the select's options and conflicted with the loose units field. Repair 1 associates the select with its own text label. Failed report `.local/h1-c65c976.json` SHA-256 `6b7c82fb3250d30bedb6dbd26ce31c89acfb07ef7540d7d1e3a114b2d0c8bbca`.
+
+### H1-B · PASS
+
+Clean candidate `db0a4466cc3ef63c2e713e9918d753e438c829cc`. Build, seed, unit (1/1), and direct Playwright CLI (2/2, H1-A and H1-B) exited 0 in the H1-A environment. Held writes did not confirm. Commit restored exact operands and caret. A later aborted overwrite left one complete generation. Report `.local/h1-db0a446.json` SHA-256 `97784755a341c1d42f2ec06de94b509756f04175089dd4100a205412adf6d6cf`.
+
+Independent read-only reviewer `/root/h1_review` returned PASS. Exact binary diff from H1-A candidate SHA-256 `dd5902d2978e7c93b04b8fd5f6690a0e0f6183a0f7bc5716fe6855ea603765fe`. Reviewer verified original failure, corrected source, executable proof, clean candidate and both approved digests.
+
+### H1-C gate
+
+FR-06, FR-09 and checkpoint portions of AC-06 and AC-09. Hold the authenticated prerequisite receipt response after local commit and assert zero publications until release. Verify the returned checkpoint source and generation, and reject cross-account and cross-tenant list and direct reads with forged claims. Exercise the built production entry point with fixture credentials and inspect `dist` for the test adapter. Production OIDC is outside this proof.

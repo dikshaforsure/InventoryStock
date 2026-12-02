@@ -1,4 +1,8 @@
 import { defineConfig } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { fixtureHeaders, initializeSessions } from './tests/fixture-auth.mjs';
+
+initializeSessions(randomUUID);
 
 export default defineConfig({
   testDir: './tests',
@@ -8,10 +12,10 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     channel: process.env.H1_BROWSER_CHANNEL || undefined,
+    extraHTTPHeaders: fixtureHeaders(),
   },
-  webServer: {
-    command: 'npm start',
-    url: 'http://127.0.0.1:4173',
-    reuseExistingServer: false,
-  },
+  webServer: [
+    { command: 'node tests/serve.mjs', url: 'http://127.0.0.1:4173', reuseExistingServer: false },
+    { command: 'node dist/server/start.js', env: { PORT: '4174' }, url: 'http://127.0.0.1:4174', reuseExistingServer: false },
+  ],
 });

@@ -1,0 +1,157 @@
+import express, { type Request } from 'express';
+import type { Pool } from 'pg';
+import { fileURLToPath } from 'node:url';
+
+export type Principal = { tenantId: string; userId: string };
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const assignedItem = `
+  FROM stocktake_item AS item
+  JOIN count_assignment AS assignment ON assignment.item_id = item.id
+  WHERE assignment.tenant_id = $1 AND assignment.user_id = $2
+`;
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+function positiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
+}
+
+function textField(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && !value.includes('\0') &&
+    Buffer.from(value, 'utf8').toString('utf8') === value;
+}
+
+function checkpointFrom(input: unknown) {
+  const { schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose, focus } = record(input);
+  if (schemaVersion !== 1 || !textField(itemId) || !itemId || !positiveInteger(itemVersion) ||
+      typeof source !== 'string' || !uuid.test(source) || !positiveInteger(generation) ||
+      (mode !== 'cartons' && mode !== 'units') || !textField(cartons) || !textField(loose)) return null;
+
+  const { field, start, end } = record(focus);
+  const operand = field === 'loose' ? loose : field === 'cartons' && mode === 'cartons' ? cartons : null;
+  if (focus !== null && (operand === null || typeof start !== 'number' || typeof end !== 'number' ||
+      !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > operand.length)) return null;
+
+  return {
+    schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose,
+    focus: focus === null ? null : { field, start, end },
+  };
+}
+
+export function createApp(pool: Pool, authenticate: (request: Request) => Principal | null = () => null) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use('/api', (request, response, next) => {
+    response.set('Cache-Control', 'no-store');
+    const principal = authenticate(request);
+    if (!principal) {
+      response.sendStatus(401);
+      return;
+    }
+    response.locals.principal = principal;
+    next();
+  }, express.json({ limit: '16kb' }));
+
+  app.get('/api/item', async (_request, response) => {
+    const { tenantId, userId }: Principal = response.locals.principal;
+    const { rows } = await pool.query(`
+      SELECT item.id, item.stocktake, item.shelf, item.item, item.expected_quantity,
+             item.frozen_pack_size, item.official_quantity, item.revision
+      ${assignedItem} ORDER BY item.id LIMIT 1
+    `, [tenantId, userId]);
+    if (!rows[0]) {
+      response.sendStatus(404);
+      return;
+    }
+    response.json({ ...rows[0], scope: JSON.stringify([tenantId, userId]) });
+  });
+
+  app.post('/api/item-ack', async (request, response) => {
+    const { tenantId, userId }: Principal = response.locals.principal;
+    const { itemId, itemVersion } = record(request.body);
+    if (!textField(itemId) || !positiveInteger(itemVersion)) {
+      response.sendStatus(400);
+      return;
+    }
+    const { rows } = await pool.query(`
+      INSERT INTO item_acknowledgment (tenant_id, user_id, item_id, item_revision)
+      SELECT $1, $2, item.id, item.revision
+      ${assignedItem} AND item.id = $3 AND item.revision = $4
+      ON CONFLICT (tenant_id, user_id, item_id, item_revision)
+      DO UPDATE SET item_revision = EXCLUDED.item_revision
+      RETURNING receipt
+    `, [tenantId, userId, itemId, itemVersion]);
+    if (!rows[0]) {
+      response.sendStatus(409);
+      return;
+    }
+    response.json(rows[0]);
+  });
+
+  app.put('/api/checkpoints', async (request, response) => {
+    const { tenantId, userId }: Principal = response.locals.principal;
+    const { checkpoint: input, receipt } = record(request.body);
+    const checkpoint = checkpointFrom(input);
+    if (!checkpoint || typeof receipt !== 'string' || !uuid.test(receipt)) {
+      response.sendStatus(400);
+      return;
+    }
+    const { rows } = await pool.query(`
+      INSERT INTO private_checkpoint (tenant_id, user_id, source, generation, item_id, state)
+      SELECT $1, $2, $3, $4, item.id, $5
+      ${assignedItem} AND item.id = $6 AND item.revision = $7
+      AND EXISTS (
+        SELECT 1 FROM item_acknowledgment
+        WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND item_revision = $7 AND receipt = $8
+      )
+      ON CONFLICT (tenant_id, user_id, source)
+      DO UPDATE SET generation = EXCLUDED.generation, state = EXCLUDED.state
+      WHERE private_checkpoint.item_id = EXCLUDED.item_id
+      AND (private_checkpoint.generation < EXCLUDED.generation OR
+           (private_checkpoint.generation = EXCLUDED.generation AND private_checkpoint.state = EXCLUDED.state))
+      RETURNING source, generation
+    `, [
+      tenantId, userId, checkpoint.source, checkpoint.generation, JSON.stringify(checkpoint),
+      checkpoint.itemId, checkpoint.itemVersion, receipt,
+    ]);
+    if (!rows[0]) {
+      response.sendStatus(409);
+      return;
+    }
+    response.json(rows[0]);
+  });
+
+  app.get('/api/checkpoints', async (_request, response) => {
+    const { tenantId, userId }: Principal = response.locals.principal;
+    const { rows } = await pool.query(`
+      SELECT source, generation, item_id AS "itemId" FROM private_checkpoint
+      WHERE tenant_id = $1 AND user_id = $2 ORDER BY source
+    `, [tenantId, userId]);
+    response.json(rows);
+  });
+
+  app.get('/api/checkpoints/:source/:generation', async (request, response) => {
+    const { tenantId, userId }: Principal = response.locals.principal;
+    const { source } = request.params;
+    const generation = Number(request.params.generation);
+    if (!uuid.test(source) || !positiveInteger(generation)) {
+      response.sendStatus(404);
+      return;
+    }
+    const { rows } = await pool.query(`
+      SELECT state FROM private_checkpoint
+      WHERE tenant_id = $1 AND user_id = $2 AND source = $3 AND generation = $4
+    `, [tenantId, userId, source, generation]);
+    if (!rows[0]) {
+      response.sendStatus(404);
+      return;
+    }
+    response.json(rows[0].state);
+  });
+
+  app.use(express.static(fileURLToPath(new URL('../client', import.meta.url))));
+  return app;
+}

@@ -4,6 +4,8 @@ export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus |
 export type Checkpoint = Draft & {
   schemaVersion: 1;
   itemId: string;
+  itemVersion: number;
+  source: string;
   generation: number;
 };
 
@@ -41,7 +43,9 @@ export async function readCheckpoint(key: string): Promise<Checkpoint | undefine
   }
 }
 
-export async function writeCheckpoint(key: string, itemId: string, draft: Draft): Promise<Checkpoint> {
+export async function writeCheckpoint(
+  key: string, itemId: string, itemVersion: number, draft: Draft,
+): Promise<Checkpoint> {
   const database = await openDatabase();
   try {
     const transaction = database.transaction(storeName, 'readwrite');
@@ -53,7 +57,11 @@ export async function writeCheckpoint(key: string, itemId: string, draft: Draft)
         transaction.abort();
         return;
       }
-      saved = { ...draft, itemId, schemaVersion: 1, generation: (read.result?.generation ?? 0) + 1 };
+      saved = {
+        ...draft, itemId, itemVersion, schemaVersion: 1,
+        source: read.result?.source ?? crypto.randomUUID(),
+        generation: (read.result?.generation ?? 0) + 1,
+      };
       store.put(saved, key);
     };
     await transactionDone(transaction);

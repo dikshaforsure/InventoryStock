@@ -12,7 +12,21 @@ type Item = {
   expected_quantity: number;
   frozen_pack_size: number;
   official_quantity: number | null;
+  revision: number;
+  scope: string;
 };
+
+function localKey(item: Item) {
+  return JSON.stringify([item.scope, item.id]);
+}
+
+async function sendJson(url: string, method: string, data: unknown) {
+  const response = await fetch(url, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  if (!response.ok) throw new Error('Request failed');
+  return response.json();
+}
 
 function App() {
   const [loaded, setLoaded] = useState<{ item: Item; checkpoint?: Checkpoint }>();
@@ -25,7 +39,7 @@ function App() {
         return response.json() as Promise<Item>;
       })
       .then(async item => {
-        const checkpoint = await readCheckpoint(item.id);
+        const checkpoint = await readCheckpoint(localKey(item));
         setLoaded({ item, checkpoint });
       })
       .catch(() => setError('Could not load the count sheet or recover its draft.'));
@@ -42,6 +56,9 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
   });
   const [status, setStatus] = useState(initial ? 'Saved on this device' : '');
   const [saving, setSaving] = useState(false);
+  const [local, setLocal] = useState(initial);
+  const [remoteStatus, setRemoteStatus] = useState('');
+  const [syncing, setSyncing] = useState(false);
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
   const focus = useRef<Focus | null>(initial?.focus ?? null);
@@ -63,6 +80,7 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
     edit.current += 1;
     setStatus('');
+    setRemoteStatus('');
     setDraft(current => ({ ...current, [field]: value }));
   }
 
@@ -70,13 +88,38 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     const revision = edit.current;
     setSaving(true);
     setStatus('');
+    setRemoteStatus('');
     try {
-      await writeCheckpoint(item.id, item.id, { ...draft, focus: focus.current });
+      const checkpoint = await writeCheckpoint(localKey(item), item.id, item.revision, {
+        ...draft, focus: focus.current,
+      });
+      setLocal(checkpoint);
       if (revision === edit.current) setStatus('Saved on this device');
     } catch {
       setStatus('Could not save on this device. Your inputs are still here.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function sync() {
+    if (!local) return;
+    const revision = edit.current;
+    setSyncing(true);
+    setRemoteStatus('');
+    try {
+      const { receipt } = await sendJson('/api/item-ack', 'POST', {
+        itemId: local.itemId, itemVersion: local.itemVersion,
+      });
+      const acknowledged = await sendJson('/api/checkpoints', 'PUT', { checkpoint: local, receipt });
+      if (acknowledged.source !== local.source || acknowledged.generation !== local.generation) {
+        throw new Error('Checkpoint acknowledgment did not match');
+      }
+      if (revision === edit.current) setRemoteStatus('Synced and available on other devices');
+    } catch {
+      if (revision === edit.current) setRemoteStatus('Could not sync this draft. It is saved on this device.');
+    } finally {
+      setSyncing(false);
     }
   }
 
@@ -94,13 +137,13 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
         </select>
         <div className="operands">
           {draft.mode === 'cartons' && <label>Cartons
-            <input ref={cartonsInput} inputMode="numeric" value={draft.cartons}
+            <input ref={cartonsInput} inputMode="numeric" maxLength={128} value={draft.cartons}
               onChange={event => change('cartons', event.target.value)}
               onFocus={event => rememberFocus('cartons', event.currentTarget)}
               onBlur={event => rememberFocus('cartons', event.currentTarget)} />
           </label>}
           <label>Loose units
-            <input ref={looseInput} inputMode="numeric" value={draft.loose}
+            <input ref={looseInput} inputMode="numeric" maxLength={128} value={draft.loose}
               onChange={event => change('loose', event.target.value)}
               onFocus={event => rememberFocus('loose', event.currentTarget)}
               onBlur={event => rememberFocus('loose', event.currentTarget)} />
@@ -110,8 +153,12 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
         </dl>
-        <button type="button" disabled={saving} onClick={save}>Save draft on this device</button>
+        <button type="button" disabled={saving || syncing} onClick={save}>Save draft on this device</button>
         <p role="status" aria-label="Device save">{status}</p>
+        <button type="button" disabled={!local || !status.startsWith('Saved') || syncing} onClick={sync}>
+          Sync saved draft
+        </button>
+        <p role="status" aria-label="Device sync">{remoteStatus}</p>
       </section>
     </main>
   );
