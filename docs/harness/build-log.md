@@ -152,3 +152,13 @@ Independent read-only reviewer `/root/h1_review` returned PASS. Binary diff from
 ### H1-E and H1-01 gates
 
 FR-02, FR-04, FR-06, FR-09, NFR-03 and AC-02, AC-04, AC-06, AC-09, AC-13 in the H1 scope. Run the full H1 browser suite, unit tests, build and repeatable seed on one clean revision. In two isolated contexts, distinguish blank from zero, change the catalog pack size, retain the frozen pack size, disconnect A and save a new local generation. B must restore acknowledged preview 27 and edit it to 28. Verify the untransferred A generation stays local while disconnected, both private heads survive, unrelated identities cannot access either head, and PostgreSQL returns NULL official quantity and zero Record events. Use separate read-only review on the same final candidate.
+
+### H1-E and H1-01 · PASS
+
+All five subtask proofs ran on the same clean candidate `f66cd178c157f4025b2129ffb8ffba01b884f85c`. Windows, Node 22.16.0, PostgreSQL 17 on loopback, Edge 158.0.4370.45 headless, Playwright 1.65.2. Gates: `npm run build`, `npm run db:seed` twice against fresh fixture database `h1_f66cd17_30124`, `npm run test:unit` and `node node_modules/@playwright/test/cli.js test --reporter=list,json`. All commands exited 0. The unit suite passed 1/1 and the browser suite passed 6/6 with zero skipped, unexpected or flaky results. Build bound the browser to the compiled client and server. Both approved SHA-256s and clean status were checked on the candidate. Report `.local/h1-f66cd17.json` SHA-256 `5688ad786c7a77a55b315d17770547785f0f853b839e121e041152b54c54c43c`.
+
+Blank and zero rendered distinctly. The live catalog pack size changed to 20 and the frozen size was 12. While A was disconnected, its newly saved raw operand `04` did not publish. B resumed A's acknowledged preview 27, edited it to 28, and saved its own private child with raw operand `4`. After A explicitly synced again, both heads survived and unauthorized fixture identities could not list or read them. The final read-only PostgreSQL query returned NULL official quantity and zero Record events.
+
+Independent read-only reviewer `/root/h1_review` returned PASS for H1-E and H1-01 with no blockers. Exact binary diff SHA-256 `3ca1b847d8a37b9e0f8304aa242f5c8fdfeca8b46e1da0e50c9684e0c978ac25` from H1-D and `840a2c2074269115ee9abe6691ffcd1233b2baa74904c7c4fe5f1ad861222a32` from H1 entry. Reviewer verified all six browser results, artifact separation, both approved digests, and the database quantities, Record event count, and independent heads in a read-only transaction.
+
+D-10 ends at H1-01. Await separate project-owner authorization before H2 or any later implementation, deployment or publication.

@@ -9,7 +9,7 @@
 | H1 entry revision | Clean main at 95fb2fcf69295aba1146ec2358e2933f397c64c2, the committed D-08 and D-09 record. |
 | H0 and D-03 | H0 document corrections passed. D-03 approved by the project owner on December 3, 2026. B resumes the last coherent server-acknowledged checkpoint. Never-transferred edits remain local to disconnected A while its storage survives. |
 | Authorization | D-10 authorizes sequential H1-A through H1-E and the H1-01 stop/go gate, bound to the exact D-08 and D-09 fingerprints. See the [decision register](decisions.md). |
-| Last verified candidate | H1-A through H1-D passed on ac80d763d6688c9dbf090f7be1d5346a840d7a06. See the build log for proof and independent review. |
-| Next action | Implement H1-E and verify the five H1 proofs together at H1-01. |
+| Last verified candidate | H1-A through H1-E and H1-01 passed on the same clean product revision f66cd178c157f4025b2129ffb8ffba01b884f85c. See the build log for executable proof and independent review. |
+| Next action | Stop at H1-01 and await separate project-owner authorization before H2 or any later implementation, deployment or publication. |
 
-H1-01 remains pending. Final proofs must be repeated on the same clean candidate revision.
+H1-01 is complete. The approved SPEC.md and PLAN.md fingerprints match.
