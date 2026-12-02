@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import pg from 'pg';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fixtureHeaders } from './fixture-auth.mjs';
 
 test('H1-A · AC-02 · carton preview leaves official quantity blank', async ({ page }) => {
@@ -90,7 +91,7 @@ test('H1-B · AC-04/06/13 · local confirmation follows one complete generation'
   }));
   expect(head).toEqual([{
     schemaVersion: 1, itemId: 'fixture-item', itemVersion: 1, source: expect.any(String),
-    generation: 1, mode: 'cartons',
+    generation: 1, mode: 'cartons', parent: null,
     cartons: '02', loose: '003', focus: { field: 'loose', start: 1, end: 3 },
   }]);
 });
@@ -121,6 +122,14 @@ test('H1-C · AC-06/09 · publication waits for its receipt and reads stay priva
   try {
     expect(publications).toBe(0);
     await expect(page.getByRole('status', { name: 'Device sync' })).toBeEmpty();
+    const withoutReceipt = await page.request.put('/api/checkpoints', { data: {
+      checkpoint: {
+        schemaVersion: 1, itemId: 'fixture-item', itemVersion: 1, source: randomUUID(),
+        generation: 1, mode: 'cartons', cartons: '2', loose: '3', parent: null, focus: null,
+      },
+      receipt: randomUUID(),
+    } });
+    expect(withoutReceipt.status()).toBe(409);
     expect(await (await page.request.get('/api/checkpoints')).json()).toEqual([]);
   } finally {
     release();
@@ -163,5 +172,93 @@ test('H1-C · AC-09 · the production artifact cannot use fixture authentication
     const content = await readFile(join(file.parentPath, file.name), 'utf8');
     expect(content).not.toContain('x-spectov-test-session');
     expect(content).not.toContain('authenticateFixture');
+  }
+});
+
+function cartonsInput(page) {
+  return page.getByLabel('Cartons', { exact: true });
+}
+
+function looseInput(page) {
+  return page.getByLabel('Loose units', { exact: true });
+}
+
+async function saveLocal(page) {
+  await page.getByRole('button', { name: 'Save draft on this device' }).click();
+  await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+}
+
+async function syncLocal(page) {
+  const published = page.waitForResponse(response =>
+    response.url().endsWith('/api/checkpoints') && response.request().method() === 'PUT' && response.ok());
+  await page.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(page.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  return (await published).json();
+}
+
+async function openSynced(page, ref) {
+  await page.getByRole('button', { name: 'Find drafts' }).click();
+  await page.getByRole('button', { name: `Open synced draft ${ref.source.slice(0, 8)} · save ${ref.generation}` }).click();
+}
+
+async function readSynced(page, ref) {
+  const response = await page.request.get(`/api/checkpoints/${ref.source}/${ref.generation}`);
+  expect(response.status()).toBe(200);
+  return response.json();
+}
+
+test('H1-D · AC-04/06/13 · restore an exact parent and advance two independent sources', async ({ page: a, browser }) => {
+  const bProfile = await browser.newContext({ baseURL: 'http://127.0.0.1:4173', extraHTTPHeaders: fixtureHeaders() });
+  try {
+    const b = await bProfile.newPage();
+    await a.goto('/');
+    await cartonsInput(a).fill('02');
+    await a.getByLabel('Calculator mode', { exact: true }).selectOption('units');
+    await looseInput(a).fill('003');
+    await looseInput(a).evaluate(input => input.setSelectionRange(1, 2));
+    await saveLocal(a);
+    const parent = await syncLocal(a);
+
+    await b.goto('/');
+    await openSynced(b, parent);
+    await expect(b.getByRole('heading', { name: 'Training cones' })).toBeVisible();
+    await expect(b.getByLabel('Calculator mode', { exact: true })).toHaveValue('units');
+    await expect(looseInput(b)).toHaveValue('003');
+    await expect(looseInput(b)).toBeFocused();
+    expect(await looseInput(b).evaluate(input => [input.selectionStart, input.selectionEnd])).toEqual([1, 2]);
+    await saveLocal(b);
+    const child = await syncLocal(b);
+    expect(child.source).not.toBe(parent.source);
+    expect(child.generation).toBe(1);
+    expect(await readSynced(b, child)).toMatchObject({
+      parent, mode: 'units', cartons: '02', loose: '003', focus: { field: 'loose', start: 1, end: 2 },
+    });
+
+    await looseInput(a).fill('5');
+    await saveLocal(a);
+    const aHead = await syncLocal(a);
+    await looseInput(b).fill('6');
+    await saveLocal(b);
+    const bHead = await syncLocal(b);
+    expect(aHead).toEqual({ source: parent.source, generation: 2 });
+    expect(bHead).toEqual({ source: child.source, generation: 2 });
+    const heads = await (await b.request.get('/api/checkpoints')).json();
+    expect(heads).toEqual(expect.arrayContaining([
+      { ...aHead, itemId: 'fixture-item' }, { ...bHead, itemId: 'fixture-item' },
+    ]));
+    expect(await readSynced(b, aHead)).toMatchObject({ loose: '5', parent: null });
+    expect(await readSynced(b, bHead)).toMatchObject({ loose: '6', parent });
+    const original = await readSynced(b, parent);
+    expect(original).toMatchObject({ loose: '003', parent: null });
+    const itemAck = await a.request.post('/api/item-ack', {
+      data: { itemId: original.itemId, itemVersion: original.itemVersion },
+    });
+    expect(itemAck.status()).toBe(200);
+    const { receipt } = await itemAck.json();
+    const replay = await a.request.put('/api/checkpoints', { data: { checkpoint: original, receipt } });
+    expect(replay.status()).toBe(409);
+    expect(await readSynced(a, aHead)).toMatchObject({ loose: '5' });
+  } finally {
+    await bProfile.close();
   }
 });

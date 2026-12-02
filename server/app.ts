@@ -25,7 +25,7 @@ function textField(value: unknown): value is string {
 }
 
 function checkpointFrom(input: unknown) {
-  const { schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose, focus } = record(input);
+  const { schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose, focus, parent } = record(input);
   if (schemaVersion !== 1 || !textField(itemId) || !itemId || !positiveInteger(itemVersion) ||
       typeof source !== 'string' || !uuid.test(source) || !positiveInteger(generation) ||
       (mode !== 'cartons' && mode !== 'units') || !textField(cartons) || !textField(loose)) return null;
@@ -35,9 +35,14 @@ function checkpointFrom(input: unknown) {
   if (focus !== null && (operand === null || typeof start !== 'number' || typeof end !== 'number' ||
       !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > operand.length)) return null;
 
+  const { source: parentSource, generation: parentGeneration } = record(parent);
+  if (parent != null && (typeof parentSource !== 'string' || !uuid.test(parentSource) ||
+      parentSource === source || !positiveInteger(parentGeneration))) return null;
+
   return {
     schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose,
     focus: focus === null ? null : { field, start, end },
+    parent: parent == null ? null : { source: parentSource as string, generation: parentGeneration as number },
   };
 }
 
@@ -100,22 +105,35 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       return;
     }
     const { rows } = await pool.query(`
-      INSERT INTO private_checkpoint (tenant_id, user_id, source, generation, item_id, state)
-      SELECT $1, $2, $3, $4, item.id, $5
-      ${assignedItem} AND item.id = $6 AND item.revision = $7
-      AND EXISTS (
-        SELECT 1 FROM item_acknowledgment
-        WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND item_revision = $7 AND receipt = $8
+      WITH published AS (
+        INSERT INTO private_checkpoint (tenant_id, user_id, source, generation, item_id, state)
+        SELECT $1, $2, $3, $4, item.id, $5
+        ${assignedItem} AND item.id = $6 AND item.revision = $7
+        AND EXISTS (
+          SELECT 1 FROM item_acknowledgment
+          WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND item_revision = $7 AND receipt = $8
+        )
+        AND ($9::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM checkpoint_generation
+          WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND source = $9 AND generation = $10
+        ))
+        ON CONFLICT (tenant_id, user_id, source)
+        DO UPDATE SET generation = EXCLUDED.generation, state = EXCLUDED.state
+        WHERE private_checkpoint.item_id = EXCLUDED.item_id
+        AND private_checkpoint.state->'parent' = EXCLUDED.state->'parent'
+        AND (private_checkpoint.generation < EXCLUDED.generation OR
+             (private_checkpoint.generation = EXCLUDED.generation AND private_checkpoint.state = EXCLUDED.state))
+        RETURNING tenant_id, user_id, source, generation, item_id, state
+      ), retained AS (
+        INSERT INTO checkpoint_generation (tenant_id, user_id, source, generation, item_id, state)
+        SELECT tenant_id, user_id, source, generation, item_id, state FROM published
+        ON CONFLICT DO NOTHING
       )
-      ON CONFLICT (tenant_id, user_id, source)
-      DO UPDATE SET generation = EXCLUDED.generation, state = EXCLUDED.state
-      WHERE private_checkpoint.item_id = EXCLUDED.item_id
-      AND (private_checkpoint.generation < EXCLUDED.generation OR
-           (private_checkpoint.generation = EXCLUDED.generation AND private_checkpoint.state = EXCLUDED.state))
-      RETURNING source, generation
+      SELECT source, generation FROM published
     `, [
       tenantId, userId, checkpoint.source, checkpoint.generation, JSON.stringify(checkpoint),
       checkpoint.itemId, checkpoint.itemVersion, receipt,
+      checkpoint.parent?.source ?? null, checkpoint.parent?.generation ?? null,
     ]);
     if (!rows[0]) {
       response.sendStatus(409);
@@ -142,7 +160,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       return;
     }
     const { rows } = await pool.query(`
-      SELECT state FROM private_checkpoint
+      SELECT state FROM checkpoint_generation
       WHERE tenant_id = $1 AND user_id = $2 AND source = $3 AND generation = $4
     `, [tenantId, userId, source, generation]);
     if (!rows[0]) {

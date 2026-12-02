@@ -132,3 +132,13 @@ Independent read-only reviewer `/root/h1_review` returned PASS. Exact binary dif
 ### H1-C gate
 
 FR-06, FR-09 and checkpoint portions of AC-06 and AC-09. Hold the authenticated prerequisite receipt response after local commit and assert zero publications until release. Verify the returned checkpoint source and generation, and reject cross-account and cross-tenant list and direct reads with forged claims. Exercise the built production entry point with fixture credentials and inspect `dist` for the test adapter. Production OIDC is outside this proof.
+
+### H1-C · PASS
+
+Clean candidate `e694b9ba2c1217cb242657b73ff7547ffdf27cbc`. Build, fresh PostgreSQL database seed, unit (1/1) and Playwright (4/4) exited 0. The held prerequisite produced zero publications. The exact first generation was acknowledged. Other-user and other-tenant requests returned empty lists and 404 for direct reads. The built entry point returned 401 for fixture credentials and no adapter was in the artifact. Report `.local/h1-e694b9b.json` SHA-256 `a5e2be96fd7c184e237fdd3c3b38260773d9fc3767b64619d744fff4bce7d2cd`.
+
+Independent read-only reviewer `/root/h1_review` returned PASS. Binary diff from the H1-B candidate SHA-256 `b40db0aedffe1f74e6cee0ca668f9a57eb811872c5ac8e5a0f3fe25672e0f3c6`. No blockers. Reviewer suggested an additional direct request without the scoped receipt to exercise the SQL guard.
+
+### H1-D gate
+
+FR-04, FR-06, NFR-03 and restoration/branch portions of AC-04, AC-06 and AC-13. Use two isolated authenticated browser contexts. Create and acknowledge A's draft. In B, choose the exact acknowledged generation, then verify its item, mode, raw operands and semantic focus. Save a child source, advance both sources independently and read both final heads and A's original parent.

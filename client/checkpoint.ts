@@ -1,12 +1,12 @@
 export type Mode = 'cartons' | 'units';
 export type Focus = { field: 'cartons' | 'loose'; start: number; end: number };
 export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus | null };
-export type Checkpoint = Draft & {
+export type CheckpointRef = { source: string; generation: number };
+export type Checkpoint = Draft & CheckpointRef & {
   schemaVersion: 1;
   itemId: string;
   itemVersion: number;
-  source: string;
-  generation: number;
+  parent: CheckpointRef | null;
 };
 
 const databaseName = 'spectov-checkpoints';
@@ -37,14 +37,14 @@ export async function readCheckpoint(key: string): Promise<Checkpoint | undefine
     if (request.result && request.result.schemaVersion !== 1) {
       throw new Error('A compatible client is required');
     }
-    return request.result;
+    return request.result && { ...request.result, parent: request.result.parent ?? null };
   } finally {
     database.close();
   }
 }
 
 export async function writeCheckpoint(
-  key: string, itemId: string, itemVersion: number, draft: Draft,
+  key: string, itemId: string, itemVersion: number, draft: Draft, forkFrom: CheckpointRef | null,
 ): Promise<Checkpoint> {
   const database = await openDatabase();
   try {
@@ -57,15 +57,55 @@ export async function writeCheckpoint(
         transaction.abort();
         return;
       }
+      const previous = read.result as Checkpoint | undefined;
+      if (forkFrom && previous) store.put(previous, [key, previous.source]);
       saved = {
         ...draft, itemId, itemVersion, schemaVersion: 1,
-        source: read.result?.source ?? crypto.randomUUID(),
-        generation: (read.result?.generation ?? 0) + 1,
+        source: forkFrom ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),
+        generation: forkFrom ? 1 : (previous?.generation ?? 0) + 1,
+        parent: forkFrom ?? previous?.parent ?? null,
       };
       store.put(saved, key);
     };
     await transactionDone(transaction);
     return saved!;
+  } finally {
+    database.close();
+  }
+}
+
+export async function readArchivedCheckpoints(key: string): Promise<CheckpointRef[]> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(storeName, 'readonly');
+    const range = IDBKeyRange.bound([key, ''], [key, '\uffff']);
+    const read = transaction.objectStore(storeName).getAll(range);
+    await transactionDone(transaction);
+    return read.result.map(({ source, generation }) => ({ source, generation }));
+  } finally {
+    database.close();
+  }
+}
+
+export async function activateArchivedCheckpoint(key: string, source: string): Promise<Checkpoint> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(storeName, 'readwrite');
+    const store = transaction.objectStore(storeName);
+    const archivedKey = [key, source];
+    const previous = store.get(key);
+    const pick = store.get(archivedKey);
+    pick.onsuccess = () => {
+      if (pick.result?.schemaVersion !== 1 || (previous.result && previous.result.schemaVersion !== 1)) {
+        transaction.abort();
+        return;
+      }
+      if (previous.result) store.put(previous.result, [key, previous.result.source]);
+      store.put(pick.result, key);
+      store.delete(archivedKey);
+    };
+    await transactionDone(transaction);
+    return { ...pick.result, parent: pick.result.parent ?? null };
   } finally {
     database.close();
   }
