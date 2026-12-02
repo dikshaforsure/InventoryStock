@@ -39,3 +39,26 @@ SHA-256 uses exact bytes. The committed column hashes Git blobs from the audit b
 | docs/harness/checkpoint.md | e3075084be4e59a97a7790852ce4a86dc3613a42cc012b4b934403bbd5a14678 | ab1506bd2ac2a3c3f93493c953a4107fe8a730ee9e9d9d95ccaec572860ede11 |
 | docs/harness/decisions.md | c34fe4d607bd3cda8561fbe7f07d913adb9bcf7e5fa1b8dca580f8a218fa7f8a | 88752b0325752d2618e34dda8e62ec2f858710abe3cc1122d26f28156c5f4ac6 |
 | docs/harness/evaluation-policy.md | cd49de073adf1be162d712808ac4bab5ada0f97a6e66ebc63586de3aae98b8e7 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
+
+## December 3 approval candidate
+
+Base commit fbd2fb8e7617ceba3a47d6f3442ed940fa195337. Candidate is uncommitted on main and identified by the manifest below. Only SPEC.md, PLAN.md, docs/harness/decisions.md, docs/harness/checkpoint.md and docs/harness/build-log.md changed. Earlier log bytes are preserved.
+
+The project owner approved D-03 on December 3, 2026. B restores the last coherent server-acknowledged checkpoint while A is disconnected. Never-transferred edits remain unavailable on B and locally confirmed edits are recoverable on A only while its storage survives. Any stronger organizer requirement needs a separate scope and architecture decision. D-01 and D-03 are approved. D-02 and D-04 through D-11 are open.
+
+Entry checks: git rev-parse HEAD, git branch --show-current, git --no-optional-locks status --porcelain --untracked-files=all and git log -3 --oneline identified the expected clean main at fbd2fb8, preceded by 2123cd9 and b215f98. Documentation checks use git diff --check HEAD, git cat-file blob, and inline Python assertions over exact-byte digests, historical prefix, changed paths, draft markers, IDs, dependencies, phase-specific proof portions, H1 authorization prerequisites and the ordered 15-step H6 demonstration. No product gates ran.
+
+Results: the entry checks, git diff --check HEAD, git diff --numstat HEAD and inline python - document audit exited 0. All 20 challenge rows link to valid requirements, acceptance criteria and tasks. Fifteen requirement IDs, fifteen acceptance IDs and fifteen dependency-ordered task/milestone entries were checked. Six judging weights total 100%. H1-A through H1-E have bounded proof portions on one candidate for H1-01, with H2 gated on H1-01. H6 specifies 15 ordered steps, two explicit recordings from one base, one resolution and an identical approval retry with exactly one durable approval effect. SPEC and PLAN are drafts. Implementation evidence is zero.
+
+Independent read-only reviewer /root/candidate_review inspected the exact candidate diff (SHA-256 b1d1f2a8fd3b323838a8469ce9bb9bf09168c2edc833ef51e3666f2cbc06f946, pre-receipt self digest 0b97a13a99d53b4651d1aa853d7b715ef4d16051008f0f8132fd801357ff7492), final SPEC and PLAN, scope and proof contracts, decisions, and all 16 digest entries. Disposition PASS with no blockers. The reviewer requested clarity on self-hashing: zero only the designated candidate digest of the build-log row in this latest manifest. Hash every prior manifest byte verbatim. Reject a missing or duplicate field. All other files use exact bytes. This receipt is the only change since that review; rerun the document audit and verify the resealed manifest.
+
+| File | Committed SHA-256 | Candidate SHA-256 |
+|---|---|---|
+| AGENTS.md | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 | b44a254321ec3abdd922676a509e67ffad7f707082af3736237de8f9a1c22464 |
+| PLAN.md | 28d03333ea967dd33b1c4aea674001243bf09b429ecf3593adc24042de0dd9fc | 358e7ef4717d7d8360eaa1747f5bf25e19deaefba382446e33c68ea7be4bd4ea |
+| SPEC.md | 56ad46380b12d80544ecf8b8e3757c0fda0aada093af569321f0469f0ebad6c8 | 8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3 |
+| docs/harness/approval-policy.md | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 | 9737c47c20d84f1045b6024215b4ea1f35151a774d32cc0d7e483f3ffb9acd98 |
+| docs/harness/build-log.md | de7a64d6ecfade660cae6f793e5dc923d5f24d1d2abbefcdcafcba8f2301f4ed | 6f317d8a71ad8d03bf639d12014821522f7bd5ab3d769a7a3b1224a6cf1760e7 |
+| docs/harness/checkpoint.md | ab1506bd2ac2a3c3f93493c953a4107fe8a730ee9e9d9d95ccaec572860ede11 | 1324003044d058221f6bd0bc02106c4f9e900fa36f82e8fe92051ae44ddeec98 |
+| docs/harness/decisions.md | 88752b0325752d2618e34dda8e62ec2f858710abe3cc1122d26f28156c5f4ac6 | 49484e4b624b5885e685a60fd44be1a5abe82e292b2f2781444fc06293df807d |
+| docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |

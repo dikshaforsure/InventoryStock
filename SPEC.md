@@ -20,9 +20,9 @@ Show local confirmation only after the transaction commits and remote availabili
 
 The proposed trusted-profile lease permits cached reads, private drafts, and queued recordings for up to 24 hours. Setup, resolution, and review remain online. Revalidate identity, session, assignment, and status before reconnect uploads. Fence old workers during account changes and reject their late responses. Revocation locks data once known. A disconnected device cannot learn revocation immediately. Clear private memory on sign-out and resolve pending work explicitly. The proposed 30-day server windows and deletion policy require approval. Retain sole-copy pending drafts until acknowledged, deliberately discarded, or subject to an approved deletion rule. Quota failure preserves visible input and shows failure. Eviction, clearing, or deletion can destroy the sole copy. See the [decision register](docs/harness/decisions.md) for pending policy choices.
 
-## Proposed H1 handoff boundary (D-03 open)
+## Approved H1 handoff boundary
 
-B may resume the last coherent server-acknowledged checkpoint. Changes never transferred from disconnected A cannot be recovered remotely under this proposal. If the organizers require this, request a separate scope decision before promising a transfer mechanism. In the editor show “Saved on this device” after the IndexedDB transaction commits and “Synced and available on other devices” only after the service acknowledges the exact coherent generation. Neither confirmation creates a Record event.
+**D-03 — APPROVED** by the project owner on December 3, 2026. While A is disconnected, B can restore the last coherent server-acknowledged checkpoint. Until transfer, never-transferred edits are unavailable remotely and locally confirmed edits are recoverable only on A while its local storage survives. Any organizer requirement for a stronger guarantee requires a separate product-scope and architecture decision. In the editor show “Saved on this device” after the IndexedDB transaction commits and “Synced and available on other devices” only after the service acknowledges the exact coherent generation. Neither confirmation creates a Record event.
 
 ## Compatibility and consistency
 

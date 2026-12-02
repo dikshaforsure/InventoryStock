@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | D-01 | Approved | May H0 create the eight local Markdown files? | Project owner approved H0 document creation only in E:\SpectoV. Scope is the eight-file manifest in the chat and build log. | — |
 | D-02 | Open | Does viewing a stale row require re-verification? | Show a changed-since-viewed indicator. Mandatory re-verification would add a workflow gate. | H3-02, H4-01 |
-| D-03 | Open | Must B recover never-transferred edits during A’s disconnection? | Proposed H1 boundary only, pending owner confirmation. B restores the last coherent server-acknowledged checkpoint. Never-transferred edits on disconnected A are unavailable remotely. Escalate a stronger organizer requirement as a separate scope decision. | H1-A, H1-01 |
+| D-03 | Approved | H1 cross-device recovery boundary | Project owner approved on December 3, 2026. While A is disconnected, B can restore the last coherent server-acknowledged checkpoint. Until transfer, never-transferred edits are unavailable on B and locally confirmed edits remain recoverable only on A while its storage survives. Reopen scope and architecture separately if organizers require stronger recovery. | — |
 | D-04 | Open | What are the offline lease rights and duration? | Trusted profiles with a 24-hour lease for cached reads, drafts, and queued recordings. | H2-01, H5-01 |
 | D-05 | Open | How are pending work, revocation, sign-out and deletion handled? | Lock revoked data, protect sole-copy pending work, offer deliberate discard, and set a deletion and backup deadline. | H5-01, H5-02 |
 | D-06 | Open | What are the history and expired-command rules? | Use proposed 30-day server windows and enforce command expiry server-side. Reconcile before issuing a fresh command. | H3-01, H5-02 |
