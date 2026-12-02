@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { readCheckpoint, writeCheckpoint, type Checkpoint, type Draft, type Focus, type Mode } from './checkpoint';
 import { preview } from './preview';
 import './style.css';
 
@@ -14,26 +15,70 @@ type Item = {
 };
 
 function App() {
-  const [item, setItem] = useState<Item>();
-  const [error, setError] = useState(false);
+  const [loaded, setLoaded] = useState<{ item: Item; checkpoint?: Checkpoint }>();
+  const [error, setError] = useState('');
 
   useEffect(() => {
     fetch('/api/item')
       .then(response => {
         if (!response.ok) throw new Error('Item unavailable');
-        return response.json();
+        return response.json() as Promise<Item>;
       })
-      .then(setItem, () => setError(true));
+      .then(async item => {
+        const checkpoint = await readCheckpoint(item.id);
+        setLoaded({ item, checkpoint });
+      })
+      .catch(() => setError('Could not load the count sheet or recover its draft.'));
   }, []);
 
-  if (error) return <main role="alert">Could not load the count sheet.</main>;
-  if (!item) return <main role="status">Loading count sheet…</main>;
-  return <Editor item={item} />;
+  if (error) return <main role="alert">{error}</main>;
+  if (!loaded) return <main role="status">Loading count sheet…</main>;
+  return <Editor item={loaded.item} initial={loaded.checkpoint} />;
 }
 
-function Editor({ item }: { item: Item }) {
-  const [cartons, setCartons] = useState('');
-  const [loose, setLoose] = useState('');
+function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
+  const [draft, setDraft] = useState<Draft>(initial ?? {
+    mode: 'cartons', cartons: '', loose: '', focus: null,
+  });
+  const [status, setStatus] = useState(initial ? 'Saved on this device' : '');
+  const [saving, setSaving] = useState(false);
+  const cartonsInput = useRef<HTMLInputElement>(null);
+  const looseInput = useRef<HTMLInputElement>(null);
+  const focus = useRef<Focus | null>(initial?.focus ?? null);
+  const edit = useRef(0);
+
+  useLayoutEffect(() => {
+    const savedFocus = initial?.focus;
+    if (!savedFocus) return;
+    const input = savedFocus.field === 'cartons' ? cartonsInput.current : looseInput.current;
+    input?.focus();
+    input?.setSelectionRange(savedFocus.start, savedFocus.end);
+  }, [initial]);
+
+  function rememberFocus(field: Focus['field'], input: HTMLInputElement) {
+    focus.current = { field, start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
+  }
+
+  function change<K extends 'mode' | 'cartons' | 'loose'>(field: K, value: Draft[K]) {
+    if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
+    edit.current += 1;
+    setStatus('');
+    setDraft(current => ({ ...current, [field]: value }));
+  }
+
+  async function save() {
+    const revision = edit.current;
+    setSaving(true);
+    setStatus('');
+    try {
+      await writeCheckpoint(item.id, item.id, { ...draft, focus: focus.current });
+      if (revision === edit.current) setStatus('Saved on this device');
+    } catch {
+      setStatus('Could not save on this device. Your inputs are still here.');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <main>
@@ -42,14 +87,32 @@ function Editor({ item }: { item: Item }) {
       <section aria-labelledby="item">
         <h2 id="item">{item.item}</h2>
         <p>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</p>
+        <label>Calculator mode
+          <select value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
+            <option value="cartons">Cartons and loose units</option>
+            <option value="units">Loose units only</option>
+          </select>
+        </label>
         <div className="operands">
-          <label>Cartons<input inputMode="numeric" value={cartons} onChange={event => setCartons(event.target.value)} /></label>
-          <label>Loose units<input inputMode="numeric" value={loose} onChange={event => setLoose(event.target.value)} /></label>
+          {draft.mode === 'cartons' && <label>Cartons
+            <input ref={cartonsInput} inputMode="numeric" value={draft.cartons}
+              onChange={event => change('cartons', event.target.value)}
+              onFocus={event => rememberFocus('cartons', event.currentTarget)}
+              onBlur={event => rememberFocus('cartons', event.currentTarget)} />
+          </label>}
+          <label>Loose units
+            <input ref={looseInput} inputMode="numeric" value={draft.loose}
+              onChange={event => change('loose', event.target.value)}
+              onFocus={event => rememberFocus('loose', event.currentTarget)}
+              onBlur={event => rememberFocus('loose', event.currentTarget)} />
+          </label>
         </div>
         <dl>
-          <div><dt>Preview</dt><dd><output aria-label="Preview">{preview('cartons', cartons, loose, item.frozen_pack_size)}</output></dd></div>
+          <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
         </dl>
+        <button type="button" disabled={saving} onClick={save}>Save draft on this device</button>
+        <p role="status" aria-label="Device save">{status}</p>
       </section>
     </main>
   );

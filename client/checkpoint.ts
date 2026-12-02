@@ -1,0 +1,64 @@
+export type Mode = 'cartons' | 'units';
+export type Focus = { field: 'cartons' | 'loose'; start: number; end: number };
+export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus | null };
+export type Checkpoint = Draft & {
+  schemaVersion: 1;
+  itemId: string;
+  generation: number;
+};
+
+const databaseName = 'spectov-checkpoints';
+const storeName = 'heads';
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(databaseName, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function transactionDone(transaction: IDBTransaction) {
+  return new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error ?? new Error('Checkpoint write aborted'));
+  });
+}
+
+export async function readCheckpoint(key: string): Promise<Checkpoint | undefined> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(storeName, 'readonly');
+    const request = transaction.objectStore(storeName).get(key);
+    await transactionDone(transaction);
+    if (request.result && request.result.schemaVersion !== 1) {
+      throw new Error('A compatible client is required');
+    }
+    return request.result;
+  } finally {
+    database.close();
+  }
+}
+
+export async function writeCheckpoint(key: string, itemId: string, draft: Draft): Promise<Checkpoint> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(storeName, 'readwrite');
+    const store = transaction.objectStore(storeName);
+    const read = store.get(key);
+    let saved: Checkpoint;
+    read.onsuccess = () => {
+      if (read.result && read.result.schemaVersion !== 1) {
+        transaction.abort();
+        return;
+      }
+      saved = { ...draft, itemId, schemaVersion: 1, generation: (read.result?.generation ?? 0) + 1 };
+      store.put(saved, key);
+    };
+    await transactionDone(transaction);
+    return saved!;
+  } finally {
+    database.close();
+  }
+}

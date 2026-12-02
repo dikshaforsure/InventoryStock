@@ -110,3 +110,13 @@ The project owner granted D-10 on December 3, 2026. Entry was clean at `95fb2fcf
 H1-A covers FR-02 and the preview portion of AC-02. Run `npm run build`, `npm run db:seed` twice, `npm run test:unit` and `npm run test:browser -- -g H1-A` with an isolated PostgreSQL database in `DATABASE_URL` and an installed Playwright browser. The fixture is one stocktake, shelf and item, expected 30 and frozen pack size 12. The browser must show 27 for two cartons and three loose units. The displayed and stored official quantities must remain blank.
 
 Environment setup: sandboxed npm initially returned ENOTCACHED, PostgreSQL startup failed to create a restricted token, and Vite and the unit worker returned spawn EPERM. Registry download and the isolated PostgreSQL startup succeeded with command approval. Node's in-process unit runner with type stripping passed (exit 0). The local fixture was seeded successfully (exit 0). These are developmental checks.
+
+### H1-A · PASS
+
+Clean candidate `b55b314b951e73e70e026333d67c4aad3855cdb7`. Windows, Node 22.16, PostgreSQL 17 loopback fixture, headless Edge. Build, two seed runs and the unit suite (1/1) exited 0. The first browser launch exited 1 because the PowerShell npm shim dropped Playwright switches. The corrected direct command `node node_modules/@playwright/test/cli.js test --grep H1-A --reporter=list,json` exited 0 (1/1). Observed preview 27, blank UI quantity, and PostgreSQL NULL. Local report `.local/h1-a-b55b314.json` SHA-256 `588e1f4afa56f72cb602a99fbcd63908963b582844563eafb01fa92148bcf5f3`.
+
+Independent read-only reviewer `/root/h1_review` returned PASS with no blockers. The reviewed diff from H1 entry has binary diff SHA-256 `9cb300d0f9cb6b8ff6f87d521a5a94abcf627ea20f294c8dafb00c00833ce935`. The reviewer verified the report, unit output, database fixture in a read-only transaction and exact approved document bytes. The stale checkpoint prose was corrected at handoff.
+
+### H1-B gate
+
+FR-04, NFR-03 and the local portions of AC-04, AC-06 and AC-13. Save raw operands and semantic focus in one IndexedDB generation. Hold the write transaction open and check that local confirmation is absent, then allow commit and verify exact reload. Abort a later write and verify that the previous complete generation survives. Use an external Playwright init script to control the transaction and inspect local state.
