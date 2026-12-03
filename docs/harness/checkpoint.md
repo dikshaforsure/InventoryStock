@@ -16,8 +16,8 @@
 | Historical H2-B clean full-SHA proof | Original gates passed at 60031287e5ccd6c780a949867117ead22181c215. The subsequent independent review returned RETRYABLE_FAILURE. |
 | H2-B repair | Exact-SHA executable proof and independent review passed. See the build log and proof package. |
 | H2-C | Repair attempt 2 passed clean full-SHA gates and independent review by /root/independent_h2c_final. Full Edge 18/18 and focused 10/10. See the build log. |
-| H2-D | BLOCKED at 4d209a8da81c67b6ae1bc30fb791ca8251b20c1a. Automated gates and independent prequalification review completed. H2-C remains the last accepted task. |
-| Next action | Physical fixture enrollment code added from clean 7b1ba9b by Codex. Follow the physical fixture handoff in the build log to identify the candidate and dedicated profile, complete clock qualification, enroll the approved digest and collect protected-editor evidence. H2-D remains BLOCKED pending physical evidence and independent PASS. |
+| H2-D | Physical clock PASS at 4d209a8da81c67b6ae1bc30fb791ca8251b20c1a. AC enrollment PASS and protected-editor evidence at 576f22388b21cdc1ab34ef24e5bb533bb7f2d79c. H2-C remains the last accepted task. |
+| Next action | Complete the Windows-restart storage comparison on the enrolled profile and obtain independent H2-D product review. The fixture server must stay stopped for the offline reopen. H2-E remains gated. See the build log and local product receipts. |
 
 Approved exact bytes. D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2. D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb. H1 acceptance remains bound to the recorded H1 candidate.
 
