@@ -38,6 +38,16 @@ test('H3-01 queues offline and reconciles a lost committed response by its origi
     expect(rows).toEqual([{operation_id:operationId,observation:expect.objectContaining({quantity:27,baseRevision:1})}]);
     await page.getByRole('button', {name:'Refresh shared count'}).click();
     await expect(page.getByText(/Shared official quantity 27/)).toBeVisible();
+    await page.unroute('**/api/recordings');
+    await page.getByLabel('Loose units', {exact:true}).fill('4');
+    await record.click();
+    await expect(page.getByRole('status', {name:'Recording status'})).toHaveText('Record Count queued on this device.');
+    await page.getByRole('button', {name:'Send recording'}).click();
+    await expect(page.getByLabel('Official quantity', {exact:true})).toHaveText('28');
+    await page.getByRole('button', {name:'Sync saved draft'}).click();
+    await expect(page.getByRole('status', {name:'Device sync'})).toHaveText('Synced and available on other devices');
+    const events=await db.query('SELECT observation FROM record_event ORDER BY id');
+    expect(events.rows.map(row=>row.observation.quantity)).toEqual([27,28]);
   } finally {
     await db.end();
   }

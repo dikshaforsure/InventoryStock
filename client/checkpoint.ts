@@ -284,7 +284,9 @@ export async function enqueueRecord(
   return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
     assertOwner(view, token, head, claim);
     const previous = view.head;
-    const operations = [...(forkFrom ? [] : previous?.operations ?? []), command.operationId];
+    // Earlier confirmed recordings have advanced the row revision. This generation
+    // depends on its own recording and on the selected fork parent.
+    const operations = [command.operationId];
     const next: Checkpoint = {
       ...draft, schemaVersion: 3, operations, itemId: command.itemId, itemVersion: command.baseRevision,
       source: forkFrom ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),

@@ -66,7 +66,7 @@ export function Recording({item,storageKey,draft,view,token,writable,headers,rea
     if(response.ok || [409,410].includes(response.status)){
       const outcome=await response.json();
       if(outcome.operationId===command.operationId){
-        disposition=outcome.disposition;
+        disposition=outcome.disposition==='expired'?'expired-unconfirmed':outcome.disposition;
         if(Number.isSafeInteger(outcome.revision)) revision=outcome.revision;
       }
     }
@@ -93,13 +93,13 @@ export function Recording({item,storageKey,draft,view,token,writable,headers,rea
     {latest && <p>Shared official quantity {latest.quantity ?? 'blank'} · revision {latest.revision}</p>}
     {latest && latest.revision!==item.revision && <p role="status">Changed since viewed. Review the current row before recording.</p>}
     <button type="button" disabled={busy||!writable||!grant||quantity===null||quantity>2147483647||
-      entries.some(entry=>entry.disposition==='queued'||entry.disposition==='unknown'||entry.disposition==='pending-conflict')||
+      entries.some(entry=>!['recorded','closed'].includes(entry.disposition))||
       Boolean(latest && latest.revision!==item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(refresh)}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>
       {command.mode==='units'?command.loose:command.cartons+' cartons + '+command.loose} · {disposition}
       {disposition!=='recorded' && <>
-        <button type="button" disabled={busy||!writable||disposition==='expired'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
+        <button type="button" disabled={busy||!writable||disposition.startsWith('expired')||disposition==='closed'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
         <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>deliver(command,true))}>Check outcome</button>
       </>}
     </li>)}</ul>
