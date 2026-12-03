@@ -646,3 +646,184 @@ test('H3-02 a Reviewer whose delegation is revoked sees no resolvable conflicts 
   await context.close();
   await Promise.all([a.dispose(), other.dispose()]);
 });
+
+// ---- Draft lifecycle: durable, discoverable and recoverable across review, edits, reloads and restarts ----
+async function heads(page) {
+  return (await stored(page)).filter(entry => entry.value?.itemId === item && typeof entry.value.loose === 'string' && !entry.value.command)
+    .map(entry => ({ key: entry.key, loose: entry.value.loose, itemVersion: entry.value.itemVersion, source: entry.value.source,
+      generation: entry.value.generation, operations: entry.value.operations ?? [] }));
+}
+const units = async (page, value) => {
+  await page.getByLabel('Calculator mode').selectOption('units');
+  await page.getByLabel('Loose units', { exact: true }).fill(value);
+};
+const saveDraft = async page => {
+  await page.getByRole('button', { name: 'Save draft on this device' }).click();
+  await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+};
+async function advanceElsewhere(playwright, loose) {
+  const other = await client(playwright, 'b');
+  const base = (await current(other)).revision;
+  expect((await record(other, command(await grantFor(other), base, loose))).body.disposition).toBe('recorded');
+  await other.dispose();
+  return base + 1;
+}
+
+async function continueRecordEditSave(page, playwright) {
+  await units(page, '5');
+  await saveDraft(page);
+  const base = (await current(await client(playwright, 'a'))).revision;
+  const revision = await advanceElsewhere(playwright, 9);
+  await page.reload();
+  const review = page.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText(`Your draft from revision ${base}: 5 units`);
+  await review.getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('5');
+  const events = (await effects()).events;
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(page)).toHaveText('Server confirmed Record Count.');
+  expect((await effects()).events).toBe(events + 1);
+  await units(page, '777');
+  await saveDraft(page);
+  return { base, revision };
+}
+
+test('H3-02 drafts: a continued, recorded, edited and saved draft is restored, discoverable and reopenable', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  const { base, revision } = await continueRecordEditSave(page, playwright);
+  const events = (await effects()).events;
+  await page.reload();
+  const loose = page.getByLabel('Loose units', { exact: true });
+  await expect(loose).toHaveValue('777');
+  // IndexedDB holds the latest save at the new revision and the original stale draft untouched.
+  const kept = await heads(page);
+  expect(kept.find(h => h.loose === '777')).toMatchObject({ itemVersion: revision + 1 });
+  expect(kept.some(h => h.loose === '5' && h.itemVersion === base)).toBe(true);
+  // Discover: the earlier draft is offered on request; continuing it does not replace 777.
+  await page.getByRole('button', { name: /Show drafts from earlier revisions/ }).click();
+  const earlier = page.getByRole('region', { name: 'Drafts from earlier revisions' });
+  await expect(earlier).toContainText(`Your draft from revision ${base}: 5 units`);
+  await earlier.getByRole('button', { name: `Continue this draft at revision ${revision + 1}` }).click();
+  await expect(loose).toHaveValue('5');
+  // Reopen: the 777 draft is listed and opens with its exact value.
+  await page.getByRole('button', { name: 'Find drafts' }).click();
+  const picker = page.getByRole('list', { name: 'Drafts' });
+  const seven = (await heads(page)).find(h => h.loose === '777');
+  await picker.getByRole('button', { name: `Open local draft ${seven.source.slice(0, 8)} · save ${seven.generation}` }).click();
+  await expect(loose).toHaveValue('777');
+  await page.reload();
+  await expect(loose).toHaveValue('777');
+  // Editing and saving the reopened draft: a reload restores exactly the latest save.
+  await units(page, '778');
+  await saveDraft(page);
+  await page.reload();
+  await expect(loose).toHaveValue('778');
+  // Nothing was recorded or sent by any of this, and every draft is still stored.
+  expect((await effects()).events).toBe(events);
+  const finalHeads = await heads(page);
+  expect(finalHeads.filter(h => h.loose === '778' && h.source === seven.source)).toHaveLength(1);
+  expect(finalHeads.some(h => h.loose === '5' && h.itemVersion === base)).toBe(true);
+  expect(finalHeads.some(h => h.loose === '5' && h.itemVersion === revision + 1)).toBe(true);
+  await context.close();
+});
+
+test('H3-02 drafts: saving new input instead of continuing keeps the earlier draft discoverable', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '5');
+  await saveDraft(page);
+  const base = (await current(await client(playwright, 'a'))).revision;
+  const revision = await advanceElsewhere(playwright, 9);
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'Changed since viewed' })).toContainText(`Your draft from revision ${base}: 5 units`);
+  const events = (await effects()).events;
+  await units(page, '6');
+  await expect(page.getByRole('status', { name: 'Unsaved input' })).toContainText('Save your current input');
+  await saveDraft(page);
+  await page.reload();
+  const loose = page.getByLabel('Loose units', { exact: true });
+  await expect(loose).toHaveValue('6');
+  await page.getByRole('button', { name: 'Show drafts from earlier revisions (1)' }).click();
+  const earlier = page.getByRole('region', { name: 'Drafts from earlier revisions' });
+  await expect(earlier).toContainText(`Your draft from revision ${base}: 5 units`);
+  await earlier.getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  await expect(loose).toHaveValue('5');
+  const six = (await heads(page)).find(h => h.loose === '6');
+  await page.getByRole('button', { name: 'Find drafts' }).click();
+  await page.getByRole('list', { name: 'Drafts' }).getByRole('button', { name: `Open local draft ${six.source.slice(0, 8)} · save ${six.generation}` }).click();
+  await expect(loose).toHaveValue('6');
+  const all = await heads(page);
+  expect(all.filter(h => h.loose === '5' && h.itemVersion === base).length).toBeGreaterThan(0);
+  expect(all.filter(h => h.loose === '5' && h.itemVersion === revision)).toHaveLength(1);
+  expect(all.filter(h => h.loose === '6' && h.itemVersion === revision)).toHaveLength(1);
+  expect((await effects()).events).toBe(events);
+  await context.close();
+});
+
+for (const ending of ['graceful close', 'browser termination']) {
+  test(`H3-02 drafts: the latest saved draft survives ${ending} and restart`, async ({ playwright }, info) => {
+    const profile = info.outputPath('profile');
+    const launch = () => playwright.chromium.launchPersistentContext(profile, {
+      channel: process.env.H1_BROWSER_CHANNEL, baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+    let context = await launch();
+    let page = await context.newPage();
+    await page.goto('/');
+    const { revision } = await continueRecordEditSave(page, playwright);
+    const saved = await heads(page);
+    if (ending === 'browser termination') {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Browser.crash').catch(() => {});
+    }
+    await context.close().catch(() => {});
+    context = await launch();
+    page = await context.newPage();
+    await page.goto('/');
+    await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('777');
+    expect(await heads(page)).toEqual(saved);
+    expect(saved.find(h => h.loose === '777')).toMatchObject({ itemVersion: revision + 1 });
+    await context.close();
+  });
+}
+
+test('H3-02 drafts: a pending command keeps its base and is never sent automatically across a revision change', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  const posts = [];
+  page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/api/recordings')) posts.push(request.url()); });
+  await page.goto('/');
+  await units(page, '8');
+  const base = (await current(await client(playwright, 'a'))).revision;
+  await context.setOffline(true);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(status(page)).toHaveText('Record Count queued on this device.');
+  await context.setOffline(false);
+  const queued = (await stored(page)).find(entry => entry.value?.command)?.value.command;
+  expect(queued).toMatchObject({ baseRevision: base, loose: '8' });
+  const revision = await advanceElsewhere(playwright, 9);
+  const events = (await effects()).events;
+  await page.reload();
+  // The sent values are not offered for recording again, and nothing is delivered automatically.
+  await expect(page.getByRole('button', { name: 'Send recording' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Changed since viewed' })).toHaveCount(0);
+  expect(posts).toEqual([]);
+  expect((await effects()).events).toBe(events);
+  // A new draft at the new revision is saved and restored beside the pending command.
+  await units(page, '4');
+  await saveDraft(page);
+  await page.reload();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('4');
+  expect((await stored(page)).find(entry => entry.value?.command)?.value).toMatchObject({ command: queued });
+  expect(posts).toEqual([]);
+  // Only the explicit send delivers it, with its original base, as a competing observation.
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(page)).toContainText('competing observation');
+  expect(posts).toHaveLength(1);
+  const { rows: [sent] } = await db.query('SELECT observation FROM record_event WHERE operation_id=$1', [queued.operationId]);
+  expect(sent.observation).toMatchObject({ quantity: 8, baseRevision: base });
+  expect(revision).toBeGreaterThan(base);
+  await context.close();
+});

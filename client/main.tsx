@@ -5,8 +5,8 @@ import { createRoot } from 'react-dom/client';
 import {
   activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, getEditorToken,
   IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
-  listRecords, readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
-  type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode, type PendingRecord,
+  isRecoverable, listRecords, readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
+  type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type DraftChoice, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
 import { preview } from './preview';
 import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
@@ -211,12 +211,13 @@ function Editor({ item, entry, token, onRevision }: {
   const [parent, setParent] = useState<CheckpointRef | null>(null);
   const [restoreFocus, setRestoreFocus] = useState(initial?.focus);
   const [choices, setChoices] = useState<{
-    local: CheckpointRef[]; remote: CheckpointRef[]; incompatible: boolean;
+    local: DraftChoice[]; remote: CheckpointRef[]; incompatible: boolean;
   }>();
   const [recoveryStatus, setRecoveryStatus] = useState('');
   const [recovering, setRecovering] = useState(false);
   const [staleDrafts, setStaleDrafts] = useState<Checkpoint[]>([]);
   const [sentHead, setSentHead] = useState(false);
+  const [showEarlier, setShowEarlier] = useState(false);
   const [reviewStatus, setReviewStatus] = useState('');
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
@@ -264,14 +265,18 @@ function Editor({ item, entry, token, onRevision }: {
     setReviewStatus('');
     try {
       await validateRecovery(item);
+      const { held } = await navigator.locks.query();
+      const live = (held ?? []).map(lock => lock.name ?? '').filter(name => name.startsWith('spectov-editor-'))
+        .map(name => name.slice('spectov-editor-'.length));
       const reviewed = await advanceReviewedDraft(key, view, token, item,
         source ? { mode: source.mode, cartons: source.cartons, loose: source.loose, focus: null }
-          : { mode: 'cartons', cartons: '', loose: '', focus: null });
+          : { mode: 'cartons', cartons: '', loose: '', focus: null }, live);
       setView(reviewed);
       setLostClaim(false);
       setParent(null);
       showDraft(reviewed.head, true);
       setStaleDrafts([]);
+      setShowEarlier(false);
       setReviewStatus(source ? `Draft moved to revision ${item.revision}. Review it before recording.`
         : `Started from the current official quantity. Earlier drafts remain on this device.`);
     } catch {
@@ -351,7 +356,10 @@ function Editor({ item, entry, token, onRevision }: {
       setLostClaim(false);
       setLocal(saved.head);
       setParent(null);
-      if (revision === edit.current) setStatus('Saved on this device');
+      const reachable = saved.head ? await isRecoverable(key, item, saved.head) : false;
+      if (revision === edit.current) {
+        setStatus(reachable ? 'Saved on this device' : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.');
+      }
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);
       setStatus('Could not save on this device. Your inputs are still here.');
@@ -409,7 +417,7 @@ function Editor({ item, entry, token, onRevision }: {
     setRecoveryStatus('');
     try {
       await validateRecovery(item, { allowOffline: true });
-      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item);
+      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item, view.slot);
       try {
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
         setChoices({ local, remote: heads.filter(head => head.itemId === item.id), incompatible });
@@ -457,7 +465,7 @@ function Editor({ item, entry, token, onRevision }: {
     }
   }
 
-  async function openDraft(choice: CheckpointRef, fromDevice: boolean) {
+  async function openDraft(choice: DraftChoice, fromDevice: boolean) {
     if (!writable || !token) return;
     setRecovering(true);
     setRecoveryStatus('');
@@ -465,8 +473,9 @@ function Editor({ item, entry, token, onRevision }: {
       await validateRecovery(item, { allowOffline: fromDevice });
       await verifyCheckpoint(view, token);
       if (fromDevice) {
-        const selected = await readCheckpoint([key, choice.source], item);
-        if (selected.claim || view.slot !== key) {
+        const selected = await readCheckpoint(choice.slot ?? [key, choice.source], item);
+        // Named slots are opened in place; only sibling slots can be activated into the base slot.
+        if (choice.slot !== undefined || selected.claim || view.slot !== key) {
           if (selected.head?.source !== choice.source || selected.head.generation !== choice.generation) {
             throw new StaleCheckpointError();
           }
@@ -531,9 +540,13 @@ function Editor({ item, entry, token, onRevision }: {
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
         </dl>
-        {(staleHead || (!local && staleDrafts.length > 0)) && (
-          <section aria-label="Changed since viewed">
-            <p role="status">Changed since viewed. The official quantity is now {item.official_quantity ?? 'blank'} at
+        {!staleHead && local && staleDrafts.length > 0 && (
+          <button type="button" aria-expanded={showEarlier} onClick={() => setShowEarlier(shown => !shown)}>
+            {showEarlier ? 'Hide' : 'Show'} drafts from earlier revisions ({staleDrafts.length})</button>
+        )}
+        {(staleHead || (!local && staleDrafts.length > 0) || (showEarlier && staleDrafts.length > 0)) && (
+          <section aria-label={staleHead || !local ? 'Changed since viewed' : 'Drafts from earlier revisions'}>
+            <p role="status">{staleHead || !local ? 'Changed since viewed. ' : ''}The official quantity is now {item.official_quantity ?? 'blank'} at
               revision {item.revision}. Compare before recording.</p>
             <ul aria-label="Earlier drafts">
               {staleHead && unsaved && <li>
@@ -543,7 +556,7 @@ function Editor({ item, entry, token, onRevision }: {
               </li>}
               {staleHead && sentHead && local && <li>Your recording from revision {local.itemVersion} was already sent.
                 It keeps its original base.</li>}
-              {(staleHead && local ? (sentHead ? [] : [local]) : staleDrafts.slice(0, 3)).map(stale => (
+              {(staleHead && local ? (sentHead ? [] : [local]) : staleDrafts).map(stale => (
                 <li key={stale.source + stale.generation}>
                   Your draft from revision {stale.itemVersion}: {describeDraft(stale)} · preview {preview(stale.mode, stale.cartons, stale.loose, item.frozen_pack_size) ?? 'blank'}
                   <button type="button" disabled={!writable || recovering || saving || syncing || unsaved}
@@ -566,8 +579,11 @@ function Editor({ item, entry, token, onRevision }: {
             setView(next);
             setLocal(next.head);
             setParent(null);
-            setStatus('Saved on this device');
             setRemoteStatus('');
+            setStatus('');
+            void (next.head ? isRecoverable(key, item, next.head) : Promise.resolve(false)).catch(() => false)
+              .then(reachable => setStatus(reachable ? 'Saved on this device'
+                : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.'));
           }}/>
         {!writable && <p role="status">This draft is read-only in this tab.</p>}
         {!writable && token && (

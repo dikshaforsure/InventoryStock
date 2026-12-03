@@ -217,8 +217,8 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
       {conflict.decisions.length>0 && <p>Earlier decisions: {conflict.decisions.map(d=>'version '+d.version+' chose '+d.quantity).join('; ')}</p>}
     </section>}
     {resolutions.length>0 && <ul aria-label="Resolutions">{resolutions.map(entry=><li key={entry.command.operationId}>
-      Resolution for version {entry.command.version} · {entry.disposition}
-      {!settledResolution.includes(entry.disposition) && <>
+      Resolution for version {entry.command.version} · {entry.disposition}{entry.superseded ? " (earlier attempt)" : ""}
+      {!settledResolution.includes(entry.disposition) && !entry.superseded && <>
         <button type="button" disabled={busy||!writable||entry.disposition.startsWith('expired')} onClick={()=>void perform(()=>sendResolution(entry,false))}>Send resolution</button>
         <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>sendResolution(entry,true))}>Check resolution outcome</button>
       </>}

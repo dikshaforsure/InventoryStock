@@ -225,7 +225,7 @@ export async function readCheckpoint(
   return readSlot(slot, 'readonly', (head, claim) => decodeSlot(slot, item, head, claim));
 }
 
-export async function readRecoveryCheckpoint(key: string, item: ItemRevision) {
+async function readNamedRecovery(key: string, item: ItemRevision) {
   const revisionKey = JSON.stringify([key, item.revision]);
   const revisionView = await readCheckpoint(revisionKey, item);
   if (revisionView.head || revisionView.claim) return revisionView;
@@ -234,6 +234,46 @@ export async function readRecoveryCheckpoint(key: string, item: ItemRevision) {
   } catch (error) {
     if (!(error instanceof StaleItemRevisionError)) throw error;
     return revisionView;
+  }
+}
+
+// Revision-named slots are created when the base slot is stale, but a head in one can later
+// advance to a newer revision (a confirmed recording, a reviewed continuation). Recovery must
+// therefore also find a current head by content, not only by the slot's name.
+export async function readRecoveryCheckpoint(key: string, item: ItemRevision) {
+  const named = await readNamedRecovery(key, item);
+  if (named.head) return named;
+  const candidates = (await readStringSlots(key)).filter(({ slot, value }) =>
+    slot !== key && slot !== named.slot && eligibleCheckpoint(value, item));
+  if (!candidates.length) return named;
+  // Prefer the most recently created revision slot, then the latest generation.
+  candidates.sort((a, b) => b.revision - a.revision || (b.value as Checkpoint).generation - (a.value as Checkpoint).generation);
+  return readCheckpoint(candidates[0].slot, item);
+}
+
+// The base slot and every revision-named slot of this item, with their heads.
+async function readStringSlots(key: string): Promise<{ slot: string; revision: number; value: unknown }[]> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(storeName, 'readonly');
+    const store = transaction.objectStore(storeName);
+    const prefix = '[' + JSON.stringify(key) + ',';
+    const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+    const keys = store.getAllKeys(range), values = store.getAll(range), base = store.get(key);
+    await transactionDone(transaction);
+    requireLease();
+    const found: { slot: string; revision: number; value: unknown }[] = [];
+    if (base.result !== undefined) found.push({ slot: key, revision: 0, value: base.result });
+    keys.result.forEach((slot, index) => {
+      if (typeof slot !== 'string') return;
+      try {
+        const [owner, revision] = JSON.parse(slot);
+        if (owner === key && isPositiveInteger(revision)) found.push({ slot, revision, value: values.result[index] });
+      } catch { /* not a revision slot */ }
+    });
+    return found;
+  } finally {
+    database.close();
   }
 }
 
@@ -376,7 +416,7 @@ export async function applyCount(key:string, prior:SharedView|undefined, next:Sh
 }
 
 export type Resolution = { operationId:string;grant:RecordGrant;version:number;selected:string };
-export type ResolutionEntry = { conflictId:string;command:Resolution;disposition:string };
+export type ResolutionEntry = { conflictId:string;command:Resolution;disposition:string;superseded?:boolean };
 function resolutionKey(key:string,id:string,version:number):IDBValidKey { return [key,['resolution',id,version]]; }
 function isResolutionEntry(value:unknown):value is ResolutionEntry {
   if(!isRecord(value) || typeof value.conflictId!=='string' || !uuid.test(value.conflictId) ||
@@ -400,7 +440,7 @@ export async function stageResolution(key:string, view:CheckpointView|undefined,
       if(!isResolutionEntry(stored) || stored.conflictId!==id) throw new Error('Invalid stored resolution');
       if(!replaceableResolution.includes(stored.disposition) || stored.command.grant.issued>=command.grant.issued) return stored;
       // Keep the refused attempt as history beside the new intent.
-      store.add(stored,[key,['resolution',id,command.version,'attempt',stored.command.operationId]]);
+      store.add({...stored,superseded:true},[key,['resolution',id,command.version,'attempt',stored.command.operationId]]);
       store.put(entry,slot);
       return entry;
     }
@@ -451,9 +491,10 @@ export async function readStaleDrafts(key:string,item:ItemRevision):Promise<Chec
 }
 
 // D-02: the explicitly continued draft becomes the head of the current revision slot, which is
-// what recovery opens after a reload. Earlier drafts stay untouched in their own slots.
+// what recovery opens after a reload. If that slot already holds a current draft, or another
+// open editor holds it, the continuation becomes a new sibling draft instead. Nothing is replaced.
 export async function advanceReviewedDraft(
-  key:string,view:CheckpointView,token:string,item:ItemRevision,draft:Draft,
+  key:string,view:CheckpointView,token:string,item:ItemRevision,draft:Draft,liveTokens:string[]=[],
 ):Promise<CheckpointView> {
   const target=JSON.stringify([key,item.revision]);
   return readSlot(view.slot,'readwrite',(head,claim,tx)=>{
@@ -462,26 +503,34 @@ export async function advanceReviewedDraft(
       itemId:item.id,itemVersion:item.revision,parent:null};
     if(!isCheckpoint(next,item.id))throw new Error('Invalid reviewed draft');
     const heads=tx.objectStore(storeName), claims=tx.objectStore(claimStore);
-    if(view.slot===target){
-      // Same slot: it must not already hold a current draft.
-      if(head!==undefined && eligibleCheckpoint(head,item)) throw new StaleCheckpointError();
-      heads.put(next,target);
-      return {slot:target,head:next,claim:view.claim};
-    }
-    const existing=heads.get(target), owner=claims.get(target);
-    const taken={token,epoch:1};
+    const result:CheckpointView={slot:target,head:next,claim:{token,epoch:1}};
+    const sibling=()=>{
+      const slot:CheckpointSlot=[key,next.source];
+      heads.add(next,slot);
+      claims.add({token,epoch:1},slot);
+      result.slot=slot; result.claim={token,epoch:1};
+    };
+    // At most one current draft lives in the base and revision-named slots, so recovery by
+    // content stays unambiguous. Any other continuation is a sibling, listed by Find drafts.
+    const prefix='['+JSON.stringify(key)+',';
+    const named=heads.getAll(IDBKeyRange.bound(prefix,prefix+'\uffff')), base=heads.get(key);
+    const owner=claims.get(target);
     owner.onsuccess=()=>{
       try {
         requireLease();
         const held=owner.result as Claim|undefined;
-        // Never take over a current draft or another editor's claim here.
-        if(existing.result!==undefined || held && held.token!==token) { abortPending(tx); return; }
-        taken.epoch=(held?.epoch??0)+1;
-        heads.add(next,target);
+        const current=[...named.result,base.result].some(value=>eligibleCheckpoint(value,item));
+        if(current || held && held.token!==token && liveTokens.includes(held.token)) {
+          sibling(); return;
+        }
+        if(view.slot===target){ heads.put(next,target); result.claim=view.claim; return; }
+        const taken={token,epoch:(held?.epoch??0)+1};
+        heads.put(next,target);
         claims.put(taken,target);
+        result.claim=taken;
       } catch { abortPending(tx); }
     };
-    return {slot:target,head:next,claim:taken};
+    return result;
   });
 }
 
@@ -558,8 +607,20 @@ export async function writeCheckpoint(
   });
 }
 
-export async function readArchivedCheckpoints(key: string, item: ItemRevision): Promise<{
-  choices: CheckpointRef[];
+export type DraftChoice = CheckpointRef & { slot?: CheckpointSlot };
+export async function readArchivedCheckpoints(key: string, item: ItemRevision, openSlot?: CheckpointSlot): Promise<{
+  choices: DraftChoice[];
+  incompatible: boolean;
+}> {
+  const siblings = await readSiblingCheckpoints(key, item);
+  // Current drafts in the base or revision-named slots are listed too, except the open one.
+  const named = (await readStringSlots(key)).filter(({ slot, value }) => slot !== openSlot && eligibleCheckpoint(value, item))
+    .map(({ slot, value }) => ({ source: (value as Checkpoint).source, generation: (value as Checkpoint).generation, slot }));
+  return { choices: [...siblings.choices, ...named], incompatible: siblings.incompatible };
+}
+
+async function readSiblingCheckpoints(key: string, item: ItemRevision): Promise<{
+  choices: DraftChoice[];
   incompatible: boolean;
 }> {
   const database = await openDatabase();
@@ -584,6 +645,14 @@ export async function readArchivedCheckpoints(key: string, item: ItemRevision): 
   } finally {
     database.close();
   }
+}
+
+// A local save is reported only if the saved head can be reopened: by recovery, or from the picker.
+export async function isRecoverable(key: string, item: ItemRevision, head: CheckpointRef) {
+  const recovered = await readRecoveryCheckpoint(key, item);
+  if (equalHead(recovered.head, head)) return true;
+  const { choices } = await readArchivedCheckpoints(key, item);
+  return choices.some(choice => equalHead(choice, head));
 }
 
 export async function activateArchivedCheckpoint(
