@@ -43,3 +43,20 @@ On December 3, 2026, the project owner approved Option B and authorized document
 - Preserve private checkpoints and existing pending records with their payloads, operation IDs and provenance. H3 owns Record Count creation, delivery, receipts, idempotency and conflict resolution. D-03 applies. D-05 and D-06 remain deferred.
 - Use transactional tab claims with owner tokens and epochs, independent forks, stale-writer fencing and wake revalidation. Fall back to read-only when safe ownership is uncertain, subject to the lease.
 - H2-A through H2-E precede H2-02. H3-01 depends on H2-02. The owner approved roadmap direction only. Renewed D-08 and D-09 approvals and explicit successor task authorization are pending.
+
+## D-08 and D-09 renewal for the H2 roadmap
+
+On December 3, 2026, the project owner explicitly renewed D-08 and D-09 for the exact bytes below. The working files and committed blobs matched at approval recording entry a67352dabc62254a9a84fd03999902cc6a2b1bbe.
+
+- D-08 approved SPEC.md SHA-256 `4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2`.
+- D-09 approved PLAN.md SHA-256 `268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb`.
+
+These approvals cover the identified document bytes. D-12 remains historical. Successor authorization for H2-A awaits a separate owner decision.
+
+## D-14 H2-A implementation authorization
+
+On December 3, 2026, the project owner authorized Codex to implement and verify H2-A only. Entry was main at a67352dabc62254a9a84fd03999902cc6a2b1bbe with the three existing unstaged renewal records.
+
+- D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2.
+- D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb.
+- Scope is the compiled, versioned static shell and focused tests under FR-05, NFR-01, AC-05 and AC-11. Verify warm navigation, cold bootstrap, failed update preservation and static-only caching. Run affected H1 regressions and stop for independent read-only review and owner review. Product scope ends at H2-A. The owner prohibited committing and pushing.

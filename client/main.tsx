@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -43,11 +45,17 @@ function App() {
 
   useEffect(() => {
     fetch('/api/item')
+      .catch(() => {
+        setError('Connect to the internet to open the count sheet.');
+        return null;
+      })
       .then(response => {
+        if (!response) return null;
         if (!response.ok) throw new Error('Item unavailable');
         return response.json() as Promise<Item>;
       })
       .then(async item => {
+        if (!item) return;
         const checkpoint = await readCheckpoint(localKey(item));
         setLoaded({ item, checkpoint });
       })
@@ -244,3 +252,8 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' })
+    .catch(error => console.warn('Offline shell could not be installed.', error));
+}

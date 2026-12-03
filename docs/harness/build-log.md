@@ -212,3 +212,33 @@ Verified a clean E:\SpectoV checkout on main. Local HEAD, origin/main and GitHub
 The checkpoint already listed these fingerprints. This handoff binds them to the verified committed revision. The earlier D-13 candidate fingerprints above describe the superseded candidate at 5f73be24182728bc319a03fc045971f224ef4a7a and remain historical. SPEC.md and PLAN.md were frozen for owner review. H1-01 remains the last verified product milestone.
 
 D-08 and D-09 renewals await explicit approval of the exact fingerprints above. D-12 is historical. Any successor H2-A authorization requires a separate owner decision after both renewals. This receipt records documentation verification only.
+
+## December 3, 2026 D-08 and D-09 renewal receipt
+
+On December 3, 2026, the project owner explicitly renewed D-08 and D-09 for the exact bytes below. The working files and committed blobs matched at approval recording entry a67352dabc62254a9a84fd03999902cc6a2b1bbe.
+
+- D-08 approved SPEC.md SHA-256 `4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2`.
+- D-09 approved PLAN.md SHA-256 `268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb`.
+
+These approvals cover the identified document bytes. D-12 remains historical. Successor authorization for H2-A awaits a separate owner decision.
+
+The document approval gate is recorded. The H2-A product gate awaits separate authorization.
+
+## H2-A entry and gate
+
+D-14 authorizes H2-A only. Both approved hashes matched at entry. The three existing unstaged governance files were snapshotted before authorized additions. Run npm run build, npm run test:unit and the Playwright suite against the compiled servers and isolated PostgreSQL fixture. Exercise real service-worker installation and update, offline bootstrap and static cache contents. Record exact candidate evidence and stop for independent review.
+
+### H2-A execution evidence
+
+Base HEAD a67352dabc62254a9a84fd03999902cc6a2b1bbe. Tested working-tree inputs are identified by SHA-256 f4e75595d316ff973c37ade2816917e58dd5c1b8a11f7deb24ea7012b5c73812 of the sorted JSON file-hash map in the H2-A evidence manifest. Exact approved SPEC.md and PLAN.md hashes rechecked. Review requires the candidate diff plus this manifest. The candidate has no commit because the owner prohibited committing. The evaluation policy requires a clean full-SHA candidate and independent read-only review for PASS.
+
+Windows 10.0.26200, Node 22.16.0, Vite 6.4.6, PostgreSQL 17.5, Playwright 1.65.2 and headless Edge 158.0.4370.45. Fixture database spectov_h2a on loopback port 55434. Commands and outcomes:
+
+- npm run build — exit 0. Compiled client and server and emitted shell-worker.js.
+- npm run test:unit — exit 0, 1/1 passed.
+- npm run db:seed — exit 0 against the disposable fixture.
+- node node_modules/@playwright/test/cli.js test --reporter=list,json with H1_BROWSER_CHANNEL=msedge — exit 0, 8/8 passed. H1 6/6 and H2-A 2/2 with zero skips or flakes. Raw JSON receipt SHA-256 3624d00ce91440dbab2bc9db0216c935dcf92982d18ab7ea0fe4a0e741155e5f.
+
+AC-05 and AC-11 shell evidence. Warm navigation rendered connection guidance without protected content. A fresh disconnected context received the browser offline error and loaded online after connectivity returned. The actual cache spectov-shell-ad345e32305500a8a3eb0ba3ef769d6bc7e35e5f0e0bbfd5feab3b2246c7c07d held exactly /assets/index-B-QZ9cu8.js, /assets/index-Pco_VpZ-.css, /index.html after authenticated item and private checkpoint operations. Offline API fetch failed. A test HTTP server supplied a mismatched compiled asset with HTTP 200. The replacement worker became redundant and the previous shell still loaded offline. A complete replacement waited while an old client remained, then activated after it closed.
+
+Assessment is BLOCKED for acceptance pending independent read-only review and a clean full-SHA proof candidate. Developmental gates passed. Physical restart, storage eviction and deployed-origin behavior were outside the executed browser tests. H2-A awaits review. H2-B remains outside D-14.
