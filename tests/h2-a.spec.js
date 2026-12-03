@@ -6,7 +6,7 @@ import { createApp } from '../dist/server/app.js';
 import { fixtureHeaders } from './fixture-auth.mjs';
 
 const compiledWorker = new URL('../dist/client/shell-worker.js', import.meta.url);
-const reminder = 'Connect to the internet to open the count sheet.';
+const reminder = 'Protected work is locked. Saved work is retained. Connect and reauthenticate to restore eligible work.';
 
 async function shellInventory(page) {
   return page.evaluate(async () => {

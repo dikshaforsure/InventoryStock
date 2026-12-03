@@ -7,7 +7,7 @@
     "build": "tsc --noEmit && tsc -p tsconfig.server.json && vite build",
     "start": "node dist/server/start.js",
     "db:seed": "node scripts/seed.mjs",
-    "test:unit": "node --experimental-strip-types --experimental-test-isolation=none --test tests/preview.test.mjs",
+    "test:unit": "node --experimental-strip-types --experimental-test-isolation=none --test tests/preview.test.mjs tests/lease.test.mjs",
     "test:browser": "playwright test"
   },
   "dependencies": {

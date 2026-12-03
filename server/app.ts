@@ -46,7 +46,8 @@ function checkpointFrom(input: unknown) {
   };
 }
 
-export function createApp(pool: Pool, authenticate: (request: Request) => Principal | null = () => null) {
+export function createApp(pool: Pool, authenticate: (request: Request) => Principal | null = () => null,
+  qualifiedProfile: (request: Request, principal: Principal) => boolean = () => false) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (request, response, next) => {
@@ -60,7 +61,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     next();
   }, express.json({ limit: '16kb' }));
 
-  app.get('/api/item', async (_request, response) => {
+  app.get('/api/item', async (request, response) => {
     const { tenantId, userId }: Principal = response.locals.principal;
     const { rows } = await pool.query(`
       SELECT item.id, item.stocktake, item.shelf, item.item, item.expected_quantity,
@@ -71,7 +72,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(404);
       return;
     }
-    response.json({ ...rows[0], scope: JSON.stringify([tenantId, userId]) });
+    const issued = Date.now();
+    response.json({ ...rows[0], scope: JSON.stringify([tenantId, userId]),
+      lease: { issued, expires: issued + 86_400_000,
+        qualified: qualifiedProfile(request, response.locals.principal) } });
   });
 
   app.post('/api/item-ack', async (request, response) => {

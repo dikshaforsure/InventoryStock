@@ -15,7 +15,7 @@ export default defineConfig({
     extraHTTPHeaders: fixtureHeaders(),
   },
   webServer: [
-    { command: 'node tests/serve.mjs', url: 'http://127.0.0.1:4173', reuseExistingServer: false },
+    { command: 'node tests/serve.mjs --model-qualified-clock', url: 'http://127.0.0.1:4173', reuseExistingServer: false },
     { command: 'node dist/server/start.js', env: { PORT: '4174' }, url: 'http://127.0.0.1:4174', reuseExistingServer: false },
   ],
 });

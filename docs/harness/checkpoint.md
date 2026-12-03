@@ -12,11 +12,11 @@
 | H1 entry revision | Clean main at 95fb2fcf69295aba1146ec2358e2933f397c64c2, the committed D-08 and D-09 record. |
 | H0 and D-03 | H0 document corrections passed. D-03 approved by the project owner on December 3, 2026. B resumes the last coherent server-acknowledged checkpoint. Never-transferred edits remain local to disconnected A while its storage survives. |
 | Authorization | D-15 authorizes H2-A through H2-E and H2-02 in order against the renewed D-08 and D-09 fingerprints below. D-13 governs. D-12 is historical and D-14 records the original H2-A-only scope. D-02, D-05, D-06 and D-07 remain deferred. |
-| Last accepted candidate | H2-B PASS at 1836b4719ee5ea0430b7efa3c264ace793b88955. H2-A PASS remains at 07d27fa22457a06bceb323c1455857ed58efa780. H1-01 acceptance remains at f66cd178c157f4025b2129ffb8ffba01b884f85c. |
+| Last accepted candidate | H2-C PASS at f5f67b3f7c46277dcf2d2706e15c5abacfbcb037. H2-B PASS at 1836b4719ee5ea0430b7efa3c264ace793b88955. H2-A PASS remains at 07d27fa22457a06bceb323c1455857ed58efa780. H1-01 acceptance remains at f66cd178c157f4025b2129ffb8ffba01b884f85c. |
 | Historical H2-B clean full-SHA proof | Original gates passed at 60031287e5ccd6c780a949867117ead22181c215. The subsequent independent review returned RETRYABLE_FAILURE. |
 | H2-B repair | Exact-SHA executable proof and independent review passed. See the build log and proof package. |
-| H2-C | Repair attempt 2 passed developmental Edge gates (18/18 full and 10/10 focused). Clean full-SHA gates and independent review remain pending. |
-| Next action | Owner authorized one local repair commit. Verify its exact SHA and obtain independent H2-C PASS before H2-D. |
+| H2-C | Repair attempt 2 passed clean full-SHA gates and independent review by /root/independent_h2c_final. Full Edge 18/18 and focused 10/10. See the build log. |
+| Next action | H2-D may proceed under D-15. Physical Windows/Edge qualification remains outstanding. |
 
 Approved exact bytes. D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2. D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb. H1 acceptance remains bound to the recorded H1 candidate.
 

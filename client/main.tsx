@@ -9,6 +9,7 @@ import {
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode,
 } from './checkpoint';
 import { preview } from './preview';
+import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
 import './style.css';
 
 type Item = {
@@ -21,6 +22,7 @@ type Item = {
   official_quantity: number | null;
   revision: number;
   scope: string;
+  lease: Grant;
 };
 
 function localKey(item: Item) {
@@ -28,6 +30,7 @@ function localKey(item: Item) {
 }
 
 async function sendJson(url: string, method: string, data: unknown) {
+  requireLease();
   const response = await fetch(url, {
     method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
@@ -36,6 +39,7 @@ async function sendJson(url: string, method: string, data: unknown) {
 }
 
 async function receiveJson(url: string) {
+  requireLease();
   const response = await fetch(url);
   if (!response.ok) throw new Error('Request failed');
   return response.json();
@@ -46,9 +50,38 @@ function App() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    fetch('/api/item')
+    const start = sample();
+    let cancelled = false;
+    let active = false;
+    const locked = () => {
+      active = false;
+      cancelled = true;
+      document.documentElement.dataset.protected = 'locked';
+      setLoaded(undefined);
+      setError(lockedMessage);
+    };
+    const check = () => {
+      if (!active) return;
+      try { requireLease(); } catch { /* lockWork has obscured the editor */ }
+    };
+    const end = () => { cancelled = true; lockWork(); locked(); };
+    const visibility = () => {
+      if (document.hidden) document.documentElement.dataset.protected = 'hidden';
+      else {
+        check();
+        if (document.documentElement.dataset.protected === 'hidden' && active) {
+          delete document.documentElement.dataset.protected;
+        }
+      }
+    };
+    window.addEventListener('pagehide', end);
+    document.addEventListener('freeze', end);
+    window.addEventListener('pageshow', check);
+    document.addEventListener('visibilitychange', visibility);
+    const timer = window.setInterval(check, 500);
+    fetch('/api/item', { cache: 'no-store' })
       .catch(() => {
-        setError('Connect to the internet to open the count sheet.');
+        setError(lockedMessage);
         return null;
       })
       .then(response => {
@@ -57,19 +90,31 @@ function App() {
         return response.json() as Promise<Item>;
       })
       .then(async item => {
-        if (!item) return;
+        if (!item || cancelled) return;
+        beginLease(start, item.lease, locked);
+        active = true;
+        visibility();
         let view = await readCheckpoint(localKey(item), item.id);
         const token = await getEditorToken();
         if (token) view = await claimCheckpoint(view, item.id, token).catch(() => view);
-        setLoaded({ item, view, token });
+        requireLease();
+        if (!cancelled) setLoaded({ item, view, token });
       })
       .catch(error => setError(error instanceof IncompatibleCheckpointError
-        ? error.message : 'Could not load the count sheet or recover its draft.'));
+        || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.'));
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener('pagehide', end);
+      document.removeEventListener('freeze', end);
+      window.removeEventListener('pageshow', check);
+      document.removeEventListener('visibilitychange', visibility);
+    };
   }, []);
 
   if (error) return <main role="alert">{error}</main>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
-  return <Editor item={loaded.item} entry={loaded.view} token={loaded.token} />;
+  return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token} /></div>;
 }
 
 function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; token?: string }) {
@@ -133,6 +178,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
   }
 
   function change<K extends 'mode' | 'cartons' | 'loose'>(field: K, value: Draft[K]) {
+    try { requireLease(); } catch { return; }
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
     edit.current += 1;
     setStatus('');
@@ -177,6 +223,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
         visited.add(parent.source);
         const localParent = await readForkParent(key, item.id, parent);
         if (!localParent) break; // The existing server parent check handles synced parents.
+        requireLease();
         const available = await fetch(`/api/checkpoints/${parent.source}/${parent.generation}`);
         if (available.ok) break;
         if (available.status !== 404) throw new Error('Could not verify fork parent');

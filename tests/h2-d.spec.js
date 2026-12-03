@@ -1,0 +1,107 @@
+import { test, expect } from '@playwright/test';
+
+const retained = /Saved work is retained/;
+const loose = page => page.getByLabel('Loose units', { exact: true });
+const save = page => page.getByRole('button', { name: 'Save draft on this device' });
+
+async function stored(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('spectov-checkpoints');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction(['heads', 'claims']);
+      const heads = tx.objectStore('heads').getAll();
+      const claims = tx.objectStore('claims').getAll();
+      tx.oncomplete = () => { db.close(); resolve({ heads: heads.result, claims: claims.result }); };
+    };
+  }));
+}
+
+test('H2-D two offline confirmations survive continuity loss and locked warm restart', async ({ page, context }) => {
+  await page.goto('/');
+  await expect(save(page)).toBeEnabled();
+  const grant = (await (await page.request.get('/api/item')).json()).lease;
+  expect(grant.expires - grant.issued).toBe(86400000);
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await context.setOffline(true);
+  for (const [index, input] of ['03', '04'].entries()) {
+    await loose(page).fill(input);
+    await save(page).click();
+    await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+    expect((await stored(page)).heads[0]).toMatchObject({ generation: index + 1, loose: input });
+  }
+  const before = await stored(page);
+  await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
+  await expect(page.getByRole('alert')).toHaveText(retained);
+  await expect(loose(page)).toHaveCount(0);
+  expect(await stored(page)).toEqual(before);
+  const url = page.url();
+  await page.close();
+  const reopened = await context.newPage();
+  await reopened.goto(url);
+  await expect(reopened.getByRole('alert')).toHaveText(retained);
+  expect(await stored(reopened)).toEqual(before);
+});
+
+test('H2-D unqualified or overdue response never opens local storage', async ({ page }) => {
+  for (const qualified of [false, true]) {
+    await page.route('**/api/item', async route => {
+      const response = await route.fetch();
+      const item = await response.json();
+      item.lease.qualified = qualified;
+      if (qualified) item.lease.expires = item.lease.issued + 500;
+      await route.fulfill({ json: item });
+    });
+    await page.goto('/');
+    await expect(page.getByRole('alert')).toHaveText(retained);
+    expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
+    await page.unroute('**/api/item');
+  }
+});
+
+test('H2-D clock rollback locks this execution independently of a second tab', async ({ page, context }) => {
+  const second = await context.newPage();
+  await page.goto('/');
+  await expect(save(page)).toBeEnabled();
+  await second.goto(page.url());
+  await expect(loose(second)).toBeVisible();
+  const before = await stored(page);
+  await page.evaluate(() => {
+    const earlier = Date.now() - 60000;
+    Date.now = () => earlier;
+    document.querySelector('button[type=button]')?.click();
+  });
+  await expect(page.getByRole('alert')).toHaveText(retained);
+  await expect(loose(second)).toBeVisible();
+  expect(await stored(page)).toEqual(before);
+});
+
+test('H2-D expiry aborts an outstanding save and suppresses private display', async ({ page }) => {
+  await page.route('**/api/item', async route => {
+    const item = await (await route.fetch()).json();
+    item.lease.expires = item.lease.issued + 15000;
+    await route.fulfill({ json: item });
+  });
+  await page.goto('/');
+  await expect(save(page)).toBeEnabled();
+  const before = await stored(page);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const write = put.call(this, value, key);
+      if (this.name === 'heads') write.onsuccess = () => {
+        window.writeHeld = true;
+        const hold = () => { this.count().onsuccess = hold; };
+        hold();
+      };
+      return write;
+    };
+  });
+  await loose(page).fill('05');
+  await save(page).click();
+  await page.waitForFunction(() => window.writeHeld);
+  await expect(page.getByRole('alert')).toHaveText(retained, { timeout: 18000 });
+  await expect(loose(page)).toHaveCount(0);
+  expect(await stored(page)).toEqual(before);
+});

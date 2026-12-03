@@ -10,3 +10,5 @@ select { margin-bottom: 1rem; }
 button { padding: 0.55rem 0.8rem; font: inherit; }
 dl > div { display: flex; gap: 1rem; margin-top: 0.8rem; }
 dd { margin: 0; font-weight: 650; }
+
+html[data-protected] .protected-editor { visibility: hidden; }

@@ -1,3 +1,5 @@
+import { guardWrite, requireLease } from './lease';
+
 export type Mode = 'cartons' | 'units';
 export type Focus = { field: 'cartons' | 'loose'; start: number; end: number };
 export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus | null };
@@ -28,6 +30,7 @@ export class StaleCheckpointError extends Error {
 }
 
 function openDatabase(): Promise<IDBDatabase> {
+  requireLease();
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(databaseName, 2);
     request.onupgradeneeded = event => {
@@ -154,8 +157,10 @@ async function readSlot<S>(
 ): Promise<S> {
   const database = await openDatabase();
   try {
+    requireLease();
     const transaction = database.transaction([storeName, claimStore], mode,
       mode === 'readwrite' ? { durability: 'strict' } : undefined);
+    if (mode === 'readwrite') guardWrite(transaction);
     const heads = transaction.objectStore(storeName);
     const claims = transaction.objectStore(claimStore);
     const originHead = origin && heads.get(origin.view.slot);
@@ -166,6 +171,7 @@ async function readSlot<S>(
     let error: unknown;
     claim.onsuccess = () => {
       try {
+        requireLease();
         if (origin) assertOwner(origin.view, origin.token, originHead!.result, originClaim!.result);
         result = use(head.result, claim.result, transaction);
       } catch (cause) {
@@ -263,6 +269,7 @@ export async function writeCheckpoint(
       const retained = store.get(keyForParent);
       retained.onsuccess = () => {
         try {
+          requireLease();
           if (retained.result === undefined) store.add(previous, keyForParent);
           else if (!isCheckpoint(retained.result, itemId) || !equalHead(retained.result, previous)) {
             transaction.abort();
@@ -291,12 +298,14 @@ export async function readArchivedCheckpoints(key: string, itemId: string): Prom
 }> {
   const database = await openDatabase();
   try {
+    requireLease();
     const transaction = database.transaction(storeName, 'readonly');
     const range = IDBKeyRange.bound([key, ''], [key, '\uffff']);
     const store = transaction.objectStore(storeName);
     const keys = store.getAllKeys(range);
     const read = store.getAll(range);
     await transactionDone(transaction);
+    requireLease();
     const choices: CheckpointRef[] = [];
     read.result.forEach((value: unknown, index) => {
       const storedKey = keys.result[index];
@@ -317,9 +326,11 @@ export async function activateArchivedCheckpoint(
   if (Array.isArray(view.slot)) throw new StaleCheckpointError();
   const database = await openDatabase();
   try {
+    requireLease();
     const transaction = database.transaction([storeName, claimStore], 'readwrite', { durability: 'strict' });
     const store = transaction.objectStore(storeName);
     const claims = transaction.objectStore(claimStore);
+    guardWrite(transaction);
     const archivedKey = [key, choice.source];
     const previous = store.get(key);
     const owner = claims.get(key);
@@ -327,6 +338,7 @@ export async function activateArchivedCheckpoint(
     const pick = store.get(archivedKey);
     pick.onsuccess = () => {
       try {
+        requireLease();
         assertOwner(view, token, previous.result, owner.result);
         if (archivedOwner.result !== undefined || !isCheckpoint(pick.result, itemId) ||
             !equalHead(pick.result, choice) ||

@@ -140,7 +140,13 @@ test('H2-B · committed v1 checkpoints and incompatible bytes survive write faul
     const reopened = await inspectCheckpoints(context, baseURL);
     expect(await storedBytes(reopened)).toEqual(confirmed);
     const restored = await context.newPage();
+    await context.setOffline(true);
     await restored.goto('/');
+    await expect(restored.getByRole('alert')).toContainText('Saved work is retained');
+    await expect(restored.getByLabel('Loose units', { exact: true })).toHaveCount(0);
+    expect(await storedBytes(reopened)).toEqual(confirmed);
+    await context.setOffline(false);
+    await restored.reload();
     await expect(restored.getByLabel('Loose units', { exact: true })).toHaveValue('004');
     await expect(restored.getByLabel('Loose units', { exact: true })).toBeFocused();
     expect(await restored.getByLabel('Loose units', { exact: true }).evaluate(input =>
