@@ -416,3 +416,7 @@ The enrolled application received a qualified grant through the fresh exchange, 
 Fresh read-only reviewer /root/h2_02_independent returned PASS for 1c5aad5868e0c93d19f865ae9f66728f3393f1f9 on AC fingerprint 61b54b66f0e3faa20800bc311c8916f16d66ed53fae6db3f56166863d2fd1e36. The operator restarted Windows on December 3, 2026. A new boot was recorded at 16:55:20 UTC. The offline locked shell reopened with zero application IndexedDB opens or transactions, and the complete storage hash matched the pre-restart snapshot. Fresh online recovery restored generation 2 with both saved operands and issued no checkpoint writes. The acknowledgment, head, history and Record event counts remained zero and official quantity remained NULL. The fixture stopped.
 
 The reviewer verified the H2-A through H2-E entry records, exact manifests, 5/5 unit, 7/7 focused and 33/33 unfiltered Edge tests, both response orders, the production entry and artifact checks, and the physical receipts. See .local/e-a-162835/h2-02/independent-final-integration-review.md. Final project-owner acceptance remains pending under D-15.
+
+### Phase H2 owner acceptance
+
+On December 3, 2026, the project owner explicitly accepted the frozen integration candidate 1c5aad5868e0c93d19f865ae9f66728f3393f1f9 in the Codex chat. The H2-02 technical PASS and the owner's decision complete Phase H2 under D-15. See the decision register and the local owner acceptance receipt.
