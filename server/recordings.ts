@@ -217,6 +217,11 @@ export function registerRecordings(app: Express, pool: Pool,
         await db.query('COMMIT');
         res.status(status).json(outcome);
       };
+      // Participants and selections outside the conflict are refused before any receipt is written.
+      const members=(await db.query(observations,[id])).rows;
+      if(members.some(member=>member.actor===p.userId)){res.sendStatus(403);return;}
+      const winner=members.find(member=>member.id===selected);
+      if(!winner){res.sendStatus(422);return;}
       // The H3-01 closure fence applies to resolutions too.
       if(!row.open || row.invalidated_at && grant.issued<=row.invalidated_at.getTime()){
         await settle({disposition:'closed',operationId,conflictId:id,version},409);return;
@@ -224,10 +229,6 @@ export function registerRecordings(app: Express, pool: Pool,
       if(row.resolved_at || row.version!==version){
         await settle({disposition:'stale-conflict',operationId,conflictId:id,version},409);return;
       }
-      const members=(await db.query(observations,[id])).rows;
-      if(members.some(member=>member.actor===p.userId)){res.sendStatus(403);return;}
-      const winner=members.find(member=>member.id===selected);
-      if(!winner){res.sendStatus(422);return;}
       const quantity=winner.observation.quantity;
       await db.query(`UPDATE count_conflict SET selected_event=$2,resolved_by=$3,resolved_at=clock_timestamp()
         WHERE id=$1`,[id,selected,p.userId]);

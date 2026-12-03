@@ -244,17 +244,21 @@ test('H3-02 only an online delegated nonparticipant in the same tenant may resol
   await delegate('another-counter');
   // Another tenant can neither see nor resolve this conflict, and its row is independent.
   expect((await json(await south.get(`/api/conflicts/${open.id}`))).status).toBe(404);
-  // A selection outside this conflict, including another tenant's observation, is refused without effect.
-  const outside = (await db.query("SELECT id::text FROM record_event WHERE tenant_id='south' ORDER BY id LIMIT 1")).rows[0]
-    ?? (await db.query('SELECT id::text FROM record_event WHERE NOT (id::text = ANY($1)) ORDER BY id LIMIT 1', [open.events])).rows[0];
-  const untouched = await effects();
-  expect((await resolve(other, open.id, await resolution(other, open.version, outside.id, open.id))).status).toBe(422);
-  expect(await effects()).toEqual(untouched);
-  expect((await resolve(south, open.id, await resolution(south, open.version, open.events[0]))).status).toBe(403);
+  // Another tenant's row is independent: recording there opens no conflict here.
   expect(await current(south)).toEqual({ ...southBefore, lease: expect.anything() });
   const southRecorded = await record(south, command(await grantFor(south), southBefore.revision, 7));
   expect(southRecorded.body).toMatchObject({ disposition: 'recorded', quantity: 7, revision: southBefore.revision + 1 });
   expect(await openConflict('south')).toBeUndefined();
+  // A selection outside this conflict is refused without effect: another tenant's observation,
+  // and a same-tenant observation that is not a member.
+  const foreign = (await db.query('SELECT id::text FROM record_event WHERE operation_id=$1', [southRecorded.body.operationId])).rows[0].id;
+  const nonMember = (await db.query("SELECT id::text FROM record_event WHERE tenant_id='north' AND NOT (id::text = ANY($1)) ORDER BY id LIMIT 1", [open.events])).rows[0].id;
+  for (const outside of [foreign, nonMember]) {
+    const untouched = await effects();
+    expect((await resolve(other, open.id, await resolution(other, open.version, outside, open.id))).status).toBe(422);
+    expect(await effects()).toEqual(untouched);
+  }
+  expect((await resolve(south, open.id, await resolution(south, open.version, open.events[0]))).status).toBe(403);
   // A session without current reauthentication is rejected even with a delegated capability.
   const offline = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('otherUser', false) });
   expect((await resolve(offline, open.id, await resolution(other, open.version, open.events[0]))).status).toBe(401);
