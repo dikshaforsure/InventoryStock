@@ -85,3 +85,13 @@ On December 3, 2026 the project owner selected the following options in the H3 p
 - An authorized Coordinator delegates a tenant-and-count resolution capability. Only an online, currently authorized nonparticipant may resolve.
 - Codex is the sole designated writer. Local candidate and governance commits are authorized from product 1c5aad5868e0c93d19f865ae9f66728f3393f1f9 and receipts 99b2b7ae0159ffe384294a4750b4a0cd7a5f1e65. D-08 SPEC SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2 and D-09 PLAN SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb apply.
 - H3-01 preserves stale commands pending H3-02. H3 covers basic gap recovery and H5 owns long-absence qualification. Independent test execution and separate read-only candidate review precede package PASS. H3-02 follows H3-01 PASS. Stop after integrated technical review for owner acceptance. Authorization is local only.
+
+## H3 owner decisions after Windows qualification run 1796329071
+
+On December 4, 2026 the project owner recorded the following in the H3 completion chat.
+
+- G1 confirmed. Claude is the designated writer for the H3 work and its associated local commits.
+- Reviewer independence approved on condition that the final candidate receives a separately launched read-only independent review session.
+- S4 delegation provenance deferred to H5-01. Production resolver delegation management stays fail-closed until it is implemented and authorized.
+- N-g approved for H3. Implement an accessible conflict inspection and resolution interface for unassigned Reviewers who hold a valid delegated resolution capability, keeping current online authorization, tenant and count scope, the nonparticipant rule, the current conflict version, commit-time revalidation, durable intent and original-ID recovery. This grants no resolution privilege beyond the delegated capability.
+- Failure A in run 1796329071 (check-local.mjs:51) is a product behaviour change from H3-02 repair 1: the pre-queue shared-feed check persisted the shared-count cache before an aborted queue. Owner selected the product fix: compare with the shared feed in memory without persisting. The H3-01 probe assertion stays unchanged. Bounded H3-02 repairs remain exhausted; this change and N-g form a new owner-authorized candidate requiring complete candidate-bound qualification and a separately launched independent review.
