@@ -2,7 +2,8 @@ import express, { type Request } from 'express';
 import type { Pool } from 'pg';
 import { fileURLToPath } from 'node:url';
 
-export type Principal = { tenantId: string; userId: string; authenticatedAt: number };
+type RecoveryItem = { id: string; revision: number };
+export type Principal = { tenantId: string; userId: string; authenticatedAt: number; recoveryItem?: RecoveryItem };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const assignedItem = `
   FROM stocktake_item AS item
@@ -10,6 +11,11 @@ const assignedItem = `
   WHERE assignment.tenant_id = $1 AND assignment.user_id = $2
     AND assignment.assignment_active AND assignment.can_count AND item.stocktake_open
 `;
+
+function withinRecoveryItem(principal: Principal, id: unknown, revision: unknown) {
+  const item = principal.recoveryItem;
+  return !item || (item.id === id && item.revision === revision);
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -50,37 +56,76 @@ function checkpointFrom(input: unknown) {
 export function createApp(pool: Pool, authenticate: (request: Request) => Principal | null = () => null,
   qualifiedProfile: (request: Request, principal: Principal) => boolean = () => false,
   reauthenticate: (request: Request) => Principal | null = () => null,
-  beginRecovery?: (request: Request) => Promise<string | null>,
+  beginRecovery?: (request: Request, item: RecoveryItem) => Promise<string | null>,
   verifyTarget: (request: Request) => Promise<boolean> = async () => true) {
   const app = express();
   function sameSession(original: Principal, current: Principal | null) {
     return current !== null && current.tenantId === original.tenantId &&
       current.userId === original.userId && current.authenticatedAt === original.authenticatedAt;
   }
+  async function assignedRow(principal: Principal) {
+    const { rows } = await pool.query(`
+      SELECT item.id, item.stocktake, item.shelf, item.item, item.expected_quantity,
+             item.frozen_pack_size, item.official_quantity, item.revision
+      ${assignedItem}
+      AND ($3::text IS NULL OR (item.id = $3 AND item.revision = $4))
+      ORDER BY item.id LIMIT 1
+    `, [principal.tenantId, principal.userId, principal.recoveryItem?.id ?? null,
+      principal.recoveryItem?.revision ?? null]);
+    return rows[0];
+  }
+  function itemResponse(item: RecoveryItem, request: Request, principal: Principal) {
+    const { tenantId, userId, authenticatedAt: issued } = principal;
+    return { ...item, scope: JSON.stringify([tenantId, userId]),
+      lease: { issued, serverNow: Date.now(), expires: issued + 86_400_000,
+        qualified: qualifiedProfile(request, principal) } };
+  }
   app.disable('x-powered-by');
   app.use('/api', (request, response, next) => {
     response.set('Cache-Control', 'no-store');
     const principal = authenticate(request);
-    const recoveryBootstrap = beginRecovery && (request.path === '/item' || request.path === '/recovery-validation');
-    if (!principal || (!recoveryBootstrap && !sameSession(principal, reauthenticate(request)))) {
+    const fresh = reauthenticate(request);
+    if (!principal) {
       response.sendStatus(401);
       return;
     }
-    response.locals.principal = principal;
+    const exchange = beginRecovery && request.method === 'POST' && request.path === '/recovery-exchange';
+    if (!exchange && !sameSession(principal, fresh)) {
+      response.sendStatus(beginRecovery && request.method === 'GET' && request.path === '/item' ? 428 : 401);
+      return;
+    }
+    response.locals.principal = exchange ? principal : fresh;
     next();
   }, express.json({ limit: '16kb' }));
 
-  app.post('/api/recovery-validation', async (request, response) => {
-    const original: Principal = response.locals.principal;
-    const { itemId, itemVersion, startup } = record(request.body);
-    const fresh = reauthenticate(request);
-    const needsExchange = startup === true && beginRecovery;
-    if ((!needsExchange && !sameSession(original, fresh)) || !qualifiedProfile(request, original)) {
+  if (beginRecovery) app.post('/api/recovery-exchange', async (request, response) => {
+    const principal: Principal = response.locals.principal;
+    if (!qualifiedProfile(request, principal) || !await verifyTarget(request)) {
       response.sendStatus(403);
       return;
     }
+    const item = await assignedRow(principal);
+    if (!item) {
+      response.sendStatus(403);
+      return;
+    }
+    const recoveryKey = await beginRecovery(request, { id: item.id, revision: item.revision });
+    if (!recoveryKey) {
+      response.sendStatus(403);
+      return;
+    }
+    response.json({ ...itemResponse(item, request, principal), recoveryKey });
+  });
+
+  app.post('/api/recovery-validation', async (request, response) => {
+    const original: Principal = response.locals.principal;
+    const { itemId, itemVersion } = record(request.body);
     if (!textField(itemId) || !positiveInteger(itemVersion)) {
       response.sendStatus(400);
+      return;
+    }
+    if (!withinRecoveryItem(original, itemId, itemVersion) || !qualifiedProfile(request, original)) {
+      response.sendStatus(403);
       return;
     }
     const { rowCount } = await pool.query(
@@ -91,35 +136,26 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(403);
       return;
     }
-    const recoveryKey = needsExchange ? await beginRecovery(request) : undefined;
-    if (needsExchange ? !recoveryKey : !sameSession(original, reauthenticate(request))) {
+    if (!sameSession(original, reauthenticate(request))) {
       response.sendStatus(403);
       return;
     }
     response.json({ itemId, itemVersion, scope: JSON.stringify([original.tenantId, original.userId]),
-      authenticatedAt: original.authenticatedAt, recoveryKey });
+      authenticatedAt: original.authenticatedAt });
   });
 
   app.get('/api/item', async (request, response) => {
     const principal: Principal = response.locals.principal;
-    const { tenantId, userId, authenticatedAt: issued } = principal;
-    const { rows } = await pool.query(`
-      SELECT item.id, item.stocktake, item.shelf, item.item, item.expected_quantity,
-             item.frozen_pack_size, item.official_quantity, item.revision
-      ${assignedItem} ORDER BY item.id LIMIT 1
-    `, [tenantId, userId]);
-    if (!rows[0]) {
+    const item = await assignedRow(principal);
+    if (!item) {
       response.sendStatus(404);
       return;
     }
-    if (!beginRecovery && !sameSession(principal, reauthenticate(request))) {
+    if (!await verifyTarget(request) || !sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }
-    const serverNow = Date.now();
-    response.json({ ...rows[0], scope: JSON.stringify([tenantId, userId]),
-      lease: { issued, serverNow, expires: issued + 86_400_000,
-        qualified: qualifiedProfile(request, response.locals.principal) } });
+    response.json(itemResponse(item, request, principal));
   });
 
   app.post('/api/item-ack', async (request, response) => {
@@ -128,6 +164,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     const { itemId, itemVersion } = record(request.body);
     if (!textField(itemId) || !positiveInteger(itemVersion)) {
       response.sendStatus(400);
+      return;
+    }
+    if (!withinRecoveryItem(principal, itemId, itemVersion)) {
+      response.sendStatus(403);
       return;
     }
     const db = await pool.connect();
@@ -164,6 +204,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     const checkpoint = checkpointFrom(input);
     if (!checkpoint || typeof receipt !== 'string' || !uuid.test(receipt) || typeof historyOnly !== 'boolean') {
       response.sendStatus(400);
+      return;
+    }
+    if (!withinRecoveryItem(principal, checkpoint.itemId, checkpoint.itemVersion)) {
+      response.sendStatus(403);
       return;
     }
     const db = await pool.connect();
@@ -238,10 +282,11 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       SELECT saved.source, saved.generation, saved.item_id AS "itemId"
       FROM private_checkpoint AS saved
       WHERE saved.tenant_id = $1 AND saved.user_id = $2
+      AND ($3::text IS NULL OR (saved.item_id = $3 AND saved.state->'itemVersion' = to_jsonb($4::integer)))
       AND EXISTS (SELECT 1 ${assignedItem} AND item.id = saved.item_id
         AND saved.state->'itemVersion' = to_jsonb(item.revision))
       ORDER BY saved.source
-    `, [tenantId, userId]);
+    `, [tenantId, userId, principal.recoveryItem?.id ?? null, principal.recoveryItem?.revision ?? null]);
     if (!await verifyTarget(request) || !sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
@@ -263,9 +308,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       FROM checkpoint_generation AS saved
       WHERE saved.tenant_id = $1 AND saved.user_id = $2
       AND saved.source = $3 AND saved.generation = $4
+      AND ($5::text IS NULL OR (saved.item_id = $5 AND saved.state->'itemVersion' = to_jsonb($6::integer)))
       AND EXISTS (SELECT 1 ${assignedItem} AND item.id = saved.item_id
         AND saved.state->'itemVersion' = to_jsonb(item.revision))
-    `, [tenantId, userId, source, generation]);
+    `, [tenantId, userId, source, generation, principal.recoveryItem?.id ?? null, principal.recoveryItem?.revision ?? null]);
     if (!rows[0]) {
       response.sendStatus(404);
       return;

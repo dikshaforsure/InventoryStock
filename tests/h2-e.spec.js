@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import pg from 'pg';
+import { once } from 'node:events';
+import { createApp } from '../dist/server/app.js';
 import { fixtureControlHeaders, fixtureHeaders } from './fixture-auth.mjs';
+import { physicalRecovery } from './physical-fixture.mjs';
 
 const save = page => page.getByRole('button', { name: 'Save draft on this device' });
 const loose = page => page.getByLabel('Loose units', { exact: true });
@@ -236,4 +239,46 @@ test('H2-E a protected picker denial after validation locks the live editor', as
   await expect(page.getByRole('alert')).toHaveText(/Saved work is retained/);
   await expect(page.getByRole('list', { name: 'Drafts' })).toHaveCount(0);
   expect(await storedHeads(page)).toEqual(baseline);
+});
+
+test('H2-E physical-style item route releases data only after the fresh exchange', async () => {
+  const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  const principal = { tenantId: 'north', userId: 'counter', authenticatedAt: Date.now() };
+  const authenticate = request => request.get('x-enrolled-fixture') === 'dedicated' ? principal : null;
+  const recovery = physicalRecovery(request => request.get('x-recovery-fixture') === 'fresh' ? principal : null);
+  let verified = true;
+  const server = createApp(db, authenticate, () => true, recovery.reauthenticate, recovery.beginRecovery,
+    async () => verified).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const enrolled = { 'x-enrolled-fixture': 'dedicated', 'x-recovery-fixture': 'fresh' };
+    const call = (path, headers = enrolled, method = 'GET') => fetch(origin + path, { headers, method });
+    const exchange = headers => call('/api/recovery-exchange', headers, 'POST');
+    const before = await call('/api/item');
+    expect(before.status).toBe(428);
+    expect(await before.text()).not.toMatch(/Training cones|stocktake|qualified/);
+    expect((await exchange({ 'x-enrolled-fixture': 'dedicated' })).status).toBe(403);
+    verified = false;
+    expect((await exchange(enrolled)).status).toBe(403);
+    verified = true;
+
+    const accepted = await exchange(enrolled);
+    expect(accepted.status).toBe(200);
+    const { recoveryKey, ...item } = await accepted.json();
+    expect(item).toMatchObject({ id: 'fixture-item', item: 'Training cones', lease: { qualified: true } });
+    expect(typeof recoveryKey).toBe('string');
+    const current = { ...enrolled, 'x-spectov-recovery-key': recoveryKey };
+    expect((await call('/api/item', current)).status).toBe(200);
+
+    // A new execution retains only the provisioning credentials.
+    expect((await call('/api/item')).status).toBe(428);
+    expect((await exchange(enrolled)).status).toBe(403);
+    expect((await call('/api/checkpoints')).status).toBe(401);
+    verified = false;
+    expect((await call('/api/item', current)).status).toBe(401);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await db.end();
+  }
 });

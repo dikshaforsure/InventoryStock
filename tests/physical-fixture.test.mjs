@@ -26,14 +26,15 @@ test('physical fixture binds the original grant to its profile, origin, Edge bui
 test('physical recovery consumes its credential and requires the in-memory page key afterward', async () => {
   const principal = { tenantId: 'north', userId: 'counter', authenticatedAt: Date.now() };
   const exchange = physicalRecovery(request => request.get('cookie') === 'provisioned' ? principal : null);
+  const item = { id: 'fixture-item', revision: 1 };
   const request = ({ cookie, key } = {}) => ({ get: name => name === 'cookie' ? cookie : key });
   const provisioned = request({ cookie: 'provisioned' });
   assert.equal(await exchange.beginRecovery(request()), null);
   assert.equal(exchange.reauthenticate(provisioned), null);
-  const key = await exchange.beginRecovery(provisioned);
+  const key = await exchange.beginRecovery(provisioned, item);
   assert.equal(typeof key, 'string');
   assert.equal(await exchange.beginRecovery(provisioned), null);
   assert.equal(exchange.reauthenticate(provisioned), null);
   assert.equal(exchange.reauthenticate(request({ key })), null);
-  assert.deepEqual(exchange.reauthenticate(request({ cookie: 'provisioned', key })), principal);
+  assert.deepEqual(exchange.reauthenticate(request({ cookie: 'provisioned', key })), { ...principal, recoveryItem: item });
 });

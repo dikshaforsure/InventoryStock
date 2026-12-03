@@ -57,15 +57,18 @@ export function physicalAuthority(token, edge, matchesTarget, authenticatedAt, c
 
 export function physicalRecovery(checkRecoveryCredential) {
   let recoveryKey;
+  let recoveryItem;
   return {
-    async beginRecovery(request) {
+    async beginRecovery(request, item) {
       if (recoveryKey || !checkRecoveryCredential(request)) return null;
       recoveryKey = randomUUID();
+      recoveryItem = item;
       return recoveryKey;
     },
     reauthenticate(request) {
-      return recoveryKey && request.get('x-spectov-recovery-key') === recoveryKey
-        ? checkRecoveryCredential(request) : null;
+      if (!recoveryKey || request.get('x-spectov-recovery-key') !== recoveryKey) return null;
+      const principal = checkRecoveryCredential(request);
+      return principal ? { ...principal, recoveryItem } : null;
     },
   };
 }
@@ -93,7 +96,8 @@ export async function enrollPhysical(target, approvedDigest) {
   return {
     ...physicalRecovery(checkRecoveryCredential),
     authenticate(request) {
-      if (request.originalUrl === '/api/recovery-validation' && request.method === 'POST') {
+      if ((request.originalUrl === '/api/recovery-exchange' && request.method === 'POST') ||
+          (request.originalUrl === '/api/item' && request.method === 'GET' && !request.get('x-spectov-recovery-key'))) {
         return checkEnrollmentCookie(request);
       }
       return checkEnrollment(request);

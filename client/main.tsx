@@ -56,12 +56,12 @@ async function receiveJson(url: string) {
   return protectedJson(response);
 }
 
-async function validateRecovery(item: Item, options: { signal?: AbortSignal; allowOffline?: boolean; startup?: boolean } = {}) {
-  const { signal, allowOffline, startup = false } = options;
+async function validateRecovery(item: Item, options: { signal?: AbortSignal; allowOffline?: boolean } = {}) {
+  const { signal, allowOffline } = options;
   const response = await fetch('/api/recovery-validation', {
     method: 'POST',
     headers: { ...recoveryHeaders(), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ itemId: item.id, itemVersion: item.revision, startup }),
+    body: JSON.stringify({ itemId: item.id, itemVersion: item.revision }),
     signal,
   }).catch(error => {
     if (!allowOffline || !(error instanceof TypeError)) throw error;
@@ -81,7 +81,6 @@ async function validateRecovery(item: Item, options: { signal?: AbortSignal; all
     lockWork();
     throw new Error(lockedMessage);
   }
-  if (startup && !signal?.aborted && typeof result.recoveryKey === 'string') recoveryKey = result.recoveryKey;
 }
 
 function App() {
@@ -126,20 +125,24 @@ function App() {
         if (!cancelled) setError(lockedMessage);
         return null;
       })
-      .then(response => {
+      .then(async response => {
         if (!response) return null;
+        if (response.status === 428) {
+          const exchanged = await fetch('/api/recovery-exchange', { method: 'POST', signal: recovery.signal });
+          if (!exchanged.ok) throw new Error(lockedMessage);
+          const { recoveryKey: key, ...item }: Item & { recoveryKey?: string } = await exchanged.json();
+          if (cancelled) return null;
+          if (typeof key !== 'string' || !key) throw new Error(lockedMessage);
+          recoveryKey = key;
+          return item;
+        }
         if (!response.ok) throw new Error('Item unavailable');
-        return response.json() as Promise<Item>;
+        const item: Item = await response.json();
+        if (!cancelled) await validateRecovery(item, { signal: recovery.signal });
+        return item;
       })
       .then(async item => {
         if (!item || cancelled) return;
-        try {
-          await validateRecovery(item, { signal: recovery.signal, startup: true });
-        } catch {
-          if (!cancelled) locked();
-          return;
-        }
-        if (cancelled) return;
         beginLease(start, item.lease, locked);
         active = true;
         visibility();
@@ -150,6 +153,7 @@ function App() {
         if (!cancelled) setLoaded({ item, view, token });
       })
       .catch(error => {
+        if (!cancelled && error?.message === lockedMessage) locked();
         if (!cancelled) setError(error instanceof IncompatibleCheckpointError
           || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.');
       });
