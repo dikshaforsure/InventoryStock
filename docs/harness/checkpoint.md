@@ -2,7 +2,7 @@
 
 | Field | Current value |
 |---|---|
-| Checkout and writer | E:\SpectoV on main. The H2-B verification session began clean at `60031287e5ccd6c780a949867117ead22181c215`, matching local origin/main and live GitHub main. VS Code Codex is the designated writer for this handoff. |
+| Checkout and writer | E:\SpectoV on main. The H2-B repair began clean at 648951b11f60ed9f046e938ac66c28d0af792330, matching origin/main. VS Code Codex is the designated writer under D-15. |
 | Historical final documentation handoff entry | 5b40ffbdf79730160a9b44b5cfb2e3dc1eb15264 |
 | Historical documentation correction entry | 5f73be24182728bc319a03fc045971f224ef4a7a |
 | Historical D-13 documentation entry | 5773f85c40f290ce9128e0f812150c85060df2f6 |
@@ -13,9 +13,9 @@
 | H0 and D-03 | H0 document corrections passed. D-03 approved by the project owner on December 3, 2026. B resumes the last coherent server-acknowledged checkpoint. Never-transferred edits remain local to disconnected A while its storage survives. |
 | Authorization | D-15 authorizes H2-A through H2-E and H2-02 in order against the renewed D-08 and D-09 fingerprints below. D-13 governs. D-12 is historical and D-14 records the original H2-A-only scope. D-02, D-05, D-06 and D-07 remain deferred. |
 | Last accepted candidate | H2-A PASS at `07d27fa22457a06bceb323c1455857ed58efa780` after clean exact-SHA proof and independent review. This supersedes the historical D-14 blocked wording below. H1-01 acceptance remains at `f66cd178c157f4025b2129ffb8ffba01b884f85c`. |
-| H2-B clean full-SHA proof | Build, unit 1/1, fresh seed, H1 browser 6/6, H2-A browser 2/2, H2-B browser 1/1 and PostgreSQL assertions passed at `60031287e5ccd6c780a949867117ead22181c215`. See the clean-candidate receipt in the build log. |
-| H2-B independent review | Pending. Acceptance is BLOCKED until a separate read-only review records PASS for that exact candidate. H2-01 remains historical. |
-| Next action | Stop at the prepared H2-B handoff and await a separate read-only reviewer. The review package is `.local/h2b-6003128-proof/verified/review/HANDOFF.md`. Record the disposition before any H2-C work. |
+| Historical H2-B clean full-SHA proof | Original gates passed at 60031287e5ccd6c780a949867117ead22181c215. The subsequent independent review returned RETRYABLE_FAILURE. |
+| H2-B repair | Developmental build, unit 1/1, browser 13/13 and database assertion passed. Input manifest SHA-256 c06871ab5b9e37471c62b509551933ac57eafc738d3a255dd95bfdfa5a9bf3cd. Acceptance is BLOCKED pending clean full-SHA repair proof and independent review. H2-01 remains historical. |
+| Next action | Owner supplies or authorizes a local repair candidate commit under D-15. Rerun the gates on its clean full SHA and obtain independent H2-B PASS before H2-C. |
 
 Approved exact bytes. D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2. D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb. H1 acceptance remains bound to the recorded H1 candidate.
 

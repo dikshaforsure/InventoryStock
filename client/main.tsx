@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  activateArchivedCheckpoint, readArchivedCheckpoints, readCheckpoint, writeCheckpoint,
+  activateArchivedCheckpoint, IncompatibleCheckpointError, readArchivedCheckpoints, readCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type Draft, type Focus, type Mode,
 } from './checkpoint';
 import { preview } from './preview';
@@ -56,10 +56,11 @@ function App() {
       })
       .then(async item => {
         if (!item) return;
-        const checkpoint = await readCheckpoint(localKey(item));
+        const checkpoint = await readCheckpoint(localKey(item), item.id);
         setLoaded({ item, checkpoint });
       })
-      .catch(() => setError('Could not load the count sheet or recover its draft.'));
+      .catch(error => setError(error instanceof IncompatibleCheckpointError
+        ? error.message : 'Could not load the count sheet or recover its draft.'));
   }, []);
 
   if (error) return <main role="alert">{error}</main>;
@@ -152,7 +153,7 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item));
+      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item.id);
       try {
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
         setChoices({ local, remote: heads.filter(head => head.itemId === item.id), incompatible });
@@ -172,10 +173,12 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     setRecoveryStatus('');
     try {
       const checkpoint: Checkpoint = fromDevice
-        ? await activateArchivedCheckpoint(localKey(item), choice.source)
+        ? await activateArchivedCheckpoint(localKey(item), item.id, choice)
         : await receiveJson(`/api/checkpoints/${choice.source}/${choice.generation}`);
-      if (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id || checkpoint.source !== choice.source ||
-          (!fromDevice && checkpoint.generation !== choice.generation)) throw new Error('Draft does not match');
+      if (!fromDevice && (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id ||
+          checkpoint.source !== choice.source || checkpoint.generation !== choice.generation)) {
+        throw new Error('Draft does not match');
+      }
       setDraft(checkpoint);
       setLocal(fromDevice ? checkpoint : undefined);
       setParent(fromDevice ? null : choice);
@@ -247,7 +250,7 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
               <li>No drafts available.</li>}
           </ul>
         )}
-        {choices?.incompatible && <p role="status">Some drafts need a compatible version and are still saved on this device.</p>}
+        {choices?.incompatible && <p role="status">Some drafts need a compatible version or could not be read. They are still saved on this device.</p>}
         {choices && !canOpen && !recovering && <p>Save your current draft before opening another.</p>}
         {recoveryStatus && <p role="status" aria-label="Draft recovery">{recoveryStatus}</p>}
       </section>

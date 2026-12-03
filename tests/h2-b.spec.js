@@ -20,8 +20,8 @@ async function inspectCheckpoints(context, baseURL) {
   return page;
 }
 
-async function storedBytes(page, seed = []) {
-  return page.evaluate(seed => new Promise((resolve, reject) => {
+async function storedBytes(page, seed = [], overwrite = false) {
+  return page.evaluate(({ seed, overwrite }) => new Promise((resolve, reject) => {
     const open = indexedDB.open('spectov-checkpoints', 1);
     open.onerror = () => reject(open.error);
     open.onupgradeneeded = () => open.result.createObjectStore('heads');
@@ -29,7 +29,10 @@ async function storedBytes(page, seed = []) {
       const db = open.result;
       const tx = db.transaction('heads', seed.length ? 'readwrite' : 'readonly');
       const store = tx.objectStore('heads');
-      for (const [key, value] of seed) store.add(value, key);
+      for (const [key, value] of seed) {
+      if (overwrite) store.put(value, key);
+      else store.add(value, key);
+    }
       const keys = store.getAllKeys();
       const values = store.getAll();
       tx.oncomplete = () => {
@@ -38,7 +41,7 @@ async function storedBytes(page, seed = []) {
       };
       tx.onabort = () => { db.close(); reject(tx.error); };
     };
-  }), seed);
+  }), { seed, overwrite });
 }
 
 test('H2-B · committed v1 checkpoints and incompatible bytes survive write faults, upgrade interruption and browser crash', async ({
@@ -140,6 +143,8 @@ test('H2-B · committed v1 checkpoints and incompatible bytes survive write faul
     await restored.goto('/');
     await expect(restored.getByLabel('Loose units', { exact: true })).toHaveValue('004');
     await expect(restored.getByLabel('Loose units', { exact: true })).toBeFocused();
+    expect(await restored.getByLabel('Loose units', { exact: true }).evaluate(input =>
+      [input.selectionStart, input.selectionEnd])).toEqual([1, 3]);
     await restored.getByRole('button', { name: 'Find drafts' }).click();
     await restored.getByRole('button', { name: 'Open local draft 20000000 · save 2' }).click();
     await expect(restored.getByLabel('Loose units', { exact: true })).toHaveValue('007');
@@ -151,4 +156,83 @@ test('H2-B · committed v1 checkpoints and incompatible bytes survive write faul
   } finally {
     await context.close();
   }
+});
+
+test('H2-B · invalid archives are hidden and a rejected selection preserves every record', async ({
+  page, context, baseURL,
+}) => {
+  const probe = await inspectCheckpoints(context, baseURL);
+  const archiveKey = [key, archive.source];
+  const wrongItem = { ...archive, source: '40000000-0000-4000-8000-000000000000', itemId: 'another-item' };
+  const wrongKey = { ...archive, source: '50000000-0000-4000-8000-000000000000' };
+  const malformed = { ...archive, source: '70000000-0000-4000-8000-000000000000', loose: 7 };
+  await storedBytes(probe, [
+    [key, active], [archiveKey, archive], [[key, wrongItem.source], wrongItem],
+    [[key, '60000000-0000-4000-8000-000000000000'], wrongKey], [[key, malformed.source], malformed],
+  ]);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Find drafts' }).click();
+  const choice = page.getByRole('button', { name: 'Open local draft 20000000 · save 2' });
+  await expect(choice).toBeVisible();
+  await expect(page.getByRole('button', { name: /Open local draft/ })).toHaveCount(1);
+  await expect(page.getByText('Some drafts need a compatible version', { exact: false })).toBeVisible();
+
+  for (const patch of [
+    { itemId: wrongItem.itemId },
+    { generation: archive.generation + 1 },
+    { source: wrongKey.source },
+    { loose: malformed.loose },
+  ]) {
+    const before = await storedBytes(probe, [[archiveKey, { ...archive, ...patch }]], true);
+    await choice.click();
+    await expect(page.getByText('Could not open that draft.', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue(active.loose);
+    expect(await storedBytes(probe)).toEqual(before);
+  }
+});
+
+test('H2-B · archive collision leaves the existing active and archived records intact', async ({
+  page, context, baseURL,
+}) => {
+  const probe = await inspectCheckpoints(context, baseURL);
+  const before = await storedBytes(probe, [
+    [key, active], [[key, active.source], { ...active, loose: '001', generation: 1 }],
+    [[key, archive.source], archive],
+  ]);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Find drafts' }).click();
+  await page.getByRole('button', { name: 'Open local draft 20000000 · save 2' }).click();
+  await expect(page.getByText('Could not open that draft.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue(active.loose);
+  expect(await storedBytes(probe)).toEqual(before);
+});
+
+test('H2-B · an unsupported active record prompts for a compatible update and is retained', async ({
+  page, context, baseURL,
+}) => {
+  const probe = await inspectCheckpoints(context, baseURL);
+  const before = await storedBytes(probe, [[key, incompatible]]);
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toHaveText(
+    'Update SpectoV to a compatible version to open this draft. It is still saved on this device.');
+  await expect(page.getByRole('button', { name: 'Save draft on this device' })).toHaveCount(0);
+  expect(await storedBytes(probe)).toEqual(before);
+});
+
+test('H2-B · a malformed active record is retained and a legacy v1 record still opens', async ({
+  page, context, baseURL,
+}) => {
+  const probe = await inspectCheckpoints(context, baseURL);
+  const before = await storedBytes(probe, [[key, { ...active, mode: 'invalid' }]]);
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toHaveText('Could not load the count sheet or recover its draft.');
+  await expect(page.getByRole('button', { name: 'Save draft on this device' })).toHaveCount(0);
+  expect(await storedBytes(probe)).toEqual(before);
+
+  const legacy = { ...active };
+  delete legacy.parent;
+  const restored = await storedBytes(probe, [[key, legacy]], true);
+  await page.reload();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('003');
+  expect(await storedBytes(probe)).toEqual(restored);
 });
