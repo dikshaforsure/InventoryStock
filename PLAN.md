@@ -1,6 +1,6 @@
 # SpectoV implementation plan
 
-**DRAFT — awaiting separate implementation plan approval.** Product work requires explicit authorization.
+**H2 revision candidate. Exact plan approval and task authorization are pending.**
 
 [Specification and original requirement map](SPEC.md) · [Open decisions](docs/harness/decisions.md) · [Evaluation policy](docs/harness/evaluation-policy.md)
 
@@ -16,7 +16,13 @@ Judging weights are **T** Technical Implementation 25%, **I** Innovation & Origi
 | H1-E | H1-D | FR-02, FR-04, FR-06, FR-09, NFR-03 | AC-02, AC-04, AC-06, AC-09, AC-13 | I, T, P, U | Integrate the preceding partial proofs in two isolated profiles. Compare blank versus zero, alter catalog pack size, keep disconnected A’s new edits local while B resumes acknowledged 27. Check server isolation, independent branch heads, and database quantity and event count. |
 | H1-01 | H1-E | FR-02, FR-04, FR-06, FR-09, NFR-03 | AC-02, AC-04, AC-06, AC-09, AC-13 | I, T, P, U | Single stop/go milestone. Review all five subtask proofs on the same candidate revision. B restores acknowledged preview 27 and edits it to 28. A and B retain independent private branches. Query the database for blank official quantity and zero Record events. |
 | H2-01 | H1-01 | FR-04, FR-05, FR-06, NFR-01, NFR-03 | AC-04, AC-05, AC-06, AC-11, AC-13 | T, P, U | Browser offline, forced process termination, quota/abort and tab-claim suite. Show a warmed A restores local edits while B has only the acknowledged draft. |
-| H3-01 | H2-01 | FR-02, FR-06, FR-08, NFR-03 | AC-06, AC-08, AC-13 | T, P, S | Transaction and sync integration tests. Duplicate Record Count produces one durable effect. Drafts and reads produce zero. |
+| H2-A | H1-01 | FR-05, NFR-01 | AC-05, AC-11 | T, U, S | Serve the compiled versioned static shell. Verify warm offline navigation, cold bootstrap, and a failed upgrade that leaves the previous complete shell usable. Inspect Cache Storage for static assets only. |
+| H2-B | H2-A | FR-04, NFR-01, NFR-03 | AC-04, AC-06, AC-11, AC-13 | T, P, U | Use persistent fixture profiles with v1 active and archived heads. Hold or abort a write, inject quota failure, interrupt an upgrade and kill the browser. Confirm only on transaction completion. Verify whole generations, intact archives, preserved incompatible records and exact latest confirmed bytes independently of the unlock UI. |
+| H2-C | H2-B | FR-04, FR-06, NFR-03 | AC-04, AC-06, AC-13 | T, P, U | Race a duplicated editor, save and takeover in both orders. Check owner token, epoch, source and generation transactionally. Exercise stale archive activation and wake. Verify independent forks, no changes from a rejected writer, and read-only fallback when ownership is uncertain. |
+| H2-D | H2-C, D-04, D-13 | FR-05, NFR-01, NFR-03 | AC-05, AC-11, AC-13 | T, P, U | Confirm two offline edits under a valid fixture lease. Test delayed grants and timers, expiry and rollback. Record the physical Windows device, OS and Edge builds and results for sleep, hibernation and restart. Require verifiable elapsed time before enabling protected offline editing. Verify locked startup and shell-only access on unqualified configurations. |
+| H2-E | H2-D, D-03, D-13 | FR-04, FR-05, FR-06, NFR-01, NFR-03 | AC-04, AC-05, AC-06, AC-11, AC-13 | T, P, U | With two profiles, exercise fresh fixture reauthentication, each required server check, denial and stale responses. Restore only eligible work and preserve original pending bytes and IDs. Verify zero automatic uploads, explicit sync, exact acknowledgment, and only acknowledged 27 on B while A holds private 28. Confirm production protected recovery fails closed. |
+| H2-02 | H2-A through H2-E | FR-04, FR-05, FR-06, NFR-01, NFR-03 | AC-04, AC-05, AC-06, AC-11, AC-13 | T, P, U, S | Stop/go on one clean full SHA. Rerun all H2 gates and H1 regressions, including NULL official quantity and zero Record events. Bind physical-device evidence, check production artifact and routes for fixture and fault controls, obtain independent read-only review, record the build log and checkpoint, then stop for owner review. |
+| H3-01 | H2-02 | FR-02, FR-06, FR-08, NFR-03 | AC-06, AC-08, AC-13 | T, P, S | Transaction and sync integration tests. Duplicate Record Count produces one durable effect. Drafts and reads produce zero. |
 | H3-02 | H3-01 | FR-07, FR-08, NFR-03 | AC-07, AC-08, AC-13 | P, T, I | Database concurrency and browser test. Two same-row observations survive, then converge after one explicit resolution. |
 | H4-01 | H3-02 | FR-01, FR-02, FR-03, FR-04 | AC-01, AC-02, AC-03, AC-04 | P, U, T | Domain unit and browser workflow suite. Show frozen baseline, discrepancy reasons, filtered Back navigation, and blocked submission. |
 | H4-02 | H4-01 | FR-03, FR-04, FR-08, FR-09 | AC-03, AC-04, AC-08, AC-09 | T, P, I | Review and lost-response integration/browser suite. One audited Submit, Return or Approve effect, valid fallback, and final report. |
@@ -34,11 +40,15 @@ H1-A may begin only when all five conditions hold. The task table lists technica
 4. D-09 requires explicit project-owner approval of the exact PLAN.md SHA-256.
 5. D-10 requires the project owner to explicitly authorize H1-A through H1-E and H1-01, referencing both approved fingerprints.
 
+## H2 authorization prerequisites
+
+The H2-01 row preserves the original task under D-12. D-13 supersedes it for future execution. H1-01 remains the verified entry milestone. The owner must separately approve the revised SPEC.md and PLAN.md SHA-256 fingerprints and authorize each successor task in sequence. Bind commands, fixture, target and expected evidence before starting the authorized task. Physical qualification gates live offline editing in H2-D.
+
 ## Phase boundaries and approval
 
 - **H0** establishes the eight documentation files. The build log records verification and the checkpoint records the next authorized action.
 - **H1** ends at the unfinished-editor proof. Wider stocktake development depends on H1-01 passing.
-- **H2** adds offline persistence and browser resilience. Offline capability needs the lease decision before it is enabled. **H3** adds shared writes and conflict resolution after the relevant conflict and retry decisions. **H4** completes stocktake and review workflows. **H5** hardens privacy, retention and long-absence recovery. Each task observes the blocking decisions in the decision register.
+- **H2** adds offline persistence and browser resilience. D-13 limits H2 to an application-level lock and fixture-backed recovery. Preserve checkpoints and existing pending records. H2 ends at H2-02. **H3** owns explicit Record Count command creation, delivery, receipts, idempotency and conflict resolution after the applicable decisions. **H4** completes stocktake and review workflows. **H5** hardens privacy, retention and long-absence recovery. Each task observes the blocking decisions in the decision register.
 - **H6** verifies the demo candidate. Keep the fault adapter external to production and verify its absence from the production artifact and route inventory. Use two isolated persistent profiles if the tablet fails, or a prior recording labeled with its tested revision. Deployment and publication require separate approval.
 
 Product gates are specified now. Bind exact executable commands and fixtures in the task record when the relevant test runner exists. Task completion requires the evaluation policy and applicable human approval.
@@ -50,10 +60,10 @@ Product gates are specified now. Bind exact executable commands and fixtures in 
 3. Disconnect A from the network.
 4. Change A’s preview to 28 and explicitly select Record Count. Persist the recording command locally as pending.
 5. Close all browser windows normally on A.
-6. Still offline, reopen the same persistent profile on A and recover the pending command and its context.
+6. Still offline, reopen the same persistent profile on A and show the locked static shell. Explain that confirmed work is retained pending online reauthentication.
 7. Connect B and restore the last acknowledged private checkpoint showing preview 27.
 8. On B, explicitly select Record Count for 27 online against the same underlying row version.
-9. Reconnect A and deliver its pending recording with the original operation ID.
+9. Reconnect A, reauthenticate and revalidate current access. Restore the eligible pending recording and explicitly deliver it with its original operation ID.
 10. Show both explicit observations in a conflict with their provenance.
 11. Resolve explicitly in favour of 28 against the current conflict version.
 12. Explain the variance, meet eligibility checks, submit the revision and have the reviewer complete review and issue Approve.

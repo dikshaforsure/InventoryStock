@@ -189,3 +189,13 @@ On December 3, 2026, the project owner granted [D-12](decisions.md#d-12-h2-01-im
 AC-05 and the H2-01 termination gate require the warmed profile to reopen offline after the browser process has exited. D-04 requires expiry based on a server-authoritative 24-hour deadline and prohibits extension by an unverified device clock. The server can issue the deadline. Checking it offline after a restart still needs trusted elapsed time. A browser monotonic clock covers one browser execution, and a timestamp stored in IndexedDB cannot establish how much time passed while the browser was closed. See [W3C High Resolution Time, Clocks](https://www.w3.org/TR/hr-time-3/#sec-clocks).
 
 The owner needs to approve a trusted time source and supported environment for offline restart, or explicitly revise the guarantee. Locking on every offline restart would prevent the current AC-05 recovery proof. Accepting a normal system clock on restart would make local expiry dependent on an unverified clock. No product candidate or new executable proof was produced. H1-01 remains the last verified milestone.
+
+## December 3, 2026 D-13 decision and documentation candidate
+
+The project owner approved D-13 and the successor roadmap direction at clean main `5773f85c40f290ce9128e0f812150c85060df2f6`. The local tracking ref and GitHub live main matched. D-13 resolves the restart policy question recorded above. The authorized writer revised SPEC.md, PLAN.md, the decision register, this log and the checkpoint. Historical H1 acceptance and the original D-08, D-09 and D-12 receipts retain their original scope.
+
+Candidate exact-byte SHA-256 for separate owner review:
+- SPEC.md `215603dfdda4129af36927fcdbb5d711e00b14bc604ae27c9d3efd68ebf2382f`
+- PLAN.md `25c95b088975f3516f6e7a68d8a618f57b51908ec4095754dec9ef9b9f7c3f1f`
+
+Proposed successor authorization, awaiting the owner: authorize Codex for H2-A only against the two fingerprints above after their separate approval. Deliver and test the versioned static shell under the H2-A gate, run affected H1 regressions, record revision-bound evidence, obtain independent read-only review and stop. Protected caching, lease issuance and later tasks require their own authority. No product gate ran for this documentation revision.
