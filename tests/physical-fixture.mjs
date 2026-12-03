@@ -1,0 +1,68 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { chromium } from '@playwright/test';
+
+const origin = 'http://127.0.0.1:4173';
+const profile = resolve('.local', 'h2d-physical-edge');
+const cookie = 'spectov_h2d_physical';
+
+function run(command, args) {
+  return execFileSync(command, args, { encoding: 'utf8', windowsHide: true }).trim();
+}
+
+export function physicalTarget() {
+  if (process.platform !== 'win32') throw new Error('Physical qualification requires Windows');
+  if (run('git', ['status', '--porcelain'])) throw new Error('Physical qualification requires a clean candidate');
+  const revision = run('git', ['rev-parse', 'HEAD']);
+  const hardware = JSON.parse(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $system = Get-CimInstance Win32_ComputerSystem
+    $os = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'
+    $edge = Get-Item (Join-Path \${env:ProgramFiles(x86)} 'Microsoft\\Edge\\Application\\msedge.exe')
+    $power = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes'
+    Add-Type -AssemblyName System.Windows.Forms
+    [ordered]@{
+      powerSource = [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus.ToString()
+      overlay = "$($power.ActiveOverlayAcPowerScheme)|$($power.ActiveOverlayDcPowerScheme)"
+      machine = (Get-CimInstance Win32_ComputerSystemProduct).UUID
+      model = $system.Model
+      bios = (Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion
+      windows = "$($os.EditionID) $($os.CurrentBuild).$($os.UBR)"
+      edge = $edge.VersionInfo.ProductVersion
+      executable = $edge.FullName
+    } | ConvertTo-Json -Compress
+  `]));
+  if (Object.values(hardware).some(value => !value) || !/^\d+(\.\d+){3}$/.test(hardware.edge))
+    throw new Error('Incomplete physical inventory');
+  const power = ['/a', '/qh'].map(flag => run('powercfg.exe', [flag]));
+  const digest = createHash('sha256').update(JSON.stringify({ revision, profile, origin, hardware, power })).digest('hex');
+  return { digest, revision, profile, edge: hardware.edge, executable: hardware.executable };
+}
+
+export function physicalAuthority(token, edge, matchesTarget, authenticatedAt) {
+  return request => {
+    const versions = request.get('sec-ch-ua-full-version-list') || '';
+    if (Date.now() >= authenticatedAt + 86400000 || request.get('host') !== '127.0.0.1:4173' ||
+        !versions.split(',').some(part => part.trim() === `"Microsoft Edge";v="${edge}"`) ||
+        !(request.get('cookie') || '').split(';').some(part => part.trim() === `${cookie}=${token}`)) return null;
+    try {
+      if (matchesTarget()) return { tenantId: 'north', userId: 'counter', authenticatedAt };
+    } catch { /* Unavailable inventory locks the fixture. */ }
+    return null;
+  };
+}
+
+export async function enrollPhysical(target, approvedDigest) {
+  if (target.digest !== approvedDigest) throw new Error('Qualified target fingerprint mismatch');
+  const token = randomUUID();
+  const issued = Date.now();
+  const context = await chromium.launchPersistentContext(profile, { executablePath: target.executable, headless: false });
+  try {
+    await context.addCookies([{ name: cookie, value: token, domain: '127.0.0.1', path: '/api',
+      httpOnly: true, sameSite: 'Strict', expires: Math.floor(issued / 1000) + 86400 }]);
+  } finally {
+    await context.close();
+  }
+  return physicalAuthority(token, target.edge, () => physicalTarget().digest === approvedDigest, issued);
+}
