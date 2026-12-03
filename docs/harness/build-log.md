@@ -242,3 +242,45 @@ Windows 10.0.26200, Node 22.16.0, Vite 6.4.6, PostgreSQL 17.5, Playwright 1.65.2
 AC-05 and AC-11 shell evidence. Warm navigation rendered connection guidance without protected content. A fresh disconnected context received the browser offline error and loaded online after connectivity returned. The actual cache spectov-shell-ad345e32305500a8a3eb0ba3ef769d6bc7e35e5f0e0bbfd5feab3b2246c7c07d held exactly /assets/index-B-QZ9cu8.js, /assets/index-Pco_VpZ-.css, /index.html after authenticated item and private checkpoint operations. Offline API fetch failed. A test HTTP server supplied a mismatched compiled asset with HTTP 200. The replacement worker became redundant and the previous shell still loaded offline. A complete replacement waited while an old client remained, then activated after it closed.
 
 Assessment is BLOCKED for acceptance pending independent read-only review and a clean full-SHA proof candidate. Developmental gates passed. Physical restart, storage eviction and deployed-origin behavior were outside the executed browser tests. H2-A awaits review. H2-B remains outside D-14.
+
+## December 3, 2026 D-15 authorization and H2-A proof plan
+
+The owner authorized VS Code Codex for H2-A, H2-B, H2-C, H2-D, H2-E, and H2-02 in sequence. Entry status was clean. Local HEAD, origin/main, and live GitHub main matched `07d27fa22457a06bceb323c1455857ed58efa780`. Exact working-file SHA-256 matched D-08 `4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2` and D-09 `268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb`. D-13 remains governing. D-14 is the historical H2-A-only authorization.
+
+H2-A covers FR-05 and NFR-01, with the static-shell portions of AC-05 and AC-11. On an isolated clean checkout of the full candidate SHA, use a fresh loopback PostgreSQL 17 fixture and headless Edge. Run `npm run build`, `npm run test:unit`, `npm run db:seed`, and `node node_modules/@playwright/test/cli.js test --reporter=list,json` with `H1_BROWSER_CHANNEL=msedge`. Expect exit 0 for every gate, unit 1/1, H1 browser 6/6, H2-A browser 2/2, zero skips or flakes, and shell-only warm navigation, cold bootstrap, failed update preservation, waiting activation, and static-only shell cache contents. Preserve exact candidate identity and evidence for separate read-only review. H2-B requires documented H2-A PASS. D-15 stops at H2-02 for owner acceptance.
+
+### D-15 H2-A exact-SHA execution
+
+Candidate `07d27fa22457a06bceb323c1455857ed58efa780`, base `a67352dabc62254a9a84fd03999902cc6a2b1bbe`, binary diff SHA-256 `8a482958a3a591e72754bbe325f59515f58e98cdb826310fc2a0d122f8bee42b`. The isolated checkout was clean before and after the corrected run. Both exact approved document hashes matched. Windows 10.0.26200, Node 22.16.0, Vite 6.4.6, PostgreSQL 17.5, Playwright 1.65.2 and headless Edge 158.0.4370.45. The fixture used a newly created `spectov_h2a_d15_prod` database on isolated PostgreSQL at `127.0.0.1:55435`. The fixture stopped after verification.
+
+Setup and initial attempt. The sandbox blocked local clone and process startup. Command approval allowed a clean local clone, offline dependency installation and fixture startup. The initial PostgreSQL launcher remained attached while the server was listening, so the gate ran in a separate invocation. The initial browser run exited 1 with H1 6/6 and H2-A 0/2 after the runner set `NODE_ENV=development`, which excluded worker registration from the compiled bundle. Both tests timed out waiting for `navigator.serviceWorker.ready`. The initial report SHA-256 is `4b82600ba6c7a10632bf8e72990c70ed4773a94eb5b47dc72e76ba5ecba7b285`, under `.local/d15-h2a-07d27fa/evidence/`. The launcher released when the fixture shut down and its pending create attempt then found the fixture offline. The corrected run used the normal Vite production build settings and a fresh database. No product repair was applied.
+
+Corrected proof. `npm run build`, `npm run test:unit`, `npm run db:seed`, and `node node_modules/@playwright/test/cli.js test --reporter=list,json` all exited 0. The unit suite passed 1/1. The browser suite passed 8/8, with H1 6/6 and H2-A 2/2, zero unexpected results, skips or flakes. Both the warm/cold static-only shell test and the failed-update preservation and waiting-activation test passed. A separate read-only PostgreSQL transaction observed `official_quantity IS NULL` and zero `record_event` rows.
+
+Evidence directory `.local/d15-h2a-07d27fa/evidence-production/`. SHA-256 values follow.
+
+| Artifact | SHA-256 |
+|---|---|
+| `playwright.json` | `a0d550e1e02a49e4ae0f5663bbecb23f1478b195979c426642e824a6c8a4f69` |
+| `build.log` | `1dea288b55ee5349195b0846b96e91e8d918c3384ad97aa87513cee14373c0b3` |
+| `unit.log` | `7ce767521ff4544b28d137990c58797bbaacc9910e13b2a41e692a7cdd7e333a` |
+| `seed.log` | `de082904b6e2ac704a0f5f99a0603647487bca80809b4122ba886a31070afe43` |
+| `db-assert.log` | `d929eb5dda5ff94d89eb05c190f10f0b0345d2e56fbc49b9bb4386edb1b1ebea` |
+
+### H2-A · PASS
+
+Independent read-only reviewer `/root/h2a_review` returned PASS on December 3, 2026 for base `a67352dabc62254a9a84fd03999902cc6a2b1bbe` to candidate `07d27fa22457a06bceb323c1455857ed58efa780`. The reviewer independently verified the clean checkout and status receipts, both approved document hashes, the candidate diff, all three manifest hashes against compiled assets, all eight corrected browser results, the build, unit and seed gates, and the read-only database assertion. The reviewer verified the preserved initial timeouts and the corrected production artifact. The trailing blank line in `tests/h2-a.spec.js` was nonblocking. Review covers the static shell. Protected recovery and physical qualification belong to later H2 gates. D-15 permits H2-B to begin.
+
+### D-15 H2-B gate
+
+Scope FR-04, NFR-01 and NFR-03, with the durable checkpoint portions of AC-04, AC-06, AC-11 and AC-13. Run build, unit, fresh-fixture seed, the full Edge Playwright suite and a read-only database assertion. Use an isolated persistent browser profile with v1 active and archived records and an incompatible record. Compare committed records directly from IndexedDB across a held write, quota failure, transaction abort, interrupted upgrade and forced browser termination. Verify confirmation after transaction completion, whole generations, intact archives and incompatible payloads. Require a clean full-SHA candidate and independent read-only review for PASS. H2-C depends on documented H2-B PASS.
+
+### H2-B · BLOCKED for acceptance
+
+December 3, 2026. H2-B adds strict-durability IndexedDB writes, transaction rollback for failed writes, collision-safe archiving, and a compatibility notice for archives that the current editor cannot open. The v1 store layout is unchanged. Fault injection and forced browser termination are external to product code. The browser test holds and releases a write, injects quota and abort faults, then interrupts a synthetic version upgrade by crashing its isolated Edge process. A separate same-origin probe confirms the complete latest checkpoint, archive, and incompatible record survived. The editor restores the confirmed raw input and focus, then successfully switches to the archived head. The probe compares the serialized IndexedDB values independently of the editor UI.
+
+Developmental run on base `07d27fa22457a06bceb323c1455857ed58efa780` plus the three H2-B product/test files `client/checkpoint.ts`, `client/main.tsx`, and `tests/h2-b.spec.js`. Verified the tested overlay matches the primary checkout's file bytes. Environment matches the corrected H2-A proof. The database was a fresh `spectov_h2b_dev` on isolated PostgreSQL at `127.0.0.1:55435`. The build, unit, seed, Playwright and read-only SQL commands from H2-A all exited 0. Unit passed 1/1, H1 browser 6/6, H2-A browser 2/2 and H2-B browser 1/1, with zero skips, unexpected results or flakes. The SQL assertion returned `official_quantity IS NULL` and zero Record events. The disposable PostgreSQL instance stopped successfully.
+
+Evidence is under `.local/d15-h2b-development/attempt-1/`. The tested input manifest `inputs.sha256` has SHA-256 `ebe1d8b44a6b2beb54ce2402963ee8ca8c666d6af00902ea186911f4a09c7bd8`. The Playwright receipt `playwright.json` has SHA-256 `ba7388d59723c65fd15a0b3f1a7d7afdb10e017b3a948893e4d8318fbe195daa`. The directory also contains the build, unit, seed, SQL, exit-status and input status receipts. Both approved document fingerprints still match.
+
+Owner action required. D-15 reserves commits for separate instruction. The H2-B overlay is uncommitted and its proof is developmental. Resume when the owner supplies or authorizes a local H2-B candidate commit. Rerun the stated gates on that clean full SHA and give a separate read-only reviewer the exact base and candidate diff, approved hashes, and fresh evidence. Record the disposition. H2-C may begin only after documented H2-B PASS.

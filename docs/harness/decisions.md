@@ -60,3 +60,13 @@ On December 3, 2026, the project owner authorized Codex to implement and verify 
 - D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2.
 - D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb.
 - Scope is the compiled, versioned static shell and focused tests under FR-05, NFR-01, AC-05 and AC-11. Verify warm navigation, cold bootstrap, failed update preservation and static-only caching. Run affected H1 regressions and stop for independent read-only review and owner review. Product scope ends at H2-A. The owner prohibited committing and pushing.
+
+## D-15 Sequential H2 implementation authorization
+
+On December 3, 2026, the project owner authorized VS Code Codex as the implementation agent and designated writer for H2-A, H2-B, H2-C, H2-D, H2-E, and H2-02 in that order. At entry, clean local main, local origin/main, and live GitHub main all pointed to `07d27fa22457a06bceb323c1455857ed58efa780`. D-15 supersedes D-14's H2-A-only implementation boundary for future work. D-14 remains the historical H2-A authorization.
+
+- D-08 approved SPEC.md SHA-256 `4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2`.
+- D-09 approved PLAN.md SHA-256 `268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb`.
+- Keep both approved documents byte-for-byte unchanged. Stop for owner review on a fingerprint mismatch or a consequential change. D-03, D-04 as amended by D-13, the approved architecture and recovery guarantees, and the D-05 and D-06 deferrals apply.
+- Begin by reproducing H2-A on the committed full SHA. Every successor requires the preceding task's documented PASS, including revision-bound evidence and a separate independent read-only review. Preserve failed evidence and use the evaluation policy's repair budget. Stop if a required gate, review, physical qualification, or owner decision is missing. Prepare the review handoff if independent review is unavailable. If physical qualification requires owner interaction, provide the exact test procedure and wait for physical evidence.
+- H2-02 requires one clean full-SHA integration candidate, all H2 and applicable H1 gates, physical-device evidence, production artifact and route checks, and final independent review. Stop at H2-02 for project-owner acceptance. H3 and later work, production authentication and protected recovery, at-rest encryption, key recovery, deployment and publication remain outside scope. Committing and pushing require separate owner instruction.

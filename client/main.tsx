@@ -78,7 +78,9 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
   const [syncing, setSyncing] = useState(false);
   const [parent, setParent] = useState<CheckpointRef | null>(null);
   const [restoreFocus, setRestoreFocus] = useState(initial?.focus);
-  const [choices, setChoices] = useState<{ local: CheckpointRef[]; remote: CheckpointRef[] }>();
+  const [choices, setChoices] = useState<{
+    local: CheckpointRef[]; remote: CheckpointRef[]; incompatible: boolean;
+  }>();
   const [recoveryStatus, setRecoveryStatus] = useState('');
   const [recovering, setRecovering] = useState(false);
   const cartonsInput = useRef<HTMLInputElement>(null);
@@ -150,12 +152,12 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      const local = await readArchivedCheckpoints(localKey(item));
+      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item));
       try {
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
-        setChoices({ local, remote: heads.filter(head => head.itemId === item.id) });
+        setChoices({ local, remote: heads.filter(head => head.itemId === item.id), incompatible });
       } catch {
-        setChoices({ local, remote: [] });
+        setChoices({ local, remote: [], incompatible });
         setRecoveryStatus('Could not load synced drafts.');
       }
     } catch {
@@ -241,9 +243,11 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
                 Open synced draft {choice.source.slice(0, 8)} · save {choice.generation}
               </button></li>
             ))}
-            {!choices.local.length && !choices.remote.length && !recoveryStatus && <li>No drafts available.</li>}
+            {!choices.local.length && !choices.remote.length && !choices.incompatible && !recoveryStatus &&
+              <li>No drafts available.</li>}
           </ul>
         )}
+        {choices?.incompatible && <p role="status">Some drafts need a compatible version and are still saved on this device.</p>}
         {choices && !canOpen && !recovering && <p>Save your current draft before opening another.</p>}
         {recoveryStatus && <p role="status" aria-label="Draft recovery">{recoveryStatus}</p>}
       </section>
