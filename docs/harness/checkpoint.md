@@ -17,7 +17,8 @@
 | H2-B repair | Exact-SHA executable proof and independent review passed. See the build log and proof package. |
 | H2-C | Repair attempt 2 passed clean full-SHA gates and independent review by /root/independent_h2c_final. Full Edge 18/18 and focused 10/10. See the build log. |
 | H2-D | Independent product PASS at 576f22388b21cdc1ab34ef24e5bb533bb7f2d79c on the approved AC target. Physical clock PASS at 4d209a8da81c67b6ae1bc30fb791ca8251b20c1a. |
-| Next action | H2-E is eligible under D-15 and the approved remaining H2 runbook. See the build log and local product receipts. |
+| H2-E | Independent PASS at 1c5aad5868e0c93d19f865ae9f66728f3393f1f9. |
+| Next action | Freeze the H2-E source SHA for H2-02 and complete the exact-candidate physical qualification, fresh independent review and owner acceptance. |
 
 Approved exact bytes. D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2. D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb. H1 acceptance remains bound to the recorded H1 candidate.
 
