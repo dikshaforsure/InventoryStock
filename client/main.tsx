@@ -3,14 +3,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  activateArchivedCheckpoint, claimCheckpoint, getEditorToken, IncompatibleCheckpointError,
+  activateArchivedCheckpoint, advanceRecordedCheckpoint, claimCheckpoint, getEditorToken, IncompatibleCheckpointError,
   publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent, readRecoveryCheckpoint,
   StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
-  type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode,
+  type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
 import { preview } from './preview';
 import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
 import './style.css';
+import { Recording } from './recording';
 
 type Item = {
   id: string;
@@ -170,10 +171,13 @@ function App() {
 
   if (error) return <main role="alert">{error}</main>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
-  return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token} /></div>;
+  return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token}
+    onRevision={item=>setLoaded(previous=>previous && {...previous,item})} /></div>;
 }
 
-function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; token?: string }) {
+function Editor({ item, entry, token, onRevision }: {
+  item: Item; entry: CheckpointView; token?: string; onRevision:(item:Item)=>void;
+}) {
   const initial = entry.head;
   const [view, setView] = useState(entry);
   const [lostClaim, setLostClaim] = useState(false);
@@ -198,6 +202,19 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
   const looseInput = useRef<HTMLInputElement>(null);
   const focus = useRef<Focus | null>(initial?.focus ?? null);
   const edit = useRef(0);
+
+  async function confirmRecording(command: PendingRecord, revision: number) {
+    if (!token || !writable || revision !== item.revision + 1) return;
+    const refreshed: Item = await receiveJson('/api/item');
+    if (refreshed.id !== item.id || refreshed.scope !== item.scope ||
+        refreshed.lease.issued !== item.lease.issued || refreshed.revision !== revision) return;
+    await validateRecovery(refreshed);
+    const next = await advanceRecordedCheckpoint(key, view, token, command, revision);
+    if (next === view) return;
+    setView(next);
+    setLocal(next.head);
+    onRevision(refreshed);
+  }
 
   useLayoutEffect(() => {
     const savedFocus = restoreFocus;
@@ -389,7 +406,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
         setParent(null);
       } else {
         const checkpoint: Checkpoint = await receiveJson(`/api/checkpoints/${choice.source}/${choice.generation}`);
-        if (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id || checkpoint.itemVersion !== item.revision ||
+        if (![1, 3].includes(checkpoint.schemaVersion) || checkpoint.itemId !== item.id || checkpoint.itemVersion !== item.revision ||
             checkpoint.source !== choice.source || checkpoint.generation !== choice.generation) {
           throw new Error('Draft does not match');
         }
@@ -436,6 +453,15 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
         </dl>
+        <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
+          parent={parent} onConfirmed={confirmRecording}
+          headers={recoveryHeaders} read={receiveJson} onQueued={next=>{
+            setView(next);
+            setLocal(next.head);
+            setParent(null);
+            setStatus('Saved on this device');
+            setRemoteStatus('');
+          }}/>
         {!writable && <p role="status">This draft is read-only in this tab.</p>}
         {!writable && token && (
           <div>

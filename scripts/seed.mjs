@@ -29,6 +29,20 @@ try {
            ('south', 'counter', 'fixture-item')
     ON CONFLICT DO NOTHING
   `);
+  await pool.query(`
+    INSERT INTO stocktake_item (id,stocktake,shelf,item,expected_quantity,frozen_pack_size)
+    VALUES ('fixture-second','Equipment room','Shelf B','Training bibs',10,1) ON CONFLICT DO NOTHING
+  `);
+  await pool.query(`
+    INSERT INTO count_assignment(tenant_id,user_id,item_id)
+    VALUES ('north','counter','fixture-second'),('north','another-counter','fixture-second')
+    ON CONFLICT DO NOTHING
+  `);
+  await pool.query(await readFile(new URL('../db/006-recordings.sql', import.meta.url), 'utf8'));
+  await pool.query(`INSERT INTO receipt_reader(tenant_id,actor,item_id)
+    VALUES ('north','counter','fixture-item'),('south','counter','fixture-item'),
+      ('north','another-counter','fixture-item'),('north','counter','fixture-second')
+    ON CONFLICT DO NOTHING`);
 } finally {
   await pool.end();
 }

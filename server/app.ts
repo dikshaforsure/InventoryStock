@@ -1,14 +1,15 @@
 import express, { type Request } from 'express';
 import type { Pool } from 'pg';
 import { fileURLToPath } from 'node:url';
+import { commandGrant, registerRecordings } from './recordings.js';
 
 type RecoveryItem = { id: string; revision: number };
 export type Principal = { tenantId: string; userId: string; authenticatedAt: number; recoveryItem?: RecoveryItem };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const assignedItem = `
-  FROM stocktake_item AS item
+  FROM scoped_stocktake_item AS item
   JOIN count_assignment AS assignment ON assignment.item_id = item.id
-  WHERE assignment.tenant_id = $1 AND assignment.user_id = $2
+  WHERE item.tenant_id = $1 AND assignment.tenant_id = $1 AND assignment.user_id = $2
     AND assignment.assignment_active AND assignment.can_count AND item.stocktake_open
 `;
 
@@ -32,8 +33,10 @@ function textField(value: unknown): value is string {
 }
 
 function checkpointFrom(input: unknown) {
-  const { schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose, focus, parent } = record(input);
-  if (schemaVersion !== 1 || !textField(itemId) || !itemId || !positiveInteger(itemVersion) ||
+  const { schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose, focus, parent, operations } = record(input);
+  if (!(schemaVersion === 1 || schemaVersion === 3 && Array.isArray(operations) &&
+      operations.length <= 32 && operations.every(id => typeof id === 'string' && /^[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(id))) ||
+      !textField(itemId) || !itemId || !positiveInteger(itemVersion) ||
       typeof source !== 'string' || !uuid.test(source) || !positiveInteger(generation) ||
       (mode !== 'cartons' && mode !== 'units') || !textField(cartons) || !textField(loose)) return null;
 
@@ -48,6 +51,7 @@ function checkpointFrom(input: unknown) {
 
   return {
     schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose,
+    ...(schemaVersion === 3 ? { operations } : {}),
     focus: focus === null ? null : { field, start, end },
     parent: parent == null ? null : { source: parentSource as string, generation: parentGeneration as number },
   };
@@ -98,6 +102,17 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     next();
   }, express.json({ limit: '16kb' }));
 
+  const current = async (request: Request, principal: Principal) =>
+    qualifiedProfile(request, principal) && await verifyTarget(request) && sameSession(principal, reauthenticate(request));
+  registerRecordings(app, pool, current);
+  app.get('/api/record-grant', async (request, response) => {
+    const p: Principal = response.locals.principal;
+    const item = await assignedRow(p);
+    if (!item) { response.sendStatus(403); return; }
+    const grant = await commandGrant(pool,p,item.id);
+    if (!await current(request,p)) { response.sendStatus(403); return; }
+    response.json({itemId:item.id,grant});
+  });
   if (beginRecovery) app.post('/api/recovery-exchange', async (request, response) => {
     const principal: Principal = response.locals.principal;
     const item = await assignedRow(principal);
@@ -223,10 +238,18 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
           SELECT 1 FROM item_acknowledgment
           WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND item_revision = $7 AND receipt = $8
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM unnest($12::text[]) AS dependency(id)
+          WHERE NOT EXISTS (
+            SELECT 1 FROM command_outcome
+            WHERE tenant_id=$1 AND actor=$2 AND item_id=$6 AND operation_id=dependency.id
+              AND outcome->>'disposition'='recorded'
+          )
+        )
         AND ($9::uuid IS NULL OR EXISTS (
           SELECT 1 FROM checkpoint_generation
           WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND source = $9 AND generation = $10
-          AND state->'itemVersion' = to_jsonb($7::integer)
+          AND (state->'itemVersion' = to_jsonb($7::integer) OR $12::text[] <> ARRAY[]::text[])
         ))
         ON CONFLICT (tenant_id, user_id, source, generation)
         DO UPDATE SET state = EXCLUDED.state
@@ -249,7 +272,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       `, [
         tenantId, userId, checkpoint.source, checkpoint.generation, JSON.stringify(checkpoint),
         checkpoint.itemId, checkpoint.itemVersion, receipt,
-        checkpoint.parent?.source ?? null, checkpoint.parent?.generation ?? null, historyOnly,
+        checkpoint.parent?.source ?? null, checkpoint.parent?.generation ?? null, historyOnly, checkpoint.operations ?? [],
       ]);
       if (!rows[0]) {
         await db.query('ROLLBACK');

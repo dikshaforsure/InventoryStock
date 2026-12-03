@@ -6,7 +6,8 @@ export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus |
 export type CheckpointRef = { source: string; generation: number };
 type ItemRevision = { id: string; revision: number };
 export type Checkpoint = Draft & CheckpointRef & {
-  schemaVersion: 1;
+  schemaVersion: 1 | 3;
+  operations?: string[];
   itemId: string;
   itemVersion: number;
   parent: CheckpointRef | null;
@@ -113,7 +114,11 @@ function isFocus(value: unknown, mode: Mode, cartons: string, loose: string): bo
 function isCheckpoint(value: unknown, itemId: string): value is Checkpoint {
   if (!isRecord(value) || !isCheckpointRef(value)) return false;
   const { schemaVersion, itemVersion, mode, cartons, loose, focus, parent } = value;
-  return schemaVersion === 1 && value.itemId === itemId && isPositiveInteger(itemVersion) &&
+  const operations = value.operations;
+  return (schemaVersion === 1 || schemaVersion === 3 && Array.isArray(operations) &&
+    operations.length <= 32 && operations.every(operationId => typeof operationId === 'string' &&
+      /^[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(operationId))) &&
+    value.itemId === itemId && isPositiveInteger(itemVersion) &&
     (mode === 'cartons' || mode === 'units') && isOperand(cartons) && isOperand(loose) &&
     isFocus(focus, mode, cartons, loose) &&
     (parent == null || (isCheckpointRef(parent) && parent.source !== value.source));
@@ -159,7 +164,7 @@ function eligibleCheckpoint(value: unknown, item: ItemRevision): value is Checkp
 }
 
 function decodeSlot(slot: CheckpointSlot, item: ItemRevision, raw: unknown, claim: unknown): CheckpointView {
-  if (isRecord(raw) && 'schemaVersion' in raw && raw.schemaVersion !== 1) {
+  if (isRecord(raw) && 'schemaVersion' in raw && raw.schemaVersion !== 1 && raw.schemaVersion !== 3) {
     throw new IncompatibleCheckpointError();
   }
   let head: Checkpoint | undefined;
@@ -262,6 +267,111 @@ export async function verifyCheckpoint(view: CheckpointView, token: string) {
   return readSlot(view.slot, 'readonly', (head, claim) => assertOwner(view, token, head, claim));
 }
 
+export type RecordGrant = { issued: number; signature: string };
+export type PendingRecord = {
+  operationId: string; grant: RecordGrant; itemId: string; baseRevision: number;
+  mode: Mode; cartons: string; loose: string; reason: string | null;
+};
+type OutboxEntry = { command: PendingRecord; disposition: string };
+
+// Nested keys keep pending commands outside the existing archive picker range.
+function commandKey(key: string, id: string): IDBValidKey { return [key, ['command', id]]; }
+
+export async function enqueueRecord(
+  key: string, view: CheckpointView, token: string, command: PendingRecord, draft: Draft,
+  forkFrom: CheckpointRef | null,
+) {
+  return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
+    assertOwner(view, token, head, claim);
+    const previous = view.head;
+    const operations = [...(forkFrom ? [] : previous?.operations ?? []), command.operationId];
+    const next: Checkpoint = {
+      ...draft, schemaVersion: 3, operations, itemId: command.itemId, itemVersion: command.baseRevision,
+      source: forkFrom ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),
+      generation: forkFrom ? 1 : (previous?.generation ?? 0) + 1,
+      parent: forkFrom ?? previous?.parent ?? null,
+    };
+    if (!isCheckpoint(next, command.itemId)) throw new Error('Invalid recording checkpoint');
+    const store = transaction.objectStore(storeName);
+    store.add({command, disposition:'queued'}, commandKey(key,command.operationId));
+    if (forkFrom && Array.isArray(view.slot)) {
+      const slot: CheckpointSlot = [key, next.source];
+      const claim = {token, epoch:1};
+      store.add(next,slot);
+      transaction.objectStore(claimStore).add(claim,slot);
+      return {slot,head:next,claim};
+    }
+    if (forkFrom && previous) store.add(previous,[key,previous.source]);
+    store.put(next, view.slot);
+    return { ...view, head: next };
+  });
+}
+
+export async function listRecords(key: string): Promise<OutboxEntry[]> {
+  const database = await openDatabase();
+  try {
+    const tx=database.transaction(storeName,'readonly');
+    const range=IDBKeyRange.bound(commandKey(key,''),commandKey(key,'\uffff'));
+    const request=tx.objectStore(storeName).getAll(range);
+    await transactionDone(tx);
+    requireLease();
+    return request.result;
+  } finally {database.close();}
+}
+
+export async function markRecord(key: string, view: CheckpointView, token: string, command: PendingRecord, disposition: string) {
+  return readSlot(view.slot,'readwrite',(head,claim,tx)=>{
+    assertOwner(view,token,head,claim);
+    const store=tx.objectStore(storeName), keyForCommand=commandKey(key,command.operationId);
+    const old=store.get(keyForCommand);
+    old.onsuccess=()=>{
+      try {
+        requireLease();
+        if(!old.result || JSON.stringify(old.result.command)!==JSON.stringify(command)) throw new StaleCheckpointError();
+        if(old.result.disposition!=='recorded') store.put({command,disposition},keyForCommand);
+      } catch {abortPending(tx);}
+    };
+  });
+}
+
+export async function advanceRecordedCheckpoint(
+  key: string, view: CheckpointView, token: string, command: PendingRecord, revision: number,
+) {
+  return readSlot(view.slot, 'readwrite', (head, claim, tx) => {
+    assertOwner(view, token, head, claim);
+    const previous = view.head;
+    if (!previous || previous.operations?.length !== 1 ||
+        previous.operations[0] !== command.operationId || previous.itemVersion !== command.baseRevision ||
+        revision !== command.baseRevision + 1) return view;
+    const store = tx.objectStore(storeName);
+    const archived = parentKey(key, previous);
+    const existing = store.get(archived);
+    existing.onsuccess = () => {
+      try {
+        requireLease();
+        if (!existing.result) store.add(previous, archived);
+        else if (JSON.stringify(existing.result) !== JSON.stringify(previous)) abortPending(tx);
+      } catch { abortPending(tx); }
+    };
+    const next = {...previous, itemVersion:revision, generation:previous.generation + 1};
+    store.put(next, view.slot);
+    return {...view, head:next};
+  });
+}
+
+type SharedRow = {itemId:string;revision:number;quantity:number|null};
+type SharedView = {cursor:number;visibility:string;rows:SharedRow[]};
+export async function cachedCount(key:string):Promise<SharedView|undefined> {
+  return readSlot([key,['shared']], 'readonly', value=>value as SharedView|undefined);
+}
+export async function applyCount(key:string, prior:SharedView|undefined, next:SharedView) {
+  return readSlot([key,['shared']], 'readwrite',(previous,_claim,tx)=>{
+    const current = previous as SharedView|undefined;
+    if (current?.cursor!==prior?.cursor || current?.visibility!==prior?.visibility) throw new StaleCheckpointError();
+    tx.objectStore(storeName).put(next,[key,['shared']]);
+  });
+}
+
 export async function publishWithClaim<T>(
   view: CheckpointView, token: string, dispatch: () => Promise<T>,
 ): Promise<T> {
@@ -299,7 +409,8 @@ export async function writeCheckpoint(
 
     const fork = independent || forkFrom !== null;
     const saved: Checkpoint = {
-      ...draft, itemId, itemVersion, schemaVersion: 1,
+      ...draft, itemId, itemVersion, schemaVersion: previous?.schemaVersion ?? 1,
+      ...(previous?.operations ? { operations: previous.operations } : {}),
       source: fork ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),
       generation: fork ? 1 : (previous?.generation ?? 0) + 1,
       parent: fork ? forkFrom ?? (previous ? { source: previous.source, generation: previous.generation } : null) : previous?.parent ?? null,
