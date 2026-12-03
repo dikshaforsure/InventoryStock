@@ -63,8 +63,9 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   async function queue(){
     if(!token || !writable || stale || !grant || quantity===null || quantity>2147483647)return;
     // D-02: when online, compare with the shared row first. Offline, queue against the viewed revision.
-    const seen=await refresh().catch(()=>undefined);
-    const row=seen?.rows.find(r=>r.itemId===item.id);
+    // The comparison is read-only: nothing is stored unless the command itself is queued.
+    const seen=await read('/api/counts/'+encodeURIComponent(item.stocktake)+'/changes').catch(()=>undefined);
+    const row:{itemId:string;revision:number}|undefined=seen?.rows?.find((r:{itemId:string})=>r.itemId===item.id);
     if(row && row.revision!==item.revision){
       setMessage('Changed since viewed. Review the current row before recording.');return;
     }

@@ -388,7 +388,7 @@ function isResolutionEntry(value:unknown):value is ResolutionEntry {
 }
 // The intent is durable before dispatch. One conflict version keeps one operation identity:
 // a second choice for the same version returns the stored intent instead of a new command.
-export async function stageResolution(key:string, view:CheckpointView, token:string, id:string, command:Resolution) {
+export async function stageResolution(key:string, view:CheckpointView|undefined, token:string|undefined, id:string, command:Resolution) {
   const slot=resolutionKey(key,id,command.version);
   return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
     if(stored!==undefined) {
@@ -398,7 +398,7 @@ export async function stageResolution(key:string, view:CheckpointView, token:str
     const entry:ResolutionEntry={conflictId:id,command,disposition:'staged'};
     tx.objectStore(storeName).add(entry,slot);
     return entry;
-  },{view,token});
+  },view && token ? {view,token} : undefined);
 }
 
 export async function listResolutions(key:string):Promise<ResolutionEntry[]> {
@@ -413,7 +413,8 @@ export async function listResolutions(key:string):Promise<ResolutionEntry[]> {
 }
 
 const settledResolution=['resolved','stale-conflict','payload-mismatch','closed'];
-export async function markResolution(key:string,view:CheckpointView,token:string,entry:ResolutionEntry,disposition:string) {
+// An editor passes its owned view. A Reviewer has no draft to own and serializes by lock instead.
+export async function markResolution(key:string,view:CheckpointView|undefined,token:string|undefined,entry:ResolutionEntry,disposition:string) {
   const slot=resolutionKey(key,entry.conflictId,entry.command.version);
   return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
     if(!isResolutionEntry(stored) || JSON.stringify(stored.command)!==JSON.stringify(entry.command)) throw new StaleCheckpointError();
@@ -422,7 +423,7 @@ export async function markResolution(key:string,view:CheckpointView,token:string
     const next={...stored,disposition};
     tx.objectStore(storeName).put(next,slot);
     return next;
-  },{view,token});
+  },view && token ? {view,token} : undefined);
 }
 
 export async function readStaleDrafts(key:string,item:ItemRevision):Promise<Checkpoint[]> {

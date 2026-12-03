@@ -105,6 +105,28 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   const current = async (request: Request, principal: Principal) =>
     qualifiedProfile(request, principal) && await verifyTarget(request) && sameSession(principal, reauthenticate(request));
   registerRecordings(app, pool, current);
+  // N-g: a delegated Reviewer without an item assignment sees only the open conflicts in the
+  // counts it may resolve. Online only; resolution itself is authorized again per request.
+  app.get('/api/review', async (request, response) => {
+    const p: Principal = response.locals.principal;
+    if (p.recoveryItem) { response.sendStatus(403); return; }
+    const { rows: delegations } = await pool.query(`SELECT d.count_id FROM conflict_resolver d
+      JOIN shared_count c ON c.tenant_id=d.tenant_id AND c.count_id=d.count_id
+      WHERE d.tenant_id=$1 AND d.actor=$2 AND d.enabled AND c.is_open ORDER BY d.count_id`, [p.tenantId, p.userId]);
+    if (!delegations.length) { response.sendStatus(403); return; }
+    const { rows: conflicts } = await pool.query(`SELECT f.id,f.item_id AS "itemId",f.version,r.count_id AS "countId",
+      i.shelf,i.item FROM conflict_resolver d
+      JOIN shared_count c ON c.tenant_id=d.tenant_id AND c.count_id=d.count_id
+      JOIN shared_row r ON r.tenant_id=c.tenant_id AND r.count_id=c.count_id
+      JOIN count_conflict f ON f.tenant_id=r.tenant_id AND f.item_id=r.item_id AND f.resolved_at IS NULL
+      JOIN stocktake_item i ON i.id=r.item_id
+      WHERE d.tenant_id=$1 AND d.actor=$2 AND d.enabled AND c.is_open AND i.stocktake_open
+      ORDER BY r.count_id,f.item_id`, [p.tenantId, p.userId]);
+    if (!await current(request, p)) { response.sendStatus(403); return; }
+    response.json({ scope: JSON.stringify([p.tenantId, p.userId]), counts: delegations.map(row => row.count_id), conflicts,
+      lease: { issued: p.authenticatedAt, serverNow: Date.now(), expires: p.authenticatedAt + 86_400_000,
+        qualified: qualifiedProfile(request, p) } });
+  });
   app.get('/api/record-grant', async (request, response) => {
     const p: Principal = response.locals.principal;
     const item = await assignedRow(p);

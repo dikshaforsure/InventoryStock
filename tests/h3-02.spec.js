@@ -453,3 +453,78 @@ test('H3-02 two profiles converge after one explicit resolution recovered from a
   expect((await stored(pageA)).filter(entry => entry.value?.loose === '17' && entry.value.itemVersion === base)).toEqual(draftsBefore);
   await Promise.all(contexts.map(context => context.close()));
 });
+
+test('H3-02 N-g review list is limited to current delegations in the same tenant', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser'), reviewer = await client(playwright, 'reviewer'),
+    south = await client(playwright, 'otherTenant');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 101));
+  await record(other, command(await grantFor(other), base, 102));
+  const open = await openConflict();
+  // Assigned counters without a delegation, and other tenants, get no review list.
+  await delegate('counter', false);
+  for (const denied of [a, south]) expect((await denied.get('/api/review')).status()).toBe(403);
+  await delegate('fixture-reviewer');
+  const listed = (await json(await reviewer.get('/api/review'))).body;
+  expect(listed).toMatchObject({ scope: JSON.stringify(['north', 'fixture-reviewer']), counts: ['Equipment room'],
+    lease: { qualified: true } });
+  expect(listed.conflicts).toEqual([expect.objectContaining({ id: open.id, itemId: item, version: open.version, countId: 'Equipment room' })]);
+  await delegate('fixture-reviewer', false);
+  expect((await reviewer.get('/api/review')).status()).toBe(403);
+  await delegate('fixture-reviewer');
+  const stale = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer', false) });
+  expect((await stale.get('/api/review')).status()).toBe(401);
+  await Promise.all([a.dispose(), other.dispose(), reviewer.dispose(), south.dispose(), stale.dispose()]);
+});
+
+test('H3-02 N-g an unassigned delegated Reviewer resolves from the review screen and recovers a lost reply', async ({ browser, playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 111));
+  await record(other, command(await grantFor(other), base, 112));
+  const open = await openConflict();
+  await delegate('fixture-reviewer');
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Conflict review', level: 1 })).toBeVisible();
+  const list = page.getByRole('list', { name: 'Open conflicts' });
+  await expect(list).toContainText(`Equipment room · version ${open.version}`);
+  // Keyboard operation through the accessibility tree.
+  await list.getByRole('button', { name: 'Inspect conflict for Training cones' }).focus();
+  await page.keyboard.press('Enter');
+  const panel = page.getByRole('region', { name: 'Conflict', exact: true });
+  await expect(panel.getByRole('listitem')).toHaveCount(2);
+  await expect(panel).toContainText('recorded by counter');
+  await expect(panel).toContainText('recorded by another-counter');
+  let operationId, atDispatch;
+  await page.route('**/api/conflicts/*/resolve', async route => {
+    operationId = route.request().postDataJSON().operationId;
+    atDispatch = (await stored(page)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'))
+      .map(entry => [entry.value.command.operationId, entry.value.disposition]);
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort();
+  });
+  await panel.getByRole('button', { name: /Choose observation 112 / }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toContainText('Check its outcome');
+  expect(atDispatch).toEqual([[operationId, 'unknown']]);
+  await page.unroute('**/api/conflicts/*/resolve');
+  await page.reload();
+  await page.getByRole('button', { name: 'Check resolution outcome' }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toHaveText('Server confirmed the resolution.');
+  await expect(page.getByText('No open conflicts.')).toBeVisible();
+  const saved = (await stored(page)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'));
+  expect(saved.map(entry => [entry.value.command.operationId, entry.value.disposition])).toEqual([[operationId, 'resolved']]);
+  const { rows: [decision] } = await db.query('SELECT resolved_by,selected_event::text FROM count_conflict WHERE id=$1', [open.id]);
+  expect(decision).toEqual({ resolved_by: 'fixture-reviewer', selected_event: open.events[1] });
+  expect((await db.query('SELECT count(*)::int AS n FROM command_outcome WHERE operation_id=$1', [operationId])).rows[0].n).toBe(1);
+  // Without a current delegation the Reviewer gets no review screen.
+  await delegate('fixture-reviewer', false);
+  await page.reload();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Conflict review' })).toHaveCount(0);
+  await delegate('fixture-reviewer');
+  await context.close();
+  await Promise.all([a.dispose(), other.dispose()]);
+});

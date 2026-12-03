@@ -12,6 +12,7 @@ import { preview } from './preview';
 import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
 import './style.css';
 import { Recording } from './recording';
+import { Review, type ReviewState } from './review';
 
 type Item = {
   id: string;
@@ -86,6 +87,7 @@ async function validateRecovery(item: Item, options: { signal?: AbortSignal; all
 
 function App() {
   const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string }>();
+  const [review, setReview] = useState<ReviewState>();
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -100,6 +102,7 @@ function App() {
       recoveryKey = undefined;
       document.documentElement.dataset.protected = 'locked';
       setLoaded(undefined);
+      setReview(undefined);
       setError(lockedMessage);
     };
     const check = () => {
@@ -137,6 +140,19 @@ function App() {
           recoveryKey = key;
           return item;
         }
+        if (response.status === 404) {
+          // N-g: a delegated Reviewer counts nothing; other users still get "Item unavailable".
+          const delegated = await fetch('/api/review', { cache: 'no-store', signal: recovery.signal });
+          if (!delegated.ok) throw new Error('Item unavailable');
+          const { lease, ...state }: ReviewState & { lease: Grant } = await delegated.json();
+          if (!cancelled) {
+            beginLease(start, lease, locked);
+            active = true;
+            visibility();
+            setReview(state);
+          }
+          return null;
+        }
         if (!response.ok) throw new Error('Item unavailable');
         const item: Item = await response.json();
         if (!cancelled) await validateRecovery(item, { signal: recovery.signal });
@@ -170,6 +186,7 @@ function App() {
   }, []);
 
   if (error) return <main role="alert">{error}</main>;
+  if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /></div>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
   return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token}
     onRevision={item=>setLoaded(previous=>previous && {...previous,item})} /></div>;
