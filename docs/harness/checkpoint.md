@@ -50,3 +50,7 @@ Product candidate 03aadbad88f1fec6af7e463fa951bb15a38be276 on h3-record-count (w
 ## Current H3 checkpoint after run 1796329071
 
 Frozen product candidate b70df82093c9d3bec7c487ca023ac8ec214baaa6 on h3-record-count (work/h3 clean). Next: run work/h302-qual/RUN-H3-QUALIFICATION.cmd on AC power, then a separately launched read-only review using INDEPENDENT-REVIEW-BRIEF.md, then owner acceptance. No push or deployment.
+
+## Current H3 checkpoint after remediation
+
+Frozen product candidate 303ad2ec841adc770f47143707d1737e5be513b4 on h3-record-count (work/h3 clean). Next: run work/h302-qual/RUN-H3-QUALIFICATION.cmd on AC power, then a separately launched read-only review using INDEPENDENT-REVIEW-BRIEF.md.
