@@ -22,10 +22,12 @@ type Props = {
 type Observation = {id:string;actor:string;recordedAt:string;
   observation:{baseRevision:number;mode:string;cartons:string;loose:string;reason:string|null;quantity:number}};
 type Conflict = {id:string;version:number;itemId:string;revision:number;quantity:number|null;resolved:boolean;
-  observations:Observation[];decisions:{version:number;selected:string;quantity:number}[];canResolve:boolean};
+  observations:Observation[];decisions:{version:number;selected:string;quantity:number}[];canResolve:boolean;grant?:RecordGrant};
 
 // Commands the server has settled. They neither block a new recording nor accept a resend.
-const settled=['recorded','contested','closed','stale-revision'];
+// A stale-revision refusal is not settled: the queued command keeps its original base and stays sendable.
+const settled=['recorded','contested','closed'];
+const settledResolution=['resolved','stale-conflict','payload-mismatch','closed'];
 
 export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,onQueued,parent,onConfirmed,onChanged}:Props) {
   const [grant,setGrant]=useState<RecordGrant>();
@@ -60,6 +62,12 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   const quantity=preview(draft.mode,draft.cartons,draft.loose,item.frozen_pack_size);
   async function queue(){
     if(!token || !writable || stale || !grant || quantity===null || quantity>2147483647)return;
+    // D-02: when online, compare with the shared row first. Offline, queue against the viewed revision.
+    const seen=await refresh().catch(()=>undefined);
+    const row=seen?.rows.find(r=>r.itemId===item.id);
+    if(row && row.revision!==item.revision){
+      setMessage('Changed since viewed. Review the current row before recording.');return;
+    }
     const command:PendingRecord={operationId:grant.signature+'.'+crypto.randomUUID(),grant,itemId:item.id,
       baseRevision:item.revision,mode:draft.mode,cartons:draft.mode==='units'?'':draft.cartons,loose:draft.loose,reason:null};
     const updated=await enqueueRecord(storageKey,view,token,command,draft,parent);
@@ -110,6 +118,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     for(const entry of batch.rows){const row=batch.snapshot?entry:entry.state;rows.set(row.itemId,row);}
     const next={cursor:batch.cursor,visibility:batch.visibility,rows:[...rows.values()]};
     await applyCount(countKey,old,next);setShared(next);
+    return next;
   }
   async function inspect(id:string){
     setConflict(undefined);
@@ -144,11 +153,16 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   }
   async function resolve(selected:Observation){
     if(!token || !writable || !conflict?.canResolve)return;
-    // Resolution needs a current, online grant. Reconfirm the conflict version first.
-    const answer=await read('/api/record-grant');
+    // Resolution is online only. Reconfirm the conflict version and take its delegated grant.
+    const latest:Conflict=await read('/api/conflicts/'+encodeURIComponent(conflict.id));
     requireLease();
-    if(answer.itemId!==item.id)throw new Error('Grant does not match');
-    const fresh:RecordGrant=answer.grant;
+    if(latest.id!==conflict.id || latest.itemId!==item.id || !latest.canResolve || !latest.grant) {
+      setConflict(latest);setMessage('You can no longer resolve this conflict.');return;
+    }
+    if(latest.version!==conflict.version || !latest.observations.some(o=>o.id===selected.id)) {
+      setConflict(latest);setMessage('The conflict changed. Compare the observations again.');return;
+    }
+    const fresh:RecordGrant=latest.grant;
     const entry=await stageResolution(storageKey,view,token,conflict.id,{
       operationId:fresh.signature+'.'+crypto.randomUUID(),grant:fresh,version:conflict.version,selected:selected.id});
     setResolutions(await listResolutions(storageKey));
@@ -167,11 +181,11 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     <button type="button" disabled={busy||!writable||stale||!grant||quantity===null||quantity>2147483647||
       entries.some(entry=>!settled.includes(entry.disposition))||
       Boolean(latest && latest.revision!==item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
-    <button type="button" disabled={busy} onClick={()=>void perform(refresh)}>Refresh shared count</button>
+    <button type="button" disabled={busy} onClick={()=>void perform(async()=>{await refresh();})}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>
       {command.mode==='units'?command.loose:command.cartons+' cartons + '+command.loose} · {disposition}
       {!['recorded','contested'].includes(disposition) && <>
-        <button type="button" disabled={busy||!writable||disposition.startsWith('expired')||disposition==='closed'||disposition==='stale-revision'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
+        <button type="button" disabled={busy||!writable||disposition.startsWith('expired')||disposition==='closed'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
         <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>deliver(command,true))}>Check outcome</button>
       </>}
     </li>)}</ul>
@@ -189,7 +203,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     </section>}
     {resolutions.length>0 && <ul aria-label="Resolutions">{resolutions.map(entry=><li key={entry.command.operationId}>
       Resolution for version {entry.command.version} · {entry.disposition}
-      {!['resolved','stale-conflict','payload-mismatch'].includes(entry.disposition) && <>
+      {!settledResolution.includes(entry.disposition) && <>
         <button type="button" disabled={busy||!writable||entry.disposition.startsWith('expired')} onClick={()=>void perform(()=>sendResolution(entry,false))}>Send resolution</button>
         <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>sendResolution(entry,true))}>Check resolution outcome</button>
       </>}

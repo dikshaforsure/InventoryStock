@@ -118,25 +118,32 @@ export function registerRecordings(app: Express, pool: Pool,
     const db=await pool.connect();
     try {
     await db.query('BEGIN');
+    // Counters read receipts for their assigned row. A delegated reviewer reads its own
+    // resolution receipts while the tenant-and-count delegation is current.
     const {rows}=await db.query(`SELECT o.outcome FROM command_outcome o
-      JOIN count_assignment a ON a.tenant_id=o.tenant_id AND a.user_id=o.actor AND a.item_id=o.item_id
+      JOIN shared_row r ON r.tenant_id=o.tenant_id AND r.item_id=o.item_id
       JOIN scoped_stocktake_item i ON i.tenant_id=o.tenant_id AND i.id=o.item_id
-      JOIN receipt_reader h ON h.tenant_id=o.tenant_id AND h.actor=o.actor AND h.item_id=o.item_id
-      WHERE o.tenant_id=$1 AND o.actor=$2 AND o.operation_id=$3 AND a.assignment_active AND h.enabled
-      AND ($4::text IS NULL OR (a.item_id=$4 AND i.revision=$5)) AND available_until>clock_timestamp() FOR SHARE`,
+      WHERE o.tenant_id=$1 AND o.actor=$2 AND o.operation_id=$3 AND available_until>clock_timestamp()
+      AND ($4::text IS NULL OR (o.item_id=$4 AND i.revision=$5))
+      AND (EXISTS (SELECT 1 FROM count_assignment a JOIN receipt_reader h
+            ON h.tenant_id=a.tenant_id AND h.actor=a.user_id AND h.item_id=a.item_id
+            WHERE a.tenant_id=o.tenant_id AND a.user_id=o.actor AND a.item_id=o.item_id AND a.assignment_active AND h.enabled)
+        OR (o.outcome ? 'conflictId' AND EXISTS (SELECT 1 FROM conflict_resolver d
+            WHERE d.tenant_id=o.tenant_id AND d.count_id=r.count_id AND d.actor=o.actor AND d.enabled)))
+      FOR SHARE OF o`,
       [p.tenantId,p.userId,req.params.operationId,p.recoveryItem?.id??null,p.recoveryItem?.revision??null]);
     if(!await current(req,p)){res.sendStatus(403);return;}
     if(!rows.length){res.status(404).json({disposition:'unknown'});return;}
     res.json(rows[0].outcome);
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
   });
+  // A conflict is identified by tenant and id. Who may read or resolve it is checked separately.
   const conflictScope = `FROM count_conflict f JOIN shared_row r
     ON r.tenant_id=f.tenant_id AND r.item_id=f.item_id
     JOIN shared_count c ON c.tenant_id=r.tenant_id AND c.count_id=r.count_id
     JOIN stocktake_item i ON i.id=r.item_id
-    JOIN count_assignment a ON a.tenant_id=r.tenant_id AND a.item_id=r.item_id
-    WHERE f.tenant_id=$1 AND a.user_id=$2 AND f.id=$3 AND a.assignment_active AND a.can_count`;
-  const conflictFields = `f.id,f.item_id,f.version,f.resolved_at,r.count_id,r.quantity,
+    WHERE f.tenant_id=$1 AND f.id=$2`;
+  const conflictFields = `f.id,f.item_id,f.version,f.resolved_at,r.count_id,r.quantity,c.invalidated_at,
     i.revision+r.version_offset AS revision,c.is_open AND i.stocktake_open AS open`;
   // Earlier decisions on the same row stay readable alongside the current version.
   const decisions = `SELECT f.version,f.selected_event AS selected,f.resolved_at AS "resolvedAt",
@@ -148,23 +155,29 @@ export function registerRecordings(app: Express, pool: Pool,
     WHERE m.conflict_id=$1 ORDER BY e.id`;
   const inScope = (p:Principal,row:{item_id:string;revision:number}) =>
     !p.recoveryItem || p.recoveryItem.id===row.item_id && p.recoveryItem.revision===row.revision;
+  // The delegated capability is scoped to tenant and count, independent of item assignment.
   const resolverGrant = `SELECT enabled FROM conflict_resolver WHERE tenant_id=$1 AND count_id=$2 AND actor=$3 FOR SHARE`;
+  const assigned = `SELECT 1 FROM count_assignment WHERE tenant_id=$1 AND item_id=$2 AND user_id=$3
+    AND assignment_active AND can_count FOR SHARE`;
   app.get('/api/conflicts/:id',async(req,res)=>{
     const p:Principal=res.locals.principal;
     if (!uuid.test(req.params.id)) {res.sendStatus(404);return;}
     const db=await pool.connect();
     try {
       await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-      const {rows:[row]}=await db.query(`SELECT ${conflictFields} ${conflictScope} FOR SHARE OF a`,
-        [p.tenantId,p.userId,req.params.id]);
-      if(!row?.open || !inScope(p,row) || !await current(req,p)){res.sendStatus(404);return;}
+      const {rows:[row]}=await db.query(`SELECT ${conflictFields} ${conflictScope}`,[p.tenantId,req.params.id]);
+      if(!row?.open || !inScope(p,row)){res.sendStatus(404);return;}
+      const {rows:[delegation]}=await db.query(resolverGrant,[p.tenantId,row.count_id,p.userId]);
+      const counter=(await db.query(assigned,[p.tenantId,row.item_id,p.userId])).rowCount;
+      if(!counter && !delegation?.enabled){res.sendStatus(404);return;}
       const members=(await db.query(observations,[row.id])).rows;
       const history=(await db.query(decisions,[p.tenantId,row.item_id])).rows;
-      const {rows:[grant]}=await db.query(resolverGrant,[p.tenantId,row.count_id,p.userId]);
+      const canResolve=Boolean(delegation?.enabled && !row.resolved_at && !members.some(member=>member.actor===p.userId));
+      // A resolver receives a grant bound to this row; it is verified again at commit.
+      const grant=canResolve ? await commandGrant(pool,p,row.item_id) : undefined;
       if(!await current(req,p)){res.sendStatus(404);return;}
       res.json({id:row.id,version:row.version,itemId:row.item_id,revision:row.revision,quantity:row.quantity,
-        resolved:Boolean(row.resolved_at),observations:members,decisions:history,
-        canResolve:Boolean(grant?.enabled && !row.resolved_at && !members.some(member=>member.actor===p.userId))});
+        resolved:Boolean(row.resolved_at),observations:members,decisions:history,canResolve,...(grant?{grant}:{})});
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
   });
 
@@ -176,28 +189,40 @@ export function registerRecordings(app: Express, pool: Pool,
         typeof selected!=='string' || !/^[1-9]\d{0,18}$/.test(selected) || BigInt(selected)>9223372036854775807n) {
       res.sendStatus(400);return;
     }
-    const scope=[p.tenantId,p.userId,id];
     const db=await pool.connect();
     try {
       await db.query('BEGIN');
-      await db.query(`SELECT c.count_id ${conflictScope} FOR UPDATE OF c`,scope);
-      const {rows:[row]}=await db.query(`SELECT ${conflictFields} ${conflictScope} FOR UPDATE OF f,r,c,i,a`,scope);
+      // Same lock order as recording and closure: the count first.
+      await db.query(`SELECT c.count_id ${conflictScope} FOR UPDATE OF c`,[p.tenantId,id]);
+      const {rows:[row]}=await db.query(`SELECT ${conflictFields} ${conflictScope} FOR UPDATE OF f,r,c,i`,[p.tenantId,id]);
       if(!row || !inScope(p,row) || !await current(req,p) ||
           !await verifyGrant(pool,p,row.item_id,operationId,grant)){res.sendStatus(403);return;}
       const fingerprint=digest(JSON.stringify(['resolve',id,version,selected,grant.issued,grant.signature]));
       const operationScope=[p.tenantId,p.userId,operationId];
-      const {rows:[previous]}=await db.query(`SELECT outcome,fingerprint FROM command_outcome
-        WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`,operationScope);
       const {rows:[access]}=await db.query(resolverGrant,[p.tenantId,row.count_id,p.userId]);
       if(!access?.enabled){res.sendStatus(403);return;}
+      const {rows:[previous]}=await db.query(`SELECT outcome,fingerprint FROM command_outcome
+        WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`,operationScope);
       if(previous){
         if(previous.fingerprint!==fingerprint)res.status(409).json({disposition:'payload-mismatch',operationId});
-        else res.json(previous.outcome);
+        else res.status(previous.outcome.disposition==='resolved'?200:409).json(previous.outcome);
         return;
       }
       if(Date.now()>=grant.issued+30*day){res.status(410).json({disposition:'expired',operationId});return;}
-      if(!row.open || row.resolved_at || row.version!==version){
-        res.status(409).json({disposition:'stale-conflict',operationId});return;
+      // Settled refusals are durable receipts, so a lost reply recovers them by the same ID.
+      const settle=async(outcome:Record<string,unknown>,status:number)=>{
+        await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
+          [...operationScope,row.item_id,fingerprint,outcome,new Date(grant.issued+60*day)]);
+        if(!await current(req,p)){res.sendStatus(403);return;}
+        await db.query('COMMIT');
+        res.status(status).json(outcome);
+      };
+      // The H3-01 closure fence applies to resolutions too.
+      if(!row.open || row.invalidated_at && grant.issued<=row.invalidated_at.getTime()){
+        await settle({disposition:'closed',operationId,conflictId:id,version},409);return;
+      }
+      if(row.resolved_at || row.version!==version){
+        await settle({disposition:'stale-conflict',operationId,conflictId:id,version},409);return;
       }
       const members=(await db.query(observations,[id])).rows;
       if(members.some(member=>member.actor===p.userId)){res.sendStatus(403);return;}
@@ -213,11 +238,7 @@ export function registerRecordings(app: Express, pool: Pool,
       const state={itemId:row.item_id,revision:row.revision+1,quantity,conflict:null};
       const outcome={...state,cursor:head.cursor,operationId,disposition:'resolved',conflictId:id,version,selected};
       await db.query('INSERT INTO count_change VALUES($1,$2,$3,$4,$5)',[p.tenantId,row.count_id,head.cursor,row.item_id,state]);
-      await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
-        [...operationScope,row.item_id,fingerprint,outcome,new Date(grant.issued+60*day)]);
-      if(!await current(req,p)){res.sendStatus(403);return;}
-      await db.query('COMMIT');
-      res.json(outcome);
+      await settle(outcome,200);
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
   });
   app.get('/api/counts/:countId/changes',async(req,res)=>{

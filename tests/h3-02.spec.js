@@ -26,8 +26,9 @@ function command(grant, baseRevision, loose, extra = {}) {
 }
 async function record(api, body) { return json(await api.post('/api/recordings', { data: body })); }
 async function resolve(api, conflict, body) { return json(await api.post(`/api/conflicts/${conflict}/resolve`, { data: body })); }
-async function resolution(api, version, selected) {
-  const grant = await grantFor(api);
+async function resolution(api, version, selected, conflict) {
+  const detail = conflict ? (await json(await api.get(`/api/conflicts/${conflict}`))).body : undefined;
+  const grant = detail?.grant ?? await grantFor(api);
   return { operationId: grant.signature + '.' + randomUUID(), grant, version, selected: String(selected) };
 }
 async function effects() {
@@ -49,19 +50,69 @@ async function delegate(actor, enabled = true) {
     VALUES ('north','Equipment room',$1,'fixture-coordinator',$2)
     ON CONFLICT (tenant_id,count_id,actor) DO UPDATE SET enabled=EXCLUDED.enabled`, [actor, enabled]);
 }
-// Resolve any conflict left open, using a delegated nonparticipant, so the next case starts settled.
+// Resolve any conflict left open with the unassigned delegated reviewer, so the next case starts settled.
 async function settle(playwright) {
   const open = await openConflict();
   if (!open) return;
-  const resolver = open.actors.includes('another-counter') ? ['a', 'counter'] : ['otherUser', 'another-counter'];
-  await delegate(resolver[1]);
-  const api = await client(playwright, resolver[0]);
-  const result = await resolve(api, open.id, await resolution(api, open.version, open.events[0]));
+  await delegate('fixture-reviewer');
+  const api = await client(playwright, 'reviewer');
+  const result = await resolve(api, open.id, await resolution(api, open.version, open.events[0], open.id));
   expect(result.body.disposition).toBe('resolved');
   await api.dispose();
-  if (resolver[1] === 'counter') await delegate('counter', false);
 }
 test.afterEach(async ({ playwright }) => { await settle(playwright); });
+
+test('H3-02 a queued command against a revision changed without an observation stays pending and sendable', async ({ playwright }) => {
+  // Runs first: the south row has no official observation yet.
+  const south = await client(playwright, 'otherTenant');
+  const { rows: [row] } = await db.query("SELECT official_event FROM shared_row WHERE tenant_id='south' AND item_id=$1", [item]);
+  test.skip(row.official_event !== null, 'requires a south row without an official observation');
+  const base = (await current(south)).revision;
+  const queued = command(await grantFor(south), base, 5);
+  // The row revision advances without any Record observation (for example a frozen item change).
+  await db.query("UPDATE shared_row SET version_offset=version_offset+1 WHERE tenant_id='south' AND item_id=$1", [item]);
+  const before = await effects();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const refused = await record(south, queued);
+    expect(refused).toMatchObject({ status: 409, body: { disposition: 'stale-revision', operationId: queued.operationId } });
+  }
+  // Nothing is applied and nothing is settled: the command keeps its original base and stays sendable.
+  expect(await effects()).toEqual(before);
+  expect((await json(await south.get('/api/operations/' + queued.operationId))).body).toEqual({ disposition: 'unknown' });
+  await south.dispose();
+});
+
+test('H3-02 two different counters compete and an unassigned delegated reviewer resolves', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser'), reviewer = await client(playwright, 'reviewer');
+  await delegate('fixture-reviewer');
+  expect((await reviewer.get('/api/record-grant')).status()).toBe(403); // not assigned to count anything
+  const base = (await current(a)).revision;
+  const mine = command(await grantFor(a), base, 21), theirs = command(await grantFor(other), base, 22);
+  expect((await record(a, mine)).body.disposition).toBe('recorded');
+  expect((await record(other, theirs)).body.disposition).toBe('contested');
+  const open = await openConflict();
+  expect(open.actors).toEqual(['counter', 'another-counter']);
+  // Both counters may inspect; neither may resolve, even though another-counter holds a delegation.
+  for (const participant of [a, other]) {
+    const view = (await json(await participant.get(`/api/conflicts/${open.id}`))).body;
+    expect(view).toMatchObject({ canResolve: false });
+    expect(view.grant).toBeUndefined();
+  }
+  const detail = (await json(await reviewer.get(`/api/conflicts/${open.id}`))).body;
+  expect(detail).toMatchObject({ canResolve: true, version: open.version });
+  const body = await resolution(reviewer, open.version, open.events[1], open.id);
+  const decided = await resolve(reviewer, open.id, body);
+  expect(decided.body).toMatchObject({ disposition: 'resolved', quantity: 22 });
+  expect((await json(await reviewer.get('/api/operations/' + body.operationId))).body).toEqual(decided.body);
+  // Revoking the delegation also withdraws the reviewer's receipt reads.
+  await delegate('fixture-reviewer', false);
+  expect((await json(await reviewer.get('/api/operations/' + body.operationId))).status).toBe(404);
+  expect((await json(await reviewer.get(`/api/conflicts/${open.id}`))).status).toBe(404);
+  await delegate('fixture-reviewer');
+  const { rows: [decision] } = await db.query('SELECT resolved_by,selected_event::text FROM count_conflict WHERE id=$1', [open.id]);
+  expect(decision).toEqual({ resolved_by: 'fixture-reviewer', selected_event: open.events[1] });
+  await Promise.all([a.dispose(), other.dispose(), reviewer.dispose()]);
+});
 
 test('H3-02 keeps both observations in either delivery order, including equal quantities', async ({ playwright }) => {
   const a = await client(playwright, 'a'), b = await client(playwright, 'b'), reviewer = await client(playwright, 'otherUser');
@@ -75,6 +126,8 @@ test('H3-02 keeps both observations in either delivery order, including equal qu
     const contested = await record(second, two);
     expect(contested.body).toMatchObject({ disposition: 'contested', revision: base + 2, quantity: firstLoose,
       conflict: { version: base + 2 } });
+    // A lost contested reply recovers by its original ID.
+    expect((await json(await second.get('/api/operations/' + two.operationId))).body).toEqual(contested.body);
     const after = await effects();
     expect(after.events - before.events).toBe(2);
     expect(after.conflicts - before.conflicts).toBe(1);
@@ -90,7 +143,7 @@ test('H3-02 keeps both observations in either delivery order, including equal qu
     const detail = await json(await reviewer.get(`/api/conflicts/${open.id}`));
     expect(detail.body).toMatchObject({ version: base + 2, canResolve: true, resolved: false });
     expect(detail.body.observations.map(o => o.observation.quantity)).toEqual([firstLoose, secondLoose]);
-    const chosen = await resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[1]));
+    const chosen = await resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[1], open.id));
     expect(chosen.body).toMatchObject({ disposition: 'resolved', quantity: secondLoose, revision: base + 3, conflict: null });
     expect((await current(a))).toMatchObject({ official_quantity: secondLoose, revision: base + 3 });
   }
@@ -112,9 +165,9 @@ test('H3-02 multiple competitors share one versioned conflict and a late competi
   const open = await openConflict();
   expect(open.events).toHaveLength(3);
   // The version seen before the third competitor is stale.
-  const stale = await resolve(reviewer, open.id, await resolution(reviewer, second.body.conflict.version, open.events[1]));
+  const stale = await resolve(reviewer, open.id, await resolution(reviewer, second.body.conflict.version, open.events[1], open.id));
   expect(stale).toMatchObject({ status: 409, body: { disposition: 'stale-conflict' } });
-  const decided = await resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[2]));
+  const decided = await resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[2], open.id));
   expect(decided.body).toMatchObject({ disposition: 'resolved', quantity: 43 });
   // A command queued against the original base arrives after the decision.
   const arrived = await record(a, late);
@@ -136,7 +189,7 @@ test('H3-02 a lost resolution response recovers its original result, once', asyn
   await record(a, command(grant, base, 51));
   await record(a, command(grant, base, 52));
   const open = await openConflict();
-  const body = await resolution(reviewer, open.version, open.events[1]);
+  const body = await resolution(reviewer, open.version, open.events[1], open.id);
   const lookup = await json(await reviewer.get('/api/operations/' + body.operationId));
   expect(lookup).toMatchObject({ status: 404, body: { disposition: 'unknown' } });
   const before = await effects();
@@ -162,8 +215,8 @@ test('H3-02 concurrent different resolutions settle exactly one choice', async (
   await record(a, command(grant, base, 62));
   const open = await openConflict();
   const results = await Promise.all([
-    resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0])),
-    resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[1]))]);
+    resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0], open.id)),
+    resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[1], open.id))]);
   expect(results.map(r => r.body.disposition).sort()).toEqual(['resolved', 'stale-conflict']);
   const winner = results.find(r => r.body.disposition === 'resolved').body;
   const row = await db.query('SELECT quantity,official_event::text FROM shared_row WHERE tenant_id=$1 AND item_id=$2', ['north', item]);
@@ -191,6 +244,12 @@ test('H3-02 only an online delegated nonparticipant in the same tenant may resol
   await delegate('another-counter');
   // Another tenant can neither see nor resolve this conflict, and its row is independent.
   expect((await json(await south.get(`/api/conflicts/${open.id}`))).status).toBe(404);
+  // A selection outside this conflict, including another tenant's observation, is refused without effect.
+  const outside = (await db.query("SELECT id::text FROM record_event WHERE tenant_id='south' ORDER BY id LIMIT 1")).rows[0]
+    ?? (await db.query('SELECT id::text FROM record_event WHERE NOT (id::text = ANY($1)) ORDER BY id LIMIT 1', [open.events])).rows[0];
+  const untouched = await effects();
+  expect((await resolve(other, open.id, await resolution(other, open.version, outside.id, open.id))).status).toBe(422);
+  expect(await effects()).toEqual(untouched);
   expect((await resolve(south, open.id, await resolution(south, open.version, open.events[0]))).status).toBe(403);
   expect(await current(south)).toEqual({ ...southBefore, lease: expect.anything() });
   const southRecorded = await record(south, command(await grantFor(south), southBefore.revision, 7));
@@ -236,7 +295,7 @@ test('H3-02 revocation and closure committed before a waiting resolution are enf
     // Revocation commits while the resolution waits on the count.
     await hold.query('BEGIN');
     await hold.query("SELECT 1 FROM shared_count WHERE tenant_id='north' AND count_id='Equipment room' FOR UPDATE");
-    const waiting = resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0]));
+    const waiting = resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0], open.id));
     await waitForLock();
     await db.query("UPDATE conflict_resolver SET enabled=false WHERE tenant_id='north' AND actor='another-counter'");
     await hold.query('COMMIT');
@@ -247,11 +306,20 @@ test('H3-02 revocation and closure committed before a waiting resolution are enf
     // Closure commits in the same transaction that holds the count. The waiting resolution sees it closed.
     await hold.query('BEGIN');
     await hold.query("SELECT 1 FROM shared_count WHERE tenant_id='north' AND count_id='Equipment room' FOR UPDATE");
-    const late = resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0]));
+    const late = resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0], open.id));
     await waitForLock();
     await hold.query("UPDATE shared_count SET is_open=false WHERE tenant_id='north' AND count_id='Equipment room'");
     await hold.query('COMMIT');
-    expect((await late)).toMatchObject({ status: 409, body: { disposition: 'stale-conflict' } });
+    const closed = await late;
+    expect(closed).toMatchObject({ status: 409, body: { disposition: 'closed' } });
+    expect((await openConflict()).id).toBe(open.id);
+    // The refusal is a durable receipt: a lost reply recovers it by the same ID.
+    const receipt = await json(await reviewer.get('/api/operations/' + closed.body.operationId));
+    expect(receipt.body).toEqual(closed.body);
+    // Reopening keeps the H3-01 fence. A grant issued before closure cannot resolve, even as a new operation.
+    await db.query("UPDATE shared_count SET is_open=true WHERE tenant_id='north' AND count_id='Equipment room'");
+    const fenced = await resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0], open.id));
+    expect(fenced).toMatchObject({ status: 409, body: { disposition: 'closed' } });
     expect((await openConflict()).id).toBe(open.id);
   } finally {
     // Reopen for the following cases. The fixture count was never closed before this case.
@@ -283,8 +351,14 @@ test('H3-02 two profiles converge after one explicit resolution recovered from a
   // A saves a private draft that is never recorded. It must not be recorded later without review.
   await pageA.getByLabel('Calculator mode').selectOption('units');
   await pageA.getByLabel('Loose units', { exact: true }).fill('17');
+  const quiet = await effects();
   await pageA.getByRole('button', { name: 'Save draft on this device' }).click();
   await expect(pageA.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+  await pageA.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(pageA.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  await pageA.getByRole('button', { name: 'Refresh shared count' }).click();
+  // Reads, private drafts and draft sync create no observation, conflict or receipt.
+  expect(await effects()).toEqual(quiet);
   // B records offline; the queued command keeps its original base.
   await pageB.getByLabel('Calculator mode').selectOption('units');
   await pageB.getByLabel('Loose units', { exact: true }).fill('12');
@@ -311,14 +385,19 @@ test('H3-02 two profiles converge after one explicit resolution recovered from a
   await pageR.getByRole('button', { name: 'Refresh shared count' }).click();
   await pageR.getByRole('button', { name: 'Inspect conflict' }).click();
   let operationId;
+  let atDispatch;
   await pageR.route('**/api/conflicts/*/resolve', async route => {
     operationId = route.request().postDataJSON().operationId;
+    // The intent is already durable in IndexedDB when the request leaves the page.
+    atDispatch = (await stored(pageR)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'))
+      .map(entry => [entry.value.command.operationId, entry.value.disposition]);
     const response = await route.fetch();
     expect(response.status()).toBe(200);
     await route.abort();
   });
   await pageR.getByRole('button', { name: /Choose observation 12 / }).click();
   await expect(status(pageR)).toContainText('Check its outcome');
+  expect(atDispatch).toEqual([[operationId, 'unknown']]);
   const staged = (await stored(pageR)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'));
   expect(staged.map(entry => [entry.value.command.operationId, entry.value.disposition])).toEqual([[operationId, 'unknown']]);
   await pageR.unroute('**/api/conflicts/*/resolve');

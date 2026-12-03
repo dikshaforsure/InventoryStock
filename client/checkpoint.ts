@@ -412,7 +412,7 @@ export async function listResolutions(key:string):Promise<ResolutionEntry[]> {
   } finally {database.close();}
 }
 
-const settledResolution=['resolved','stale-conflict','payload-mismatch'];
+const settledResolution=['resolved','stale-conflict','payload-mismatch','closed'];
 export async function markResolution(key:string,view:CheckpointView,token:string,entry:ResolutionEntry,disposition:string) {
   const slot=resolutionKey(key,entry.conflictId,entry.command.version);
   return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
@@ -430,16 +430,14 @@ export async function readStaleDrafts(key:string,item:ItemRevision):Promise<Chec
   try {
     const tx=database.transaction(storeName,'readonly');
     const store=tx.objectStore(storeName);
-    const keys=store.getAllKeys(), values=store.getAll();
+    // Only this item's slots: the plain key, its per-revision keys and its array-keyed slots.
+    const revisionPrefix='['+JSON.stringify(key)+',';
+    const reads=[store.getAll(key),store.getAll(IDBKeyRange.bound(revisionPrefix,revisionPrefix+'\uffff')),
+      store.getAll(IDBKeyRange.bound([key],[key,[]]))];
     await transactionDone(tx);
     requireLease();
-    return values.result.filter((value,index)=>{
-      if(!isCheckpoint(value,item.id) || value.itemVersion>=item.revision)return false;
-      const slot=keys.result[index], prefix=Array.isArray(slot)?slot[0]:slot;
-      if(prefix===key)return true;
-      try {return typeof prefix==='string' && JSON.parse(prefix)[0]===key;}
-      catch {return false;}
-    });
+    return reads.flatMap(read=>read.result).filter((value):value is Checkpoint=>
+      isCheckpoint(value,item.id) && value.itemVersion<item.revision);
   } finally {database.close();}
 }
 

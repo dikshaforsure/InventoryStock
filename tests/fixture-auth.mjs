@@ -7,6 +7,8 @@ const principals = {
   recovery: { tenantId: 'north', userId: 'counter' },
   otherUser: { tenantId: 'north', userId: 'another-counter' },
   otherTenant: { tenantId: 'south', userId: 'counter' },
+  // H3-02: a delegated reviewer with no item assignment.
+  reviewer: { tenantId: 'north', userId: 'fixture-reviewer' },
 };
 
 export function initializeSessions(randomUUID) {

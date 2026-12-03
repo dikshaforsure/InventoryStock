@@ -199,6 +199,7 @@ function Editor({ item, entry, token, onRevision }: {
   const [recoveryStatus, setRecoveryStatus] = useState('');
   const [recovering, setRecovering] = useState(false);
   const [staleDrafts, setStaleDrafts] = useState<Checkpoint[]>([]);
+  const [sentHead, setSentHead] = useState(false);
   const [reviewStatus, setReviewStatus] = useState('');
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
@@ -216,11 +217,12 @@ function Editor({ item, entry, token, onRevision }: {
     void Promise.all([readStaleDrafts(key, item), listRecords(key)]).then(([found, outbox]) => {
       if (!live) return;
       const latest = new Map<string, Checkpoint>();
+      const sent = (draft: Checkpoint) => outbox.some(({ command }) => draft.operations?.includes(command.operationId) &&
+        command.baseRevision === draft.itemVersion && command.mode === draft.mode && command.loose === draft.loose &&
+        command.cartons === (draft.mode === 'units' ? '' : draft.cartons));
+      setSentHead(Boolean(local && sent(local)));
       for (const draft of found) {
-        const sent = outbox.some(({ command }) => draft.operations?.includes(command.operationId) &&
-          command.baseRevision === draft.itemVersion && command.mode === draft.mode && command.loose === draft.loose &&
-          command.cartons === (draft.mode === 'units' ? '' : draft.cartons));
-        if (sent) continue;
+        if (sent(draft)) continue;
         const kept = latest.get(draft.source);
         if (!kept || kept.generation < draft.generation) latest.set(draft.source, draft);
       }
@@ -514,7 +516,9 @@ function Editor({ item, entry, token, onRevision }: {
             <p role="status">Changed since viewed. The official quantity is now {item.official_quantity ?? 'blank'} at
               revision {item.revision}. Compare before recording.</p>
             <ul aria-label="Earlier drafts">
-              {(staleHead && local ? [local] : staleDrafts.slice(0, 3)).map(stale => (
+              {staleHead && sentHead && local && <li>Your recording from revision {local.itemVersion} was already sent.
+                It keeps its original base.</li>}
+              {(staleHead && local ? (sentHead ? [] : [local]) : staleDrafts.slice(0, 3)).map(stale => (
                 <li key={stale.source + stale.generation}>
                   Your draft from revision {stale.itemVersion}: {stale.mode === 'units' ? stale.loose + ' units'
                     : stale.cartons + ' cartons + ' + stale.loose + ' units'} · preview {preview(stale.mode, stale.cartons, stale.loose, item.frozen_pack_size) ?? 'blank'}
