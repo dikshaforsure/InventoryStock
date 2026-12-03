@@ -1,0 +1,372 @@
+import { expect, test } from '@playwright/test';
+import { createHmac, randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { fixtureHeaders } from './fixture-auth.mjs';
+
+// H3-02 · FR-07, FR-08, NFR-03 · AC-07, AC-08, AC-13. Every case starts from whatever the
+// earlier suite left in the shared fixture row and settles its own conflicts.
+const origin = 'http://127.0.0.1:4173';
+const item = 'fixture-item';
+let db;
+test.beforeAll(() => { db = new pg.Pool({ connectionString: process.env.DATABASE_URL }); });
+test.afterAll(async () => { await db.end(); });
+
+async function client(playwright, actor) {
+  return playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders(actor) });
+}
+async function json(response) {
+  const text = await response.text();
+  return { status: response.status(), body: text && /json/.test(response.headers()['content-type'] ?? '') ? JSON.parse(text) : text };
+}
+async function current(api) { return (await json(await api.get('/api/item'))).body; }
+async function grantFor(api) { return (await json(await api.get('/api/record-grant'))).body.grant; }
+function command(grant, baseRevision, loose, extra = {}) {
+  return { itemId: item, baseRevision, operationId: grant.signature + '.' + randomUUID(), grant,
+    mode: 'units', cartons: '', loose: String(loose), reason: null, ...extra };
+}
+async function record(api, body) { return json(await api.post('/api/recordings', { data: body })); }
+async function resolve(api, conflict, body) { return json(await api.post(`/api/conflicts/${conflict}/resolve`, { data: body })); }
+async function resolution(api, version, selected) {
+  const grant = await grantFor(api);
+  return { operationId: grant.signature + '.' + randomUUID(), grant, version, selected: String(selected) };
+}
+async function effects() {
+  const { rows: [row] } = await db.query(`SELECT
+    (SELECT count(*)::int FROM record_event) AS events, (SELECT count(*)::int FROM count_change) AS changes,
+    (SELECT count(*)::int FROM command_outcome) AS outcomes, (SELECT count(*)::int FROM count_conflict) AS conflicts,
+    (SELECT count(*)::int FROM count_conflict WHERE resolved_at IS NOT NULL) AS decisions`);
+  return row;
+}
+async function openConflict(tenant = 'north') {
+  const { rows } = await db.query(`SELECT f.id,f.version,array_agg(e.actor ORDER BY e.id) AS actors,
+    array_agg(e.id::text ORDER BY e.id) AS events FROM count_conflict f
+    JOIN conflict_observation m ON m.conflict_id=f.id JOIN record_event e ON e.id=m.event_id
+    WHERE f.tenant_id=$1 AND f.item_id=$2 AND f.resolved_at IS NULL GROUP BY f.id,f.version`, [tenant, item]);
+  return rows[0];
+}
+async function delegate(actor, enabled = true) {
+  await db.query(`INSERT INTO conflict_resolver(tenant_id,count_id,actor,delegated_by,enabled)
+    VALUES ('north','Equipment room',$1,'fixture-coordinator',$2)
+    ON CONFLICT (tenant_id,count_id,actor) DO UPDATE SET enabled=EXCLUDED.enabled`, [actor, enabled]);
+}
+// Resolve any conflict left open, using a delegated nonparticipant, so the next case starts settled.
+async function settle(playwright) {
+  const open = await openConflict();
+  if (!open) return;
+  const resolver = open.actors.includes('another-counter') ? ['a', 'counter'] : ['otherUser', 'another-counter'];
+  await delegate(resolver[1]);
+  const api = await client(playwright, resolver[0]);
+  const result = await resolve(api, open.id, await resolution(api, open.version, open.events[0]));
+  expect(result.body.disposition).toBe('resolved');
+  await api.dispose();
+  if (resolver[1] === 'counter') await delegate('counter', false);
+}
+test.afterEach(async ({ playwright }) => { await settle(playwright); });
+
+test('H3-02 keeps both observations in either delivery order, including equal quantities', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), b = await client(playwright, 'b'), reviewer = await client(playwright, 'otherUser');
+  for (const [first, second, firstLoose, secondLoose] of [[a, b, 31, 32], [b, a, 33, 33]]) {
+    const base = (await current(a)).revision;
+    const before = await effects();
+    const one = command(await grantFor(first), base, firstLoose);
+    const two = command(await grantFor(second), base, secondLoose);
+    const recorded = await record(first, one);
+    expect(recorded.body).toMatchObject({ disposition: 'recorded', revision: base + 1, quantity: firstLoose });
+    const contested = await record(second, two);
+    expect(contested.body).toMatchObject({ disposition: 'contested', revision: base + 2, quantity: firstLoose,
+      conflict: { version: base + 2 } });
+    const after = await effects();
+    expect(after.events - before.events).toBe(2);
+    expect(after.conflicts - before.conflicts).toBe(1);
+    const open = await openConflict();
+    expect(open.version).toBe(base + 2);
+    const { rows: kept } = await db.query(`SELECT e.operation_id,e.observation FROM conflict_observation m
+      JOIN record_event e ON e.id=m.event_id WHERE m.conflict_id=$1 ORDER BY e.id`, [open.id]);
+    // Both stay distinct even at equal quantity, each with its original base revision.
+    expect(kept.map(row => [row.operation_id, row.observation.quantity, row.observation.baseRevision]))
+      .toEqual([[one.operationId, firstLoose, base], [two.operationId, secondLoose, base]]);
+    const official = await db.query('SELECT quantity,official_event::text FROM shared_row WHERE tenant_id=$1 AND item_id=$2', ['north', item]);
+    expect(official.rows[0]).toEqual({ quantity: firstLoose, official_event: open.events[0] });
+    const detail = await json(await reviewer.get(`/api/conflicts/${open.id}`));
+    expect(detail.body).toMatchObject({ version: base + 2, canResolve: true, resolved: false });
+    expect(detail.body.observations.map(o => o.observation.quantity)).toEqual([firstLoose, secondLoose]);
+    const chosen = await resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[1]));
+    expect(chosen.body).toMatchObject({ disposition: 'resolved', quantity: secondLoose, revision: base + 3, conflict: null });
+    expect((await current(a))).toMatchObject({ official_quantity: secondLoose, revision: base + 3 });
+  }
+  await Promise.all([a.dispose(), b.dispose(), reviewer.dispose()]);
+});
+
+test('H3-02 multiple competitors share one versioned conflict and a late competitor opens a new version', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), reviewer = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  const grant = await grantFor(a);
+  const late = command(grant, base, 44);
+  const first = await record(a, command(grant, base, 41));
+  expect(first.body.disposition).toBe('recorded');
+  const second = await record(a, command(grant, base, 42));
+  const third = await record(a, command(grant, base, 43));
+  expect([second.body.disposition, third.body.disposition]).toEqual(['contested', 'contested']);
+  expect(third.body.conflict.id).toBe(second.body.conflict.id);
+  expect(third.body.conflict.version).toBe(second.body.conflict.version + 1);
+  const open = await openConflict();
+  expect(open.events).toHaveLength(3);
+  // The version seen before the third competitor is stale.
+  const stale = await resolve(reviewer, open.id, await resolution(reviewer, second.body.conflict.version, open.events[1]));
+  expect(stale).toMatchObject({ status: 409, body: { disposition: 'stale-conflict' } });
+  const decided = await resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[2]));
+  expect(decided.body).toMatchObject({ disposition: 'resolved', quantity: 43 });
+  // A command queued against the original base arrives after the decision.
+  const arrived = await record(a, late);
+  expect(arrived.body).toMatchObject({ disposition: 'contested', quantity: 43 });
+  expect(arrived.body.conflict.id).not.toBe(open.id);
+  const prior = await db.query('SELECT selected_event::text,resolved_by,resolved_at IS NOT NULL AS done FROM count_conflict WHERE id=$1', [open.id]);
+  expect(prior.rows[0]).toEqual({ selected_event: open.events[2], resolved_by: 'another-counter', done: true });
+  const next = await openConflict();
+  expect(next.events).toEqual([open.events[2], (await db.query('SELECT id::text FROM record_event WHERE operation_id=$1', [late.operationId])).rows[0].id]);
+  const detail = await json(await reviewer.get(`/api/conflicts/${next.id}`));
+  expect(detail.body.decisions.at(-1)).toMatchObject({ version: open.version, selected: open.events[2], quantity: 43 });
+  await Promise.all([a.dispose(), reviewer.dispose()]);
+});
+
+test('H3-02 a lost resolution response recovers its original result, once', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), reviewer = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  const grant = await grantFor(a);
+  await record(a, command(grant, base, 51));
+  await record(a, command(grant, base, 52));
+  const open = await openConflict();
+  const body = await resolution(reviewer, open.version, open.events[1]);
+  const lookup = await json(await reviewer.get('/api/operations/' + body.operationId));
+  expect(lookup).toMatchObject({ status: 404, body: { disposition: 'unknown' } });
+  const before = await effects();
+  // Concurrent identical deliveries, then an identical retry after the "lost" reply.
+  const [one, two] = await Promise.all([resolve(reviewer, open.id, body), resolve(reviewer, open.id, body)]);
+  const again = await resolve(reviewer, open.id, body);
+  expect(one.body).toMatchObject({ disposition: 'resolved', operationId: body.operationId, quantity: 52 });
+  expect(two.body).toEqual(one.body);
+  expect(again.body).toEqual(one.body);
+  expect((await json(await reviewer.get('/api/operations/' + body.operationId))).body).toEqual(one.body);
+  const changed = await resolve(reviewer, open.id, { ...body, selected: open.events[0] });
+  expect(changed).toMatchObject({ status: 409, body: { disposition: 'payload-mismatch' } });
+  const after = await effects();
+  expect([after.changes - before.changes, after.outcomes - before.outcomes, after.decisions - before.decisions]).toEqual([1, 1, 1]);
+  await Promise.all([a.dispose(), reviewer.dispose()]);
+});
+
+test('H3-02 concurrent different resolutions settle exactly one choice', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), reviewer = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  const grant = await grantFor(a);
+  await record(a, command(grant, base, 61));
+  await record(a, command(grant, base, 62));
+  const open = await openConflict();
+  const results = await Promise.all([
+    resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0])),
+    resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[1]))]);
+  expect(results.map(r => r.body.disposition).sort()).toEqual(['resolved', 'stale-conflict']);
+  const winner = results.find(r => r.body.disposition === 'resolved').body;
+  const row = await db.query('SELECT quantity,official_event::text FROM shared_row WHERE tenant_id=$1 AND item_id=$2', ['north', item]);
+  expect(row.rows[0]).toEqual({ quantity: winner.quantity, official_event: winner.selected });
+  await Promise.all([a.dispose(), reviewer.dispose()]);
+});
+
+test('H3-02 only an online delegated nonparticipant in the same tenant may resolve', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser'), south = await client(playwright, 'otherTenant');
+  const southBefore = await current(south);
+  const base = (await current(a)).revision;
+  const grant = await grantFor(a);
+  await record(a, command(grant, base, 71));
+  await record(a, command(grant, base, 72));
+  const open = await openConflict();
+  // A participant cannot resolve even if delegated.
+  await delegate('counter');
+  expect((await json(await a.get(`/api/conflicts/${open.id}`))).body.canResolve).toBe(false);
+  expect((await resolve(a, open.id, await resolution(a, open.version, open.events[0]))).status).toBe(403);
+  await delegate('counter', false);
+  // A revoked delegation is denied at the request.
+  await delegate('another-counter', false);
+  expect((await json(await other.get(`/api/conflicts/${open.id}`))).body.canResolve).toBe(false);
+  expect((await resolve(other, open.id, await resolution(other, open.version, open.events[0]))).status).toBe(403);
+  await delegate('another-counter');
+  // Another tenant can neither see nor resolve this conflict, and its row is independent.
+  expect((await json(await south.get(`/api/conflicts/${open.id}`))).status).toBe(404);
+  expect((await resolve(south, open.id, await resolution(south, open.version, open.events[0]))).status).toBe(403);
+  expect(await current(south)).toEqual({ ...southBefore, lease: expect.anything() });
+  const southRecorded = await record(south, command(await grantFor(south), southBefore.revision, 7));
+  expect(southRecorded.body).toMatchObject({ disposition: 'recorded', quantity: 7, revision: southBefore.revision + 1 });
+  expect(await openConflict('south')).toBeUndefined();
+  // A session without current reauthentication is rejected even with a delegated capability.
+  const offline = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('otherUser', false) });
+  expect((await resolve(offline, open.id, await resolution(other, open.version, open.events[0]))).status).toBe(401);
+  await Promise.all([a.dispose(), other.dispose(), south.dispose(), offline.dispose()]);
+});
+
+test('H3-02 independent rows merge without a conflict', async ({ playwright }) => {
+  const a = await client(playwright, 'a');
+  const base = (await current(a)).revision;
+  const { rows: [{ secret }] } = await db.query('SELECT secret FROM command_authority WHERE singleton');
+  const issued = Number(process.env.SPECTOV_SESSION_ISSUED_a);
+  const signature = createHmac('sha256', secret).update(JSON.stringify(['north', 'counter', 'fixture-second', issued])).digest('hex');
+  const secondRow = (await db.query("SELECT i.revision+r.version_offset AS revision FROM shared_row r JOIN stocktake_item i ON i.id=r.item_id WHERE r.tenant_id='north' AND r.item_id='fixture-second'")).rows[0].revision;
+  const elsewhere = { ...command({ issued, signature }, secondRow, 9), itemId: 'fixture-second' };
+  const [here, there] = await Promise.all([record(a, command(await grantFor(a), base, 81)), record(a, elsewhere)]);
+  expect([here.body.disposition, there.body.disposition]).toEqual(['recorded', 'recorded']);
+  expect(await openConflict()).toBeUndefined();
+  await a.dispose();
+});
+
+test('H3-02 revocation and closure committed before a waiting resolution are enforced at commit', async ({ playwright }) => {
+  const a = await client(playwright, 'a'), reviewer = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  const grant = await grantFor(a);
+  await record(a, command(grant, base, 91));
+  await record(a, command(grant, base, 92));
+  const open = await openConflict();
+  const waitForLock = async () => {
+    for (let i = 0; i < 300; i++) {
+      const { rows } = await db.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'");
+      if (rows[0].n) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error('resolution did not wait for the count lock');
+  };
+  const hold = await db.connect();
+  try {
+    // Revocation commits while the resolution waits on the count.
+    await hold.query('BEGIN');
+    await hold.query("SELECT 1 FROM shared_count WHERE tenant_id='north' AND count_id='Equipment room' FOR UPDATE");
+    const waiting = resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0]));
+    await waitForLock();
+    await db.query("UPDATE conflict_resolver SET enabled=false WHERE tenant_id='north' AND actor='another-counter'");
+    await hold.query('COMMIT');
+    expect((await waiting).status).toBe(403);
+    expect((await openConflict()).id).toBe(open.id);
+    await delegate('another-counter');
+
+    // Closure commits in the same transaction that holds the count. The waiting resolution sees it closed.
+    await hold.query('BEGIN');
+    await hold.query("SELECT 1 FROM shared_count WHERE tenant_id='north' AND count_id='Equipment room' FOR UPDATE");
+    const late = resolve(reviewer, open.id, await resolution(reviewer, open.version, open.events[0]));
+    await waitForLock();
+    await hold.query("UPDATE shared_count SET is_open=false WHERE tenant_id='north' AND count_id='Equipment room'");
+    await hold.query('COMMIT');
+    expect((await late)).toMatchObject({ status: 409, body: { disposition: 'stale-conflict' } });
+    expect((await openConflict()).id).toBe(open.id);
+  } finally {
+    // Reopen for the following cases. The fixture count was never closed before this case.
+    await hold.query("UPDATE shared_count SET is_open=true,invalidated_at=NULL WHERE tenant_id='north' AND count_id='Equipment room'").catch(() => {});
+    hold.release();
+  }
+  await Promise.all([a.dispose(), reviewer.dispose()]);
+});
+
+async function stored(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('spectov-checkpoints');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('heads', 'readonly');
+      const keys = tx.objectStore('heads').getAllKeys(), values = tx.objectStore('heads').getAll();
+      tx.oncomplete = () => { open.result.close(); resolve(keys.result.map((key, i) => ({ key, value: values.result[i] }))); };
+    };
+  }));
+}
+const status = page => page.getByRole('status', { name: 'Recording status' });
+
+test('H3-02 two profiles converge after one explicit resolution recovered from a lost response', async ({ browser }) => {
+  const contexts = await Promise.all(['a', 'b', 'otherUser'].map(actor =>
+    browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders(actor) })));
+  const [pageA, pageB, pageR] = await Promise.all(contexts.map(context => context.newPage()));
+  await Promise.all([pageA.goto('/'), pageB.goto('/'), pageR.goto('/')]);
+  const base = (await db.query("SELECT i.revision+r.version_offset AS r FROM shared_row r JOIN stocktake_item i ON i.id=r.item_id WHERE r.tenant_id='north' AND r.item_id=$1", [item])).rows[0].r;
+  // A saves a private draft that is never recorded. It must not be recorded later without review.
+  await pageA.getByLabel('Calculator mode').selectOption('units');
+  await pageA.getByLabel('Loose units', { exact: true }).fill('17');
+  await pageA.getByRole('button', { name: 'Save draft on this device' }).click();
+  await expect(pageA.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+  // B records offline; the queued command keeps its original base.
+  await pageB.getByLabel('Calculator mode').selectOption('units');
+  await pageB.getByLabel('Loose units', { exact: true }).fill('12');
+  await contexts[1].setOffline(true);
+  await pageB.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(status(pageB)).toHaveText('Record Count queued on this device.');
+  // The resolver records nothing, so it stays a nonparticipant. A second profile of the
+  // counter records online first through the API.
+  const other = await contexts[0].request.post('/api/recordings', { data: command(
+    (await (await contexts[0].request.get('/api/record-grant')).json()).grant, base, 11) });
+  expect((await other.json()).disposition).toBe('recorded');
+  await contexts[1].setOffline(false);
+  await pageB.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(pageB)).toContainText('competing observation');
+  await expect(pageB.getByRole('status', { name: 'Conflict status' })).toContainText('Official quantity contested');
+  const { rows: [kept] } = await db.query(`SELECT e.observation FROM record_event e WHERE e.observation->>'quantity'='12' ORDER BY e.id DESC LIMIT 1`);
+  expect(kept.observation.baseRevision).toBe(base);
+  // B participated, so it may inspect but not resolve.
+  await pageB.getByRole('button', { name: 'Inspect conflict' }).click();
+  await expect(pageB.getByRole('region', { name: 'Conflict' })).toContainText('A delegated reviewer who did not record it');
+  await expect(pageB.getByRole('button', { name: /Choose observation/ })).toHaveCount(0);
+
+  // The reviewer resolves online; the first reply is lost after the server commits.
+  await pageR.getByRole('button', { name: 'Refresh shared count' }).click();
+  await pageR.getByRole('button', { name: 'Inspect conflict' }).click();
+  let operationId;
+  await pageR.route('**/api/conflicts/*/resolve', async route => {
+    operationId = route.request().postDataJSON().operationId;
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort();
+  });
+  await pageR.getByRole('button', { name: /Choose observation 12 / }).click();
+  await expect(status(pageR)).toContainText('Check its outcome');
+  const staged = (await stored(pageR)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'));
+  expect(staged.map(entry => [entry.value.command.operationId, entry.value.disposition])).toEqual([[operationId, 'unknown']]);
+  await pageR.unroute('**/api/conflicts/*/resolve');
+  await pageR.reload();
+  await pageR.getByRole('button', { name: 'Check resolution outcome' }).click();
+  await expect(status(pageR)).toHaveText('Server confirmed the resolution.');
+  const settled = (await stored(pageR)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'));
+  expect(settled.map(entry => entry.value.disposition)).toEqual(['resolved']);
+  const decisions = await db.query(`SELECT count(*)::int AS n FROM command_outcome WHERE operation_id=$1`, [operationId]);
+  expect(decisions.rows[0].n).toBe(1);
+  await expect(pageR.getByLabel('Official quantity', { exact: true })).toHaveText('12');
+
+  // Both counter profiles converge on the authoritative row and cursor.
+  const { rows: [truth] } = await db.query(`SELECT c.cursor,r.quantity,i.revision+r.version_offset AS revision
+    FROM shared_count c JOIN shared_row r USING (tenant_id,count_id) JOIN stocktake_item i ON i.id=r.item_id
+    WHERE c.tenant_id='north' AND r.item_id=$1`, [item]);
+  for (const page of [pageA, pageB]) {
+    // An interrupted pull leaves the cached cursor untouched.
+    const cached = (await stored(page)).find(entry => JSON.stringify(entry.key).includes('"shared"'))?.value;
+    await page.route('**/api/counts/*/changes*', route => route.abort());
+    await page.getByRole('button', { name: 'Refresh shared count' }).click();
+    await expect(status(page)).toContainText('Check its outcome');
+    expect((await stored(page)).find(entry => JSON.stringify(entry.key).includes('"shared"'))?.value).toEqual(cached);
+    await page.unroute('**/api/counts/*/changes*');
+    await page.getByRole('button', { name: 'Refresh shared count' }).click();
+    await expect(page.getByText(`Shared official quantity ${truth.quantity} · revision ${truth.revision}`)).toBeVisible();
+    await expect(page.getByRole('status', { name: 'Conflict status' })).toHaveCount(0);
+    const shared = (await stored(page)).find(entry => JSON.stringify(entry.key).includes('"shared"')).value;
+    expect(shared.cursor).toBe(truth.cursor);
+    expect(shared.rows.find(row => row.itemId === item)).toMatchObject({ quantity: truth.quantity, revision: truth.revision });
+  }
+
+  // A's private draft is now stale. It opens blank and offers an explicit, compared choice.
+  await pageA.reload();
+  const review = pageA.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText(`official quantity is now 12 at revision ${truth.revision}`);
+  await expect(review).toContainText(`Your draft from revision ${base}: 17 units`);
+  await expect(pageA.getByLabel('Loose units', { exact: true })).toHaveValue('');
+  const draftsBefore = (await stored(pageA)).filter(entry => entry.value?.loose === '17' && entry.value.itemVersion === base);
+  expect(draftsBefore.length).toBeGreaterThan(0);
+  await review.getByRole('button', { name: `Continue this draft at revision ${truth.revision}` }).click();
+  await expect(pageA.getByLabel('Loose units', { exact: true })).toHaveValue('17');
+  await pageA.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await pageA.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(pageA)).toHaveText('Server confirmed Record Count.');
+  const { rows: [latest] } = await db.query(`SELECT observation FROM record_event ORDER BY id DESC LIMIT 1`);
+  expect(latest.observation).toMatchObject({ quantity: 17, baseRevision: truth.revision });
+  // The stale original is preserved on the device.
+  expect((await stored(pageA)).filter(entry => entry.value?.loose === '17' && entry.value.itemVersion === base)).toEqual(draftsBefore);
+  await Promise.all(contexts.map(context => context.close()));
+});

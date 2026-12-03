@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import {
   activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, getEditorToken,
   IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
-  readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
+  listRecords, readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
 import { preview } from './preview';
@@ -213,11 +213,14 @@ function Editor({ item, entry, token, onRevision }: {
     let live = true;
     // Private drafts saved against an earlier revision stay on this device. Drafts whose
     // values were already sent as an explicit Record Count keep their original base.
-    void readStaleDrafts(key, item).then(found => {
+    void Promise.all([readStaleDrafts(key, item), listRecords(key)]).then(([found, outbox]) => {
       if (!live) return;
       const latest = new Map<string, Checkpoint>();
       for (const draft of found) {
-        if (draft.operations?.length) continue;
+        const sent = outbox.some(({ command }) => draft.operations?.includes(command.operationId) &&
+          command.baseRevision === draft.itemVersion && command.mode === draft.mode && command.loose === draft.loose &&
+          command.cartons === (draft.mode === 'units' ? '' : draft.cartons));
+        if (sent) continue;
         const kept = latest.get(draft.source);
         if (!kept || kept.generation < draft.generation) latest.set(draft.source, draft);
       }
