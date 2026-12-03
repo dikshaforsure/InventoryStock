@@ -33,13 +33,32 @@ function openDatabase(): Promise<IDBDatabase> {
   requireLease();
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(databaseName, 2);
+    let blocked = false;
     request.onupgradeneeded = event => {
+      const upgrade = request.transaction!;
+      try {
+        requireLease();
+        if (blocked) throw new Error('Upgrade was abandoned');
+        guardWrite(upgrade);
+      } catch {
+        upgrade.abort();
+        return;
+      }
       if (event.oldVersion === 0) request.result.createObjectStore(storeName);
       request.result.createObjectStore(claimStore);
     };
-    request.onblocked = () => reject(new Error('Close older SpectoV tabs and try again'));
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error('Close older SpectoV tabs and try again'));
+    };
     request.onsuccess = () => {
       const database = request.result;
+      try { requireLease(); } catch (error) {
+        database.close();
+        reject(error);
+        return;
+      }
+      if (blocked) { database.close(); return; }
       database.onversionchange = () => database.close();
       resolve(database);
     };
@@ -180,6 +199,7 @@ async function readSlot<S>(
       }
     };
     await transactionDone(transaction).catch(cause => { throw error ?? cause; });
+    requireLease();
     return result!;
   } finally {
     database.close();
@@ -353,6 +373,7 @@ export async function activateArchivedCheckpoint(
       }
     };
     await transactionDone(transaction);
+    requireLease();
     return { ...view, head: { ...pick.result, parent: pick.result.parent ?? null } };
   } finally {
     database.close();

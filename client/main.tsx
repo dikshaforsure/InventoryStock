@@ -29,20 +29,25 @@ function localKey(item: Item) {
   return JSON.stringify([item.scope, item.id]);
 }
 
+async function protectedJson(response: Response) {
+  if (!response.ok) throw new Error('Request failed');
+  const value = await response.json();
+  requireLease();
+  return value;
+}
+
 async function sendJson(url: string, method: string, data: unknown) {
   requireLease();
   const response = await fetch(url, {
     method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
-  if (!response.ok) throw new Error('Request failed');
-  return response.json();
+  return protectedJson(response);
 }
 
 async function receiveJson(url: string) {
   requireLease();
   const response = await fetch(url);
-  if (!response.ok) throw new Error('Request failed');
-  return response.json();
+  return protectedJson(response);
 }
 
 function App() {
@@ -260,6 +265,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
         setChoices({ local, remote: heads.filter(head => head.itemId === item.id), incompatible });
       } catch {
+        requireLease();
         setChoices({ local, remote: [], incompatible });
         setRecoveryStatus('Could not load synced drafts.');
       }
@@ -271,6 +277,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
   }
 
   function showDraft(checkpoint: Checkpoint | undefined, savedOnDevice: boolean) {
+    requireLease();
     setDraft(checkpoint ?? { mode: 'cartons', cartons: '', loose: '', focus: null });
     setLocal(savedOnDevice ? checkpoint : undefined);
     focus.current = checkpoint?.focus ?? null;

@@ -9,7 +9,7 @@ const clock = ts.transpileModule(readFileSync(new URL('../client/lease.ts', impo
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
 const html = `<!doctype html><meta charset=utf-8><title>SpectoV clock qualification</title>
 <h1>Clock-only qualification</h1><p>Candidate ${revision}</p>
-<button>Start 120-second observation</button><pre></pre>
+<button>Start 120-second observation</button><button id="mark">Mark observation</button><pre></pre>
 <script type=module>
 import { liveBudget, sample } from '/clock.js';
 const screen = document.querySelector('pre');
@@ -35,6 +35,7 @@ function observe(event) {
   if (event !== 'tick' || live !== lastState) record(event, { live, elapsed: start && now.ticks - start.ticks });
   lastState = live;
 }
+document.querySelector('#mark').onclick = () => observe('operator mark');
 setInterval(() => observe('tick'), 500);
 for (const event of ['pagehide','freeze']) addEventListener(event, () => { check = undefined; observe(event); }, true);
 for (const event of ['pageshow','visibilitychange','focus']) addEventListener(event, () => observe(event), true);

@@ -105,3 +105,75 @@ test('H2-D expiry aborts an outstanding save and suppresses private display', as
   await expect(loose(page)).toHaveCount(0);
   expect(await stored(page)).toEqual(before);
 });
+
+test('H2-D interrupted startup cannot consume a late grant', async ({ page }) => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  let received;
+  const pending = new Promise(resolve => { received = resolve; });
+  await page.route('**/api/item', async route => {
+    const response = await route.fetch();
+    received();
+    await wait;
+    await route.fulfill({ response });
+  });
+  await page.goto('/');
+  await pending;
+  await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
+  const finished = page.waitForEvent('requestfinished', req => req.url().endsWith('/api/item'));
+  release();
+  await finished;
+  await expect(page.getByRole('alert')).toHaveText(retained);
+  expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
+});
+
+test('H2-D a blocked upgrade released after lock preserves the original database', async ({ page, context, baseURL }) => {
+  const inspector = await context.newPage();
+  await inspector.route('**/db-holder', route => route.fulfill({ contentType: 'text/html', body: 'Storage probe' }));
+  await inspector.goto(new URL('/db-holder', baseURL).href);
+  await inspector.evaluate(() => new Promise(resolve => {
+    const open = indexedDB.open('spectov-checkpoints', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('heads').put('original', 'test');
+    open.onsuccess = () => { window.heldDatabase = open.result; resolve(); };
+  }));
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toContainText('Could not load');
+  await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
+  const value = await inspector.evaluate(() => new Promise(resolve => {
+    window.heldDatabase.close();
+    const open = indexedDB.open('spectov-checkpoints');
+    open.onsuccess = () => {
+      const db = open.result;
+      const read = db.transaction('heads').objectStore('heads').get('test');
+      read.onsuccess = () => { resolve([db.version, [...db.objectStoreNames], read.result]); db.close(); };
+    };
+  }));
+  expect(value).toEqual([1, ['heads'], 'original']);
+});
+
+test('H2-D a late picker reply cannot reveal private choices when expiry timers are delayed', async ({ page }) => {
+  await page.addInitScript(() => {
+    const schedule = window.setInterval;
+    window.setInterval = (callback, delay, ...args) => delay === 500
+      ? 0 : schedule(callback, delay, ...args);
+  });
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  let received;
+  const pending = new Promise(resolve => { received = resolve; });
+  await page.route('**/api/checkpoints', async route => {
+    received();
+    await wait;
+    await route.fulfill({ json: [{ itemId: 'fixture-item', source: 'private-choice', generation: 1 }] });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Find drafts' }).click();
+  await pending;
+  await page.evaluate(() => {
+    const earlier = Date.now() - 60000;
+    Date.now = () => earlier;
+  });
+  release();
+  await expect(page.getByRole('alert')).toHaveText(retained);
+  await expect(page.getByRole('list', { name: 'Drafts' })).toHaveCount(0);
+});

@@ -360,3 +360,9 @@ Separate read-only reviewer /root/independent_h2c_final compared both diffs with
 ### H2-D initial candidate
 
 Owner approved the remaining H2 runbook with SHA-256 ee2e6fa7f7559eb54c40ffb7c70dc4ff776d9aa02823c423399c9949e12c176c and authorized local task commits. Entry main f5f67b3f7c46277dcf2d2706e15c5abacfbcb037 includes the prior independently accepted H2-C implementation. Preserve its acceptance receipts. Implement server-limited live grants, permanent lock on discontinuity, gated editor and storage operations, and an observation-only power-transition probe. Playwright models qualification only through its isolated fixture server. No physical target is enrolled. Build and unit (3/3) passed developmentally. Exact candidate gates and operator qualification remain pending.
+
+### H2-D prequalification QA and bounded repair 1
+
+Exact-SHA automated gates on 7f252a3b9deb54f8903b409c620b4731a073b010 passed (build, seed, unit 3/3, Edge 22/22, production marker scan, SQL t|0). See .local/h2d-7f252a3/proof/. Separate read-only QA /root/h2d_qa identified an abandoned upgrade that could alter the v1 schema after lock and late protected replies requiring a final authority check. New candidate aborts abandoned/expired upgrades, tracks the upgrade transaction, and rechecks private results after async boundaries. Regression cases cover delayed startup, blocked upgrades and a late picker response with the timer held. This is prequalification evidence only.
+
+Read-only device inventory: Dell Inspiron 14 5430, BIOS 1.30.0, Windows 25H2 build 26200.9974, Balanced power plan, Edge 158.0.4370.45. powercfg /a reports S0 network-connected standby and hibernation disabled. No power transition or system setting change. The default authority enrolls no physical devices. Only isolated Playwright simulates a qualified profile. The unqualified fixture editor currently stays locked even online. Fixture-backed reauthentication and eligible recovery remain H2-E work.
