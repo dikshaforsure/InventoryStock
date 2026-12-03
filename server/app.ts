@@ -243,7 +243,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
           WHERE NOT EXISTS (
             SELECT 1 FROM command_outcome
             WHERE tenant_id=$1 AND actor=$2 AND item_id=$6 AND operation_id=dependency.id
-              AND outcome->>'disposition'='recorded'
+              AND outcome->>'disposition' IN ('recorded','contested')
           )
         )
         AND ($9::uuid IS NULL OR EXISTS (

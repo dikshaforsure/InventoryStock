@@ -330,7 +330,7 @@ export async function markRecord(key: string, view: CheckpointView, token: strin
       try {
         requireLease();
         if(!old.result || JSON.stringify(old.result.command)!==JSON.stringify(command)) throw new StaleCheckpointError();
-        if(old.result.disposition!=='recorded') store.put({command,disposition},keyForCommand);
+        if(!['recorded','contested'].includes(old.result.disposition)) store.put({command,disposition},keyForCommand);
       } catch {abortPending(tx);}
     };
   });
@@ -361,7 +361,8 @@ export async function advanceRecordedCheckpoint(
   });
 }
 
-type SharedRow = {itemId:string;revision:number;quantity:number|null};
+export type ConflictRef = {id:string;version:number};
+type SharedRow = {itemId:string;revision:number;quantity:number|null;conflict?:ConflictRef|null};
 type SharedView = {cursor:number;visibility:string;rows:SharedRow[]};
 export async function cachedCount(key:string):Promise<SharedView|undefined> {
   return readSlot([key,['shared']], 'readonly', value=>value as SharedView|undefined);
@@ -371,6 +372,50 @@ export async function applyCount(key:string, prior:SharedView|undefined, next:Sh
     const current = previous as SharedView|undefined;
     if (current?.cursor!==prior?.cursor || current?.visibility!==prior?.visibility) throw new StaleCheckpointError();
     tx.objectStore(storeName).put(next,[key,['shared']]);
+  });
+}
+
+export type Resolution = { operationId:string;grant:RecordGrant;version:number;selected:string };
+export async function stageResolution(key:string, view:CheckpointView, token:string, id:string, command:Resolution) {
+  const slot:IDBValidKey=[key,['resolution',id,command.version]];
+  return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
+    if(stored) return stored as Resolution;
+    tx.objectStore(storeName).add(command,slot);
+    return command;
+  },{view,token});
+}
+
+export async function readStaleDrafts(key:string,item:ItemRevision):Promise<Checkpoint[]> {
+  const database=await openDatabase();
+  try {
+    const tx=database.transaction(storeName,'readonly');
+    const store=tx.objectStore(storeName);
+    const keys=store.getAllKeys(), values=store.getAll();
+    await transactionDone(tx);
+    requireLease();
+    return values.result.filter((value,index)=>{
+      if(!isCheckpoint(value,item.id) || value.itemVersion>=item.revision)return false;
+      const slot=keys.result[index], prefix=Array.isArray(slot)?slot[0]:slot;
+      if(prefix===key)return true;
+      try {return typeof prefix==='string' && JSON.parse(prefix)[0]===key;}
+      catch {return false;}
+    });
+  } finally {database.close();}
+}
+
+export async function advanceReviewedDraft(
+  key:string,view:CheckpointView,token:string,item:ItemRevision,draft:Draft,
+) {
+  return readSlot(view.slot,'readwrite',(head,claim,tx)=>{
+    assertOwner(view,token,head,claim);
+    const source=crypto.randomUUID();
+    const next:Checkpoint={...draft,source,generation:1,schemaVersion:1,itemId:item.id,itemVersion:item.revision,parent:null};
+    if(!isCheckpoint(next,item.id))throw new Error('Invalid reviewed draft');
+    const slot:CheckpointSlot=[key,source];
+    const owner={token,epoch:1};
+    tx.objectStore(storeName).add(next,slot);
+    tx.objectStore(claimStore).add(owner,slot);
+    return {slot,head:next,claim:owner};
   });
 }
 

@@ -15,6 +15,14 @@ export async function commandGrant(pool: Pool, principal: Principal, item: strin
   return { issued, signature };
 }
 
+async function verifyGrant(pool: Pool, principal: Principal, itemId: string, operationId: unknown, grant: any) {
+  if (!grant || !Number.isSafeInteger(grant.issued) || typeof grant.signature !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(grant.signature) || typeof operationId !== 'string' ||
+      !operationId.startsWith(grant.signature + '.') || !uuid.test(operationId.slice(65))) return false;
+  const original = await commandGrant(pool,{...principal,authenticatedAt:grant.issued},itemId);
+  return timingSafeEqual(Buffer.from(original.signature),Buffer.from(grant.signature));
+}
+
 export function registerRecordings(app: Express, pool: Pool,
   current: (request: Request, principal: Principal) => Promise<boolean>) {
   app.post('/api/recordings', async (req,res) => {
@@ -42,10 +50,12 @@ export function registerRecordings(app: Express, pool: Pool,
         WHERE r.tenant_id=$1 AND r.item_id=$3 AND a.user_id=$2 FOR UPDATE OF c`, scope);
       const result = await db.query(`SELECT i.expected_quantity,i.frozen_pack_size,i.revision+r.version_offset AS revision,
         i.stocktake_open AND c.is_open AS stocktake_open,a.assignment_active,a.can_count,c.count_id,
-        c.invalidated_at
+        c.invalidated_at,r.quantity,r.official_event,
+        f.id AS conflict_id,f.version AS conflict_version
         FROM count_assignment a JOIN stocktake_item i ON i.id=a.item_id
         JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=i.id
         JOIN shared_count c ON c.tenant_id=r.tenant_id AND c.count_id=r.count_id
+        LEFT JOIN count_conflict f ON f.tenant_id=r.tenant_id AND f.item_id=r.item_id AND f.resolved_at IS NULL
         WHERE a.tenant_id=$1 AND a.user_id=$2 AND i.id=$3 FOR UPDATE OF c,r,i,a`,scope);
       const row=result.rows[0];
       if (!row?.assignment_active || !row.can_count || !await current(req,p)) { res.sendStatus(403); return; }
@@ -67,17 +77,34 @@ export function registerRecordings(app: Express, pool: Pool,
         if(!await current(req,p)){res.sendStatus(403);return;}
         await db.query('COMMIT'); res.status(409).json(outcome); return;
       }
-      if (baseRevision!==row.revision) { res.status(409).json({ disposition:'pending-conflict',operationId }); return; }
+      if (baseRevision>row.revision || baseRevision<row.revision && !row.official_event) {
+        res.status(409).json({ disposition:'stale-revision',operationId }); return;
+      }
       const quantity=Number(loose)+(mode==='cartons'?Number(cartons)*row.frozen_pack_size:0);
       if (!Number.isSafeInteger(quantity) || quantity>2147483647) { res.sendStatus(422); return; }
       const observation={itemId,baseRevision,mode,cartons,loose,reason,quantity};
-      await db.query(`INSERT INTO record_event(tenant_id,actor,operation_id,item_id,observation,recorded_at)
-        VALUES($1,$2,$3,$4,$5,clock_timestamp())`,[p.tenantId,p.userId,operationId,itemId,observation]);
-      await db.query('UPDATE shared_row SET quantity=$3,version_offset=version_offset+1 WHERE tenant_id=$1 AND item_id=$2',[p.tenantId,itemId,quantity]);
+      const inserted=await db.query(`INSERT INTO record_event(tenant_id,actor,operation_id,item_id,observation,recorded_at)
+        VALUES($1,$2,$3,$4,$5,clock_timestamp()) RETURNING id`,[p.tenantId,p.userId,operationId,itemId,observation]);
+      const eventId=inserted.rows[0].id;
+      let conflict: {id:string;version:number}|null=null;
+      if(row.conflict_id || baseRevision<row.revision) {
+        const changed=row.conflict_id
+          ? await db.query('UPDATE count_conflict SET version=$2 WHERE id=$1 RETURNING id,version',[row.conflict_id,row.revision+1])
+          : await db.query('INSERT INTO count_conflict(tenant_id,item_id,version) VALUES($1,$2,$3) RETURNING id,version',
+              [p.tenantId,itemId,row.revision+1]);
+        const reference: {id:string;version:number}=changed.rows[0];
+        await db.query('INSERT INTO conflict_observation VALUES($1,$2),($1,$3) ON CONFLICT DO NOTHING',
+          [reference.id,row.official_event,eventId]);
+        conflict=reference;
+      }
+      const official=conflict ? row.quantity : quantity;
+      await db.query(`UPDATE shared_row SET quantity=$3,version_offset=version_offset+1,
+        official_event=$4 WHERE tenant_id=$1 AND item_id=$2`,
+        [p.tenantId,itemId,official,conflict?row.official_event:eventId]);
       const changed=await db.query('UPDATE shared_count SET cursor=cursor+1 WHERE tenant_id=$1 AND count_id=$2 RETURNING cursor',[p.tenantId,row.count_id]);
       const cursor=changed.rows[0].cursor;
-      const state={itemId,revision:row.revision+1,quantity};
-      const outcome={operationId,disposition:'recorded',...state,cursor,variance:quantity-row.expected_quantity};
+      const state={itemId,revision:row.revision+1,quantity:official,...(conflict?{conflict}:{})};
+      const outcome={operationId,disposition:conflict?'contested':'recorded',...state,cursor,variance:quantity-row.expected_quantity};
       await db.query('INSERT INTO count_change VALUES($1,$2,$3,$4,$5)',[p.tenantId,row.count_id,cursor,itemId,state]);
       await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
         [p.tenantId,p.userId,operationId,itemId,fingerprint,outcome,new Date(grant.issued+60*day)]);
@@ -103,6 +130,88 @@ export function registerRecordings(app: Express, pool: Pool,
     res.json(rows[0].outcome);
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
   });
+  const conflictScope = `FROM count_conflict f JOIN shared_row r
+    ON r.tenant_id=f.tenant_id AND r.item_id=f.item_id
+    JOIN shared_count c ON c.tenant_id=r.tenant_id AND c.count_id=r.count_id
+    JOIN stocktake_item i ON i.id=r.item_id
+    JOIN count_assignment a ON a.tenant_id=r.tenant_id AND a.item_id=r.item_id
+    WHERE f.tenant_id=$1 AND a.user_id=$2 AND f.id=$3 AND a.assignment_active AND a.can_count`;
+  const conflictFields = `f.id,f.item_id,f.version,f.resolved_at,r.count_id,
+    i.revision+r.version_offset AS revision,c.is_open AND i.stocktake_open AS open`;
+  const observations = `SELECT e.id,e.actor,e.observation,e.recorded_at AS "recordedAt"
+    FROM conflict_observation m JOIN record_event e ON e.id=m.event_id
+    WHERE m.conflict_id=$1 ORDER BY e.id`;
+  const inScope = (p:Principal,row:{item_id:string;revision:number}) =>
+    !p.recoveryItem || p.recoveryItem.id===row.item_id && p.recoveryItem.revision===row.revision;
+  const resolverGrant = `SELECT enabled FROM conflict_resolver WHERE tenant_id=$1 AND count_id=$2 AND actor=$3 FOR SHARE`;
+  app.get('/api/conflicts/:id',async(req,res)=>{
+    const p:Principal=res.locals.principal;
+    if (!uuid.test(req.params.id)) {res.sendStatus(404);return;}
+    const db=await pool.connect();
+    try {
+      await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      const {rows:[row]}=await db.query(`SELECT ${conflictFields} ${conflictScope} FOR SHARE OF a`,
+        [p.tenantId,p.userId,req.params.id]);
+      if(!row?.open || !inScope(p,row) || !await current(req,p)){res.sendStatus(404);return;}
+      const members=(await db.query(observations,[row.id])).rows;
+      const {rows:[grant]}=await db.query(resolverGrant,[p.tenantId,row.count_id,p.userId]);
+      res.json({id:row.id,version:row.version,itemId:row.item_id,observations:members,
+        canResolve:Boolean(grant?.enabled && !row.resolved_at && !members.some(member=>member.actor===p.userId))});
+    } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
+  });
+
+  app.post('/api/conflicts/:id/resolve',async(req,res)=>{
+    const p:Principal=res.locals.principal;
+    const id=req.params.id;
+    const {operationId,grant,version,selected}=req.body??{};
+    if(!uuid.test(id) || !Number.isSafeInteger(version) || version<1 ||
+        typeof selected!=='string' || !/^[1-9]\d{0,18}$/.test(selected) || BigInt(selected)>9223372036854775807n) {
+      res.sendStatus(400);return;
+    }
+    const scope=[p.tenantId,p.userId,id];
+    const db=await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query(`SELECT c.count_id ${conflictScope} FOR UPDATE OF c`,scope);
+      const {rows:[row]}=await db.query(`SELECT ${conflictFields} ${conflictScope} FOR UPDATE OF f,r,c,i,a`,scope);
+      if(!row || !inScope(p,row) || !await current(req,p) ||
+          !await verifyGrant(pool,p,row.item_id,operationId,grant)){res.sendStatus(403);return;}
+      const fingerprint=digest(JSON.stringify(['resolve',id,version,selected,grant.issued,grant.signature]));
+      const operationScope=[p.tenantId,p.userId,operationId];
+      const {rows:[previous]}=await db.query(`SELECT outcome,fingerprint FROM command_outcome
+        WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`,operationScope);
+      const {rows:[access]}=await db.query(resolverGrant,[p.tenantId,row.count_id,p.userId]);
+      if(!access?.enabled){res.sendStatus(403);return;}
+      if(previous){
+        if(previous.fingerprint!==fingerprint)res.status(409).json({disposition:'payload-mismatch',operationId});
+        else res.json(previous.outcome);
+        return;
+      }
+      if(Date.now()>=grant.issued+30*day){res.status(410).json({disposition:'expired',operationId});return;}
+      if(!row.open || row.resolved_at || row.version!==version){
+        res.status(409).json({disposition:'stale-conflict',operationId});return;
+      }
+      const members=(await db.query(observations,[id])).rows;
+      if(members.some(member=>member.actor===p.userId)){res.sendStatus(403);return;}
+      const winner=members.find(member=>member.id===selected);
+      if(!winner){res.sendStatus(422);return;}
+      const quantity=winner.observation.quantity;
+      await db.query(`UPDATE count_conflict SET selected_event=$2,resolved_by=$3,resolved_at=clock_timestamp()
+        WHERE id=$1`,[id,selected,p.userId]);
+      await db.query(`UPDATE shared_row SET quantity=$3,official_event=$4,version_offset=version_offset+1
+        WHERE tenant_id=$1 AND item_id=$2`,[p.tenantId,row.item_id,quantity,selected]);
+      const {rows:[head]}=await db.query(`UPDATE shared_count SET cursor=cursor+1
+        WHERE tenant_id=$1 AND count_id=$2 RETURNING cursor`,[p.tenantId,row.count_id]);
+      const state={itemId:row.item_id,revision:row.revision+1,quantity,conflict:null};
+      const outcome={...state,cursor:head.cursor,operationId,disposition:'resolved',conflictId:id,version,selected};
+      await db.query('INSERT INTO count_change VALUES($1,$2,$3,$4,$5)',[p.tenantId,row.count_id,head.cursor,row.item_id,state]);
+      await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
+        [...operationScope,row.item_id,fingerprint,outcome,new Date(grant.issued+60*day)]);
+      if(!await current(req,p)){res.sendStatus(403);return;}
+      await db.query('COMMIT');
+      res.json(outcome);
+    } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
+  });
   app.get('/api/counts/:countId/changes',async(req,res)=>{
     const p: Principal=res.locals.principal;
     const after=req.query.after===undefined?null:Number(req.query.after);
@@ -120,8 +229,11 @@ export function registerRecordings(app: Express, pool: Pool,
       if(!count.rowCount){res.sendStatus(403);return;}
       const cursor=count.rows[0].cursor;
       const snapshot=after===null || after>cursor || req.query.visibility!==visibility;
-      const rows=snapshot ? (await db.query(`SELECT id AS "itemId",revision,official_quantity AS quantity FROM scoped_stocktake_item
-        WHERE tenant_id=$1 AND id IN (${visible}) ORDER BY id`,args)).rows :
+      const rows=snapshot ? (await db.query(`SELECT s.id AS "itemId",s.revision,s.official_quantity AS quantity,
+        CASE WHEN f.id IS NOT NULL THEN jsonb_build_object('id',f.id,'version',f.version) END AS conflict
+        FROM scoped_stocktake_item s LEFT JOIN count_conflict f
+        ON f.tenant_id=s.tenant_id AND f.item_id=s.id AND f.resolved_at IS NULL
+        WHERE s.tenant_id=$1 AND s.id IN (${visible}) ORDER BY s.id`,args)).rows :
         (await db.query(`SELECT cursor,state FROM count_change WHERE tenant_id=$1 AND count_id=$3 AND cursor>$6
           AND item_id IN (${visible}) ORDER BY cursor`,[...args,after])).rows;
       if(!await current(req,p)){res.sendStatus(403);return;}
