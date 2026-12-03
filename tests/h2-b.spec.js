@@ -22,7 +22,7 @@ async function inspectCheckpoints(context, baseURL) {
 
 async function storedBytes(page, seed = [], overwrite = false) {
   return page.evaluate(({ seed, overwrite }) => new Promise((resolve, reject) => {
-    const open = indexedDB.open('spectov-checkpoints', 1);
+    const open = indexedDB.open('spectov-checkpoints');
     open.onerror = () => reject(open.error);
     open.onupgradeneeded = () => open.result.createObjectStore('heads');
     open.onsuccess = () => {
@@ -118,7 +118,7 @@ test('H2-B · committed v1 checkpoints and incompatible bytes survive write faul
 
     await editor.close();
     await probe.evaluate(() => {
-      const upgrade = indexedDB.open('spectov-checkpoints', 2);
+      const upgrade = indexedDB.open('spectov-checkpoints', 3);
       upgrade.onupgradeneeded = () => {
         const store = upgrade.transaction.objectStore('heads');
         store.clear().onsuccess = () => {

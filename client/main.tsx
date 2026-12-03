@@ -3,8 +3,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  activateArchivedCheckpoint, IncompatibleCheckpointError, readArchivedCheckpoints, readCheckpoint, writeCheckpoint,
-  type Checkpoint, type CheckpointRef, type Draft, type Focus, type Mode,
+  activateArchivedCheckpoint, claimCheckpoint, getEditorToken, IncompatibleCheckpointError,
+  readArchivedCheckpoints, readCheckpoint, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
+  type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode,
 } from './checkpoint';
 import { preview } from './preview';
 import './style.css';
@@ -40,7 +41,7 @@ async function receiveJson(url: string) {
 }
 
 function App() {
-  const [loaded, setLoaded] = useState<{ item: Item; checkpoint?: Checkpoint }>();
+  const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string }>();
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -56,8 +57,10 @@ function App() {
       })
       .then(async item => {
         if (!item) return;
-        const checkpoint = await readCheckpoint(localKey(item), item.id);
-        setLoaded({ item, checkpoint });
+        let view = await readCheckpoint(localKey(item), item.id);
+        const token = await getEditorToken();
+        if (token) view = await claimCheckpoint(view, item.id, token).catch(() => view);
+        setLoaded({ item, view, token });
       })
       .catch(error => setError(error instanceof IncompatibleCheckpointError
         ? error.message : 'Could not load the count sheet or recover its draft.'));
@@ -65,10 +68,15 @@ function App() {
 
   if (error) return <main role="alert">{error}</main>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
-  return <Editor item={loaded.item} initial={loaded.checkpoint} />;
+  return <Editor item={loaded.item} entry={loaded.view} token={loaded.token} />;
 }
 
-function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
+function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; token?: string }) {
+  const initial = entry.head;
+  const [view, setView] = useState(entry);
+  const [lostClaim, setLostClaim] = useState(false);
+  const writable = Boolean(token && view.claim?.token === token && !lostClaim);
+  const key = localKey(item);
   const [draft, setDraft] = useState<Draft>(initial ?? {
     mode: 'cartons', cartons: '', loose: '', focus: null,
   });
@@ -97,6 +105,28 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     input?.setSelectionRange(savedFocus.start, savedFocus.end);
   }, [restoreFocus]);
 
+  useEffect(() => {
+    if (!writable || !token) return;
+    let current = true;
+    const revalidate = () => {
+      void verifyCheckpoint(view, token).catch(() => {
+        if (current) setLostClaim(true);
+      });
+    };
+    const visible = () => {
+      if (document.visibilityState === 'visible') revalidate();
+    };
+    window.addEventListener('focus', revalidate);
+    window.addEventListener('pageshow', revalidate);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      current = false;
+      window.removeEventListener('focus', revalidate);
+      window.removeEventListener('pageshow', revalidate);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [writable, token, view]);
+
   function rememberFocus(field: Focus['field'], input: HTMLInputElement) {
     focus.current = { field, start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
   }
@@ -109,19 +139,23 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     setDraft(current => ({ ...current, [field]: value }));
   }
 
-  async function save() {
+  async function save(independent = false) {
+    if (!token || (!writable && !independent)) return;
     const revision = edit.current;
     setSaving(true);
     setStatus('');
     setRemoteStatus('');
     try {
-      const checkpoint = await writeCheckpoint(localKey(item), item.id, item.revision, {
+      const saved = await writeCheckpoint(key, view, token, item.id, item.revision, {
         ...draft, focus: focus.current,
-      }, parent);
-      setLocal(checkpoint);
+      }, parent, independent);
+      setView(saved);
+      setLostClaim(false);
+      setLocal(saved.head);
       setParent(null);
       if (revision === edit.current) setStatus('Saved on this device');
-    } catch {
+    } catch (error) {
+      if (error instanceof StaleCheckpointError) setLostClaim(true);
       setStatus('Could not save on this device. Your inputs are still here.');
     } finally {
       setSaving(false);
@@ -129,20 +163,23 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
   }
 
   async function sync() {
-    if (!local) return;
+    if (!local || !token || !writable) return;
     const revision = edit.current;
     setSyncing(true);
     setRemoteStatus('');
     try {
+      await verifyCheckpoint(view, token);
       const { receipt } = await sendJson('/api/item-ack', 'POST', {
         itemId: local.itemId, itemVersion: local.itemVersion,
       });
+      await verifyCheckpoint(view, token);
       const acknowledged = await sendJson('/api/checkpoints', 'PUT', { checkpoint: local, receipt });
       if (acknowledged.source !== local.source || acknowledged.generation !== local.generation) {
         throw new Error('Checkpoint acknowledgment did not match');
       }
       if (revision === edit.current) setRemoteStatus('Synced and available on other devices');
-    } catch {
+    } catch (error) {
+      if (error instanceof StaleCheckpointError) setLostClaim(true);
       if (revision === edit.current) setRemoteStatus('Could not sync this draft. It is saved on this device.');
     } finally {
       setSyncing(false);
@@ -168,26 +205,70 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     }
   }
 
-  async function openDraft(choice: CheckpointRef, fromDevice: boolean) {
+  function showDraft(checkpoint: Checkpoint | undefined, savedOnDevice: boolean) {
+    setDraft(checkpoint ?? { mode: 'cartons', cartons: '', loose: '', focus: null });
+    setLocal(savedOnDevice ? checkpoint : undefined);
+    focus.current = checkpoint?.focus ?? null;
+    setRestoreFocus(checkpoint?.focus);
+    edit.current = 0;
+    setStatus(savedOnDevice && checkpoint ? 'Saved on this device' : '');
+    setRemoteStatus('');
+    setChoices(undefined);
+  }
+
+  async function takeOver() {
+    if (!token || (edit.current !== 0 && status !== 'Saved on this device')) return;
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      const checkpoint: Checkpoint = fromDevice
-        ? await activateArchivedCheckpoint(localKey(item), item.id, choice)
-        : await receiveJson(`/api/checkpoints/${choice.source}/${choice.generation}`);
-      if (!fromDevice && (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id ||
-          checkpoint.source !== choice.source || checkpoint.generation !== choice.generation)) {
-        throw new Error('Draft does not match');
+      const latest = await readCheckpoint(view.slot, item.id);
+      const claimed = await claimCheckpoint(latest, item.id, token, true);
+      if (claimed.claim?.token !== token) throw new StaleCheckpointError();
+      setView(claimed);
+      setLostClaim(false);
+      setParent(null);
+      showDraft(claimed.head, true);
+    } catch {
+      setRecoveryStatus('Could not take ownership. Try again.');
+    } finally {
+      setRecovering(false);
+    }
+  }
+
+  async function openDraft(choice: CheckpointRef, fromDevice: boolean) {
+    if (!writable || !token) return;
+    setRecovering(true);
+    setRecoveryStatus('');
+    try {
+      await verifyCheckpoint(view, token);
+      if (fromDevice) {
+        const selected = await readCheckpoint([key, choice.source], item.id);
+        if (selected.claim || Array.isArray(view.slot)) {
+          if (selected.head?.source !== choice.source || selected.head.generation !== choice.generation) {
+            throw new StaleCheckpointError();
+          }
+          const claimed = await claimCheckpoint(selected, item.id, token, false, view);
+          if (claimed.claim?.token !== token || claimed.head?.generation !== choice.generation) {
+            throw new StaleCheckpointError();
+          }
+          setView(claimed);
+          showDraft(claimed.head, true);
+        } else {
+          const switched = await activateArchivedCheckpoint(key, view, token, item.id, choice);
+          setView(switched);
+          showDraft(switched.head, true);
+        }
+        setParent(null);
+      } else {
+        const checkpoint: Checkpoint = await receiveJson(`/api/checkpoints/${choice.source}/${choice.generation}`);
+        if (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id ||
+            checkpoint.source !== choice.source || checkpoint.generation !== choice.generation) {
+          throw new Error('Draft does not match');
+        }
+        await verifyCheckpoint(view, token);
+        showDraft(checkpoint, false);
+        setParent(choice);
       }
-      setDraft(checkpoint);
-      setLocal(fromDevice ? checkpoint : undefined);
-      setParent(fromDevice ? null : choice);
-      focus.current = checkpoint.focus;
-      setRestoreFocus(checkpoint.focus);
-      edit.current = 0;
-      setStatus(fromDevice ? 'Saved on this device' : '');
-      setRemoteStatus('');
-      setChoices(undefined);
     } catch {
       setRecoveryStatus('Could not open that draft.');
     } finally {
@@ -195,7 +276,7 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
     }
   }
 
-  const canOpen = !saving && !syncing && !recovering && (edit.current === 0 || status === 'Saved on this device');
+  const canOpen = writable && !saving && !syncing && !recovering && (edit.current === 0 || status === 'Saved on this device');
 
   return (
     <main>
@@ -205,19 +286,19 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
         <h2 id="item">{item.item}</h2>
         <p>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</p>
         <label htmlFor="calculator-mode">Calculator mode</label>
-        <select id="calculator-mode" disabled={recovering} value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
+        <select id="calculator-mode" disabled={recovering || !writable} value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
           <option value="cartons">Cartons and loose units</option>
           <option value="units">Loose units only</option>
         </select>
         <div className="operands">
           {draft.mode === 'cartons' && <label>Cartons
-            <input ref={cartonsInput} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.cartons}
+            <input ref={cartonsInput} readOnly={!writable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.cartons}
               onChange={event => change('cartons', event.target.value)}
               onFocus={event => rememberFocus('cartons', event.currentTarget)}
               onBlur={event => rememberFocus('cartons', event.currentTarget)} />
           </label>}
           <label>Loose units
-            <input ref={looseInput} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.loose}
+            <input ref={looseInput} readOnly={!writable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.loose}
               onChange={event => change('loose', event.target.value)}
               onFocus={event => rememberFocus('loose', event.currentTarget)}
               onBlur={event => rememberFocus('loose', event.currentTarget)} />
@@ -227,9 +308,18 @@ function Editor({ item, initial }: { item: Item; initial?: Checkpoint }) {
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
         </dl>
-        <button type="button" disabled={saving || syncing || recovering} onClick={save}>Save draft on this device</button>
+        {!writable && <p role="status">This draft is read-only in this tab.</p>}
+        {!writable && token && (
+          <div>
+            <button type="button" disabled={saving || recovering || (edit.current !== 0 && status !== 'Saved on this device')}
+              onClick={takeOver}>Take ownership</button>
+            <button type="button" disabled={saving || recovering} onClick={() => save(true)}>Save as a separate draft</button>
+          </div>
+        )}
+        <button type="button" disabled={!writable || saving || syncing || recovering}
+          onClick={() => save()}>Save draft on this device</button>
         <p role="status" aria-label="Device save">{status}</p>
-        <button type="button" disabled={!local || !status.startsWith('Saved') || syncing || saving || recovering} onClick={sync}>
+        <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || syncing || saving || recovering} onClick={sync}>
           Sync saved draft
         </button>
         <p role="status" aria-label="Device sync">{remoteStatus}</p>

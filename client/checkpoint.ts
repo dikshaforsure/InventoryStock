@@ -11,11 +11,30 @@ export type Checkpoint = Draft & CheckpointRef & {
 
 const databaseName = 'spectov-checkpoints';
 const storeName = 'heads';
+const claimStore = 'claims';
+
+type Claim = { token: string; epoch: number };
+export type CheckpointSlot = string | [string, string];
+export type CheckpointView = {
+  slot: CheckpointSlot;
+  head?: Checkpoint;
+  claim?: Claim;
+};
+
+export class StaleCheckpointError extends Error {
+  constructor() {
+    super('This draft changed in another tab.');
+  }
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+    const request = indexedDB.open(databaseName, 2);
+    request.onupgradeneeded = event => {
+      if (event.oldVersion === 0) request.result.createObjectStore(storeName);
+      request.result.createObjectStore(claimStore);
+    };
+    request.onblocked = () => reject(new Error('Close older SpectoV tabs and try again'));
     request.onsuccess = () => {
       const database = request.result;
       database.onversionchange = () => database.close();
@@ -75,65 +94,155 @@ function isCheckpoint(value: unknown, itemId: string): value is Checkpoint {
     (parent == null || (isCheckpointRef(parent) && parent.source !== value.source));
 }
 
-function updateCheckpoint(transaction: IDBTransaction, update: () => void) {
-  try {
-    update();
-  } catch {
-    transaction.abort();
-  }
+function ownerLock(token: string) {
+  return 'spectov-editor-' + token;
 }
 
-export async function readCheckpoint(key: string, itemId: string): Promise<Checkpoint | undefined> {
+let editorToken: Promise<string | undefined> | undefined;
+
+export function getEditorToken() {
+  return editorToken ??= new Promise<string | undefined>(resolve => {
+    if (!navigator.locks) {
+      resolve(undefined);
+      return;
+    }
+    const token = crypto.randomUUID();
+    void navigator.locks.request(ownerLock(token), () => {
+      resolve(token);
+      // The browser releases this liveness signal when the document goes away.
+      return new Promise<void>(() => {});
+    }).catch(() => resolve(undefined));
+  });
+}
+
+function equalHead(left: unknown, right: CheckpointRef | undefined) {
+  return right ? isCheckpointRef(left) && left.source === right.source && left.generation === right.generation
+    : left === undefined;
+}
+
+function equalClaim(left: unknown, right: Claim | undefined) {
+  return right ? isRecord(left) && left.token === right.token && left.epoch === right.epoch
+    : left === undefined;
+}
+
+function decodeSlot(slot: CheckpointSlot, itemId: string, raw: unknown, claim: unknown): CheckpointView {
+  if (isRecord(raw) && 'schemaVersion' in raw && raw.schemaVersion !== 1) {
+    throw new IncompatibleCheckpointError();
+  }
+  let head: Checkpoint | undefined;
+  if (raw !== undefined) {
+    if (!isCheckpoint(raw, itemId) || (Array.isArray(slot) && raw.source !== slot[1])) {
+      throw new Error('Invalid stored checkpoint');
+    }
+    head = { ...raw, parent: raw.parent ?? null };
+  }
+  if (claim === undefined) return { slot, head };
+  if (!isRecord(claim) || typeof claim.token !== 'string' || !uuid.test(claim.token) ||
+      !isPositiveInteger(claim.epoch)) throw new Error('Invalid stored editor claim');
+  return { slot, head, claim: { token: claim.token, epoch: claim.epoch } };
+}
+
+async function readSlot<S>(
+  slot: CheckpointSlot,
+  mode: IDBTransactionMode,
+  use: (head: unknown, claim: unknown, transaction: IDBTransaction) => S,
+  origin?: { view: CheckpointView; token: string },
+): Promise<S> {
   const database = await openDatabase();
   try {
-    const transaction = database.transaction(storeName, 'readonly');
-    const request = transaction.objectStore(storeName).get(key);
-    await transactionDone(transaction);
-    const value: unknown = request.result;
-    if (value === undefined) return undefined;
-    if (isRecord(value) && 'schemaVersion' in value && value.schemaVersion !== 1) {
-      throw new IncompatibleCheckpointError();
-    }
-    if (!isCheckpoint(value, itemId)) throw new Error('Invalid stored checkpoint');
-    return { ...value, parent: value.parent ?? null };
+    const transaction = database.transaction([storeName, claimStore], mode,
+      mode === 'readwrite' ? { durability: 'strict' } : undefined);
+    const heads = transaction.objectStore(storeName);
+    const claims = transaction.objectStore(claimStore);
+    const originHead = origin && heads.get(origin.view.slot);
+    const originClaim = origin && claims.get(origin.view.slot);
+    const head = heads.get(slot);
+    const claim = claims.get(slot);
+    let result: S;
+    let error: unknown;
+    claim.onsuccess = () => {
+      try {
+        if (origin) assertOwner(origin.view, origin.token, originHead!.result, originClaim!.result);
+        result = use(head.result, claim.result, transaction);
+      } catch (cause) {
+        error = cause;
+        transaction.abort();
+      }
+    };
+    await transactionDone(transaction).catch(cause => { throw error ?? cause; });
+    return result!;
   } finally {
     database.close();
   }
+}
+
+export async function readCheckpoint(
+  slot: CheckpointSlot, itemId: string,
+): Promise<CheckpointView> {
+  return readSlot(slot, 'readonly', (head, claim) => decodeSlot(slot, itemId, head, claim));
+}
+
+export async function claimCheckpoint(
+  view: CheckpointView, itemId: string, token: string, takeOver = false, origin?: CheckpointView,
+): Promise<CheckpointView> {
+  if (view.claim && view.claim.token !== token && !takeOver) {
+    const { held } = await navigator.locks.query();
+    if (!held || held.some(lock => lock.name === ownerLock(view.claim!.token))) return view;
+  }
+  return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
+    const current = decodeSlot(view.slot, itemId, head, claim);
+    if (!equalHead(head, view.head) || !equalClaim(claim, view.claim)) throw new StaleCheckpointError();
+    if (current.claim?.token === token) return current;
+    if (Array.isArray(view.slot) && !current.head) throw new StaleCheckpointError();
+    const next = { token, epoch: (current.claim?.epoch ?? 0) + 1 };
+    if (!isPositiveInteger(next.epoch)) throw new Error('Invalid editor epoch');
+    transaction.objectStore(claimStore).put(next, view.slot);
+    return { ...current, claim: next };
+  }, origin && { view: origin, token });
+}
+
+function assertOwner(view: CheckpointView, token: string, head: unknown, claim: unknown) {
+  if (view.claim?.token !== token || !equalClaim(claim, view.claim) || !equalHead(head, view.head)) {
+    throw new StaleCheckpointError();
+  }
+}
+
+export async function verifyCheckpoint(view: CheckpointView, token: string) {
+  return readSlot(view.slot, 'readonly', (head, claim) => assertOwner(view, token, head, claim));
 }
 
 export async function writeCheckpoint(
-  key: string, itemId: string, itemVersion: number, draft: Draft, forkFrom: CheckpointRef | null,
-): Promise<Checkpoint> {
-  const database = await openDatabase();
-  try {
-    const transaction = database.transaction(storeName, 'readwrite', { durability: 'strict' });
+  key: string, view: CheckpointView, token: string, itemId: string, itemVersion: number,
+  draft: Draft, forkFrom: CheckpointRef | null, independent = false,
+): Promise<CheckpointView> {
+  return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
+    const previous = decodeSlot(view.slot, itemId, head, claim).head;
+    if (independent) {
+      if (!equalHead(head, view.head) || !equalClaim(claim, view.claim)) throw new StaleCheckpointError();
+    } else {
+      assertOwner(view, token, head, claim);
+    }
+
+    const fork = independent || forkFrom !== null;
+    const saved: Checkpoint = {
+      ...draft, itemId, itemVersion, schemaVersion: 1,
+      source: fork ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),
+      generation: fork ? 1 : (previous?.generation ?? 0) + 1,
+      parent: fork ? forkFrom ?? (previous ? { source: previous.source, generation: previous.generation } : null) : previous?.parent ?? null,
+    };
+    if (!isCheckpoint(saved, itemId)) throw new Error('Invalid checkpoint');
     const store = transaction.objectStore(storeName);
-    const read = store.get(key);
-    let saved: Checkpoint;
-    read.onsuccess = () => updateCheckpoint(transaction, () => {
-      if (read.result !== undefined && !isCheckpoint(read.result, itemId)) {
-        transaction.abort();
-        return;
-      }
-      const previous = read.result as Checkpoint | undefined;
-      saved = {
-        ...draft, itemId, itemVersion, schemaVersion: 1,
-        source: forkFrom ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),
-        generation: forkFrom ? 1 : (previous?.generation ?? 0) + 1,
-        parent: forkFrom ?? previous?.parent ?? null,
-      };
-      if (!isCheckpoint(saved, itemId)) {
-        transaction.abort();
-        return;
-      }
-      if (forkFrom && previous) store.add(previous, [key, previous.source]);
-      store.put(saved, key);
-    });
-    await transactionDone(transaction);
-    return saved!;
-  } finally {
-    database.close();
-  }
+    if (independent || (fork && Array.isArray(view.slot))) {
+      const slot: CheckpointSlot = [key, saved.source];
+      const next = { token, epoch: 1 };
+      store.add(saved, slot);
+      transaction.objectStore(claimStore).add(next, slot);
+      return { slot, head: saved, claim: next };
+    }
+    if (fork && previous) store.add(previous, [key, previous.source]);
+    store.put(saved, view.slot);
+    return { ...view, head: saved };
+  });
 }
 
 export async function readArchivedCheckpoints(key: string, itemId: string): Promise<{
@@ -163,28 +272,36 @@ export async function readArchivedCheckpoints(key: string, itemId: string): Prom
 }
 
 export async function activateArchivedCheckpoint(
-  key: string, itemId: string, choice: CheckpointRef,
-): Promise<Checkpoint> {
+  key: string, view: CheckpointView, token: string, itemId: string, choice: CheckpointRef,
+): Promise<CheckpointView> {
+  if (Array.isArray(view.slot)) throw new StaleCheckpointError();
   const database = await openDatabase();
   try {
-    const transaction = database.transaction(storeName, 'readwrite', { durability: 'strict' });
+    const transaction = database.transaction([storeName, claimStore], 'readwrite', { durability: 'strict' });
     const store = transaction.objectStore(storeName);
+    const claims = transaction.objectStore(claimStore);
     const archivedKey = [key, choice.source];
     const previous = store.get(key);
+    const owner = claims.get(key);
+    const archivedOwner = claims.get(archivedKey);
     const pick = store.get(archivedKey);
-    pick.onsuccess = () => updateCheckpoint(transaction, () => {
-      if (!isCheckpoint(pick.result, itemId) || pick.result.source !== choice.source ||
-          pick.result.generation !== choice.generation ||
-          (previous.result !== undefined && !isCheckpoint(previous.result, itemId))) {
+    pick.onsuccess = () => {
+      try {
+        assertOwner(view, token, previous.result, owner.result);
+        if (archivedOwner.result !== undefined || !isCheckpoint(pick.result, itemId) ||
+            !equalHead(pick.result, choice) ||
+            (previous.result !== undefined && !isCheckpoint(previous.result, itemId))) {
+          throw new StaleCheckpointError();
+        }
+        if (previous.result) store.add(previous.result, [key, previous.result.source]);
+        store.put(pick.result, key);
+        store.delete(archivedKey);
+      } catch {
         transaction.abort();
-        return;
       }
-      if (previous.result) store.add(previous.result, [key, previous.result.source]);
-      store.put(pick.result, key);
-      store.delete(archivedKey);
-    });
+    };
     await transactionDone(transaction);
-    return { ...pick.result, parent: pick.result.parent ?? null };
+    return { ...view, head: { ...pick.result, parent: pick.result.parent ?? null } };
   } finally {
     database.close();
   }

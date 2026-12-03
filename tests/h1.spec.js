@@ -80,7 +80,7 @@ test('H1-B · AC-04/06/13 · local confirmation follows one complete generation'
   await expect(loose).toBeFocused();
 
   const head = await page.evaluate(() => new Promise((resolve, reject) => {
-    const request = indexedDB.open('spectov-checkpoints', 1);
+    const request = indexedDB.open('spectov-checkpoints');
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
