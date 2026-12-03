@@ -2,7 +2,7 @@
 
 | Field | Current value |
 |---|---|
-| Checkout and writer | E:\SpectoV on main. H2-C repair entered clean at 0e4353563c83da7f17ffa8bb9af616e44776e8df. Codex is the designated writer under D-15. |
+| Checkout and writer | E:\SpectoV on main. H2-C second repair entered clean at 8fff9692434a7dbd28d3ac607be16582a41547ca. Codex is the designated writer under D-15. |
 | Historical final documentation handoff entry | 5b40ffbdf79730160a9b44b5cfb2e3dc1eb15264 |
 | Historical documentation correction entry | 5f73be24182728bc319a03fc045971f224ef4a7a |
 | Historical D-13 documentation entry | 5773f85c40f290ce9128e0f812150c85060df2f6 |
@@ -15,8 +15,8 @@
 | Last accepted candidate | H2-B PASS at 1836b4719ee5ea0430b7efa3c264ace793b88955. H2-A PASS remains at 07d27fa22457a06bceb323c1455857ed58efa780. H1-01 acceptance remains at f66cd178c157f4025b2129ffb8ffba01b884f85c. |
 | Historical H2-B clean full-SHA proof | Original gates passed at 60031287e5ccd6c780a949867117ead22181c215. The subsequent independent review returned RETRYABLE_FAILURE. |
 | H2-B repair | Exact-SHA executable proof and independent review passed. See the build log and proof package. |
-| H2-C | Prior candidate received RETRYABLE_FAILURE. Repair passed developmental gates. Acceptance is BLOCKED pending a clean repair commit and independent review. |
-| Next action | Owner supplies or separately authorizes an H2-C repair commit. Rerun the clean full-SHA gates and obtain independent H2-C PASS before H2-D. |
+| H2-C | Repair attempt 2 passed developmental Edge gates (18/18 full and 10/10 focused). Clean full-SHA gates and independent review remain pending. |
+| Next action | Owner authorized one local repair commit. Verify its exact SHA and obtain independent H2-C PASS before H2-D. |
 
 Approved exact bytes. D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2. D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb. H1 acceptance remains bound to the recorded H1 candidate.
 

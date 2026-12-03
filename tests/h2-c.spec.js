@@ -161,11 +161,17 @@ test('H2-C · takeover fences stale save and archive activation and wake becomes
   await page.getByRole('button', { name: 'Save as a separate draft' }).evaluate(button => button.click());
   await expect(status(page)).toHaveText('Saved on this device');
   const forked = await snapshot(inspector);
-  expect(forked.heads[0]).toEqual(ownerState.heads[0]);
+  expect(forked.heads).toHaveLength(3);
+  const ownerHead = ownerState.heads.find(record => record.source === head.source);
+  expect(ownerHead).toMatchObject({ generation: 2, loose: '07' });
+  expect(forked.heads.find(record => record.source === head.source)).toEqual(ownerHead);
+  expect(forked.heads.find(record => record.source === archived.source)).toEqual(archived);
   expect(forked.claims[0]).toEqual(ownerState.claims[0]);
-  expect(forked.heads[2]).toMatchObject({
+  const fork = forked.heads.find(record => record.parent?.source === head.source);
+  expect(fork).toMatchObject({
     loose: '05', generation: 1, parent: { source: head.source, generation: 1 },
   });
+  expect([head.source, archived.source]).not.toContain(fork.source);
   await duplicate.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await expect(loose(duplicate)).toHaveAttribute('readonly', '');
 });
