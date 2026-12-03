@@ -41,11 +41,16 @@ async function snapshot(probe) {
     open.onsuccess = () => {
       const db = open.result;
       const tx = db.transaction(['heads', 'claims']);
-      const heads = tx.objectStore('heads').getAll();
+      const store = tx.objectStore('heads');
+      const keys = store.getAllKeys();
+      const heads = store.getAll();
       const claims = tx.objectStore('claims').getAll();
       tx.oncomplete = () => {
         db.close();
-        resolve({ heads: heads.result, claims: claims.result });
+        resolve({
+          heads: heads.result.filter((_, i) => !Array.isArray(keys.result[i][1])),
+          claims: claims.result,
+        });
       };
       tx.onabort = () => { db.close(); reject(tx.error); };
     };
@@ -87,6 +92,34 @@ test('H2-C · a duplicate can fork and advance without changing the original hea
   ]);
   expect(values.heads[1].source).not.toBe(head.source);
   expect(new Set(values.claims.map(claim => claim.token)).size).toBe(2);
+  await page.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(page.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  const parentPath = '/api/checkpoints/' + head.source + '/1';
+  expect((await duplicate.request.get(parentPath)).status()).toBe(404);
+
+  await duplicate.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(duplicate.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  const child = values.heads[1].source;
+  expect(await (await duplicate.request.get(parentPath)).json()).toMatchObject(head);
+  expect(await (await duplicate.request.get('/api/checkpoints/' + child + '/2')).json()).toMatchObject({
+    loose: '08', parent: { source: head.source, generation: 1 },
+  });
+  const receiptResponse = await duplicate.request.post('/api/item-ack', {
+    data: { itemId: head.itemId, itemVersion: head.itemVersion },
+  });
+  expect(receiptResponse.ok()).toBe(true);
+  const { receipt } = await receiptResponse.json();
+  const publishParent = checkpoint => duplicate.request.put('/api/checkpoints', {
+    data: { checkpoint, receipt, historyOnly: true },
+  });
+  expect((await publishParent(head)).status()).toBe(200);
+  expect((await publishParent({ ...head, loose: '99' })).status()).toBe(409);
+  expect(await (await duplicate.request.get(parentPath)).json()).toMatchObject(head);
+  const published = await (await duplicate.request.get('/api/checkpoints')).json();
+  expect(published).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source: head.source, generation: 2 }),
+    expect.objectContaining({ source: child, generation: 2 }),
+  ]));
 });
 
 test('H2-C · takeover fences stale save and archive activation and wake becomes read-only', async ({
@@ -121,6 +154,18 @@ test('H2-C · takeover fences stale save and archive activation and wake becomes
   const waiting = await openDuplicate(context, baseURL);
   await takeover(waiting).click();
   await expect(save(waiting)).toBeEnabled();
+  await loose(waiting).fill('07');
+  await save(waiting).click();
+  await expect(status(waiting)).toHaveText('Saved on this device');
+  const ownerState = await snapshot(inspector);
+  await page.getByRole('button', { name: 'Save as a separate draft' }).evaluate(button => button.click());
+  await expect(status(page)).toHaveText('Saved on this device');
+  const forked = await snapshot(inspector);
+  expect(forked.heads[0]).toEqual(ownerState.heads[0]);
+  expect(forked.claims[0]).toEqual(ownerState.claims[0]);
+  expect(forked.heads[2]).toMatchObject({
+    loose: '05', generation: 1, parent: { source: head.source, generation: 1 },
+  });
   await duplicate.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await expect(loose(duplicate)).toHaveAttribute('readonly', '');
 });
@@ -175,3 +220,67 @@ test('H2-C · an editor without ownership support remains read-only', async ({ b
   }
 });
 
+
+test('H2-C · takeover and publication dispatch are ordered by the same lock', async ({
+  page, context, baseURL,
+}) => {
+  await probe(context, baseURL);
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await original(input, init);
+      if (input === '/api/item-ack') window.holdPublicationCheck = true;
+      return response;
+    };
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      const request = get.call(this, key);
+      if (this.name === 'claims' && this.transaction.mode === 'readonly' && window.holdPublicationCheck) {
+        const hold = () => {
+          window.publicationCheckReached = true;
+          if (window.holdPublicationCheck) get.call(this, key).onsuccess = hold;
+        };
+        request.addEventListener('success', hold);
+      }
+      return request;
+    };
+  });
+  await openOwner(page);
+  const duplicate = await openDuplicate(context, baseURL);
+  const put = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/api/checkpoints'));
+  await page.getByRole('button', { name: 'Sync saved draft' }).evaluate(button => button.click());
+  await page.waitForFunction(() => window.publicationCheckReached);
+  const held = await page.evaluate(async () => (await navigator.locks.query()).held.map(lock => lock.name));
+  expect(held).toContain('spectov-publication-' + key);
+  await takeover(duplicate).evaluate(button => button.click());
+  await duplicate.waitForFunction(async name =>
+    (await navigator.locks.query()).pending.some(lock => lock.name === name), 'spectov-publication-' + key);
+  await expect(save(duplicate)).toBeDisabled();
+  await page.evaluate(() => { window.holdPublicationCheck = false; });
+  await put;
+  await expect(save(duplicate)).toBeEnabled();
+
+  // Switch ownership before the next publisher has its item receipt.
+  const next = await openDuplicate(context, baseURL);
+  let release;
+  const heldReceipt = new Promise(resolve => { release = resolve; });
+  await duplicate.route('**/api/item-ack', async route => {
+    await heldReceipt;
+    await route.continue();
+  });
+  let putsAfterTakeover = 0;
+  duplicate.on('request', request => {
+    if (request.method() === 'PUT' && request.url().endsWith('/api/checkpoints')) putsAfterTakeover++;
+  });
+  const ack = duplicate.waitForRequest('**/api/item-ack');
+  await duplicate.getByRole('button', { name: 'Sync saved draft' }).evaluate(button => button.click());
+  await ack;
+  try {
+    await takeover(next).evaluate(button => button.click());
+    await expect(save(next)).toBeEnabled();
+  } finally {
+    release();
+  }
+  await expect(duplicate.getByRole('status', { name: 'Device sync' })).toContainText('Could not sync');
+  expect(putsAfterTakeover).toBe(0);
+});

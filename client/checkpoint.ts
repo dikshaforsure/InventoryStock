@@ -94,6 +94,10 @@ function isCheckpoint(value: unknown, itemId: string): value is Checkpoint {
     (parent == null || (isCheckpointRef(parent) && parent.source !== value.source));
 }
 
+function publicationLock(slot: CheckpointSlot) {
+  return 'spectov-publication-' + (Array.isArray(slot) ? slot[0] : slot);
+}
+
 function ownerLock(token: string) {
   return 'spectov-editor-' + token;
 }
@@ -143,7 +147,7 @@ function decodeSlot(slot: CheckpointSlot, itemId: string, raw: unknown, claim: u
 }
 
 async function readSlot<S>(
-  slot: CheckpointSlot,
+  slot: IDBValidKey,
   mode: IDBTransactionMode,
   use: (head: unknown, claim: unknown, transaction: IDBTransaction) => S,
   origin?: { view: CheckpointView; token: string },
@@ -189,16 +193,17 @@ export async function claimCheckpoint(
     const { held } = await navigator.locks.query();
     if (!held || held.some(lock => lock.name === ownerLock(view.claim!.token))) return view;
   }
-  return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
-    const current = decodeSlot(view.slot, itemId, head, claim);
-    if (!equalHead(head, view.head) || !equalClaim(claim, view.claim)) throw new StaleCheckpointError();
-    if (current.claim?.token === token) return current;
-    if (Array.isArray(view.slot) && !current.head) throw new StaleCheckpointError();
-    const next = { token, epoch: (current.claim?.epoch ?? 0) + 1 };
-    if (!isPositiveInteger(next.epoch)) throw new Error('Invalid editor epoch');
-    transaction.objectStore(claimStore).put(next, view.slot);
-    return { ...current, claim: next };
-  }, origin && { view: origin, token });
+  return navigator.locks.request(publicationLock(view.slot), () =>
+    readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
+      const current = decodeSlot(view.slot, itemId, head, claim);
+      if (!equalHead(head, view.head) || !equalClaim(claim, view.claim)) throw new StaleCheckpointError();
+      if (current.claim?.token === token) return current;
+      if (Array.isArray(view.slot) && !current.head) throw new StaleCheckpointError();
+      const next = { token, epoch: (current.claim?.epoch ?? 0) + 1 };
+      if (!isPositiveInteger(next.epoch)) throw new Error('Invalid editor epoch');
+      transaction.objectStore(claimStore).put(next, view.slot);
+      return { ...current, claim: next };
+    }, origin && { view: origin, token }));
 }
 
 function assertOwner(view: CheckpointView, token: string, head: unknown, claim: unknown) {
@@ -211,17 +216,38 @@ export async function verifyCheckpoint(view: CheckpointView, token: string) {
   return readSlot(view.slot, 'readonly', (head, claim) => assertOwner(view, token, head, claim));
 }
 
+export async function publishWithClaim<T>(
+  view: CheckpointView, token: string, dispatch: () => Promise<T>,
+): Promise<T> {
+  const { inFlight } = await navigator.locks.request(publicationLock(view.slot), async () => {
+    await verifyCheckpoint(view, token);
+    // Block claim changes through dispatch. An already-sent request may finish after takeover.
+    const inFlight = dispatch();
+    // A rejected fetch can settle before the lock result reaches the caller.
+    void inFlight.catch(() => {});
+    return { inFlight };
+  });
+  return inFlight;
+}
+
+// Array-valued suffixes sort outside the archive picker’s string-key range.
+function parentKey(key: string, parent: CheckpointRef): IDBValidKey {
+  return [key, [parent.source, parent.generation]];
+}
+
+export async function readForkParent(key: string, itemId: string, parent: CheckpointRef) {
+  return readSlot(parentKey(key, parent), 'readonly', head =>
+    isCheckpoint(head, itemId) && equalHead(head, parent) ? head : undefined);
+}
+
 export async function writeCheckpoint(
   key: string, view: CheckpointView, token: string, itemId: string, itemVersion: number,
   draft: Draft, forkFrom: CheckpointRef | null, independent = false,
 ): Promise<CheckpointView> {
   return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
-    const previous = decodeSlot(view.slot, itemId, head, claim).head;
-    if (independent) {
-      if (!equalHead(head, view.head) || !equalClaim(claim, view.claim)) throw new StaleCheckpointError();
-    } else {
-      assertOwner(view, token, head, claim);
-    }
+    // An independent fork only adds a new slot. Its parent is the snapshot the editor saw.
+    if (!independent) assertOwner(view, token, head, claim);
+    const previous = independent ? view.head : decodeSlot(view.slot, itemId, head, claim).head;
 
     const fork = independent || forkFrom !== null;
     const saved: Checkpoint = {
@@ -232,6 +258,20 @@ export async function writeCheckpoint(
     };
     if (!isCheckpoint(saved, itemId)) throw new Error('Invalid checkpoint');
     const store = transaction.objectStore(storeName);
+    if (independent && !forkFrom && previous) {
+      const keyForParent = parentKey(key, previous);
+      const retained = store.get(keyForParent);
+      retained.onsuccess = () => {
+        try {
+          if (retained.result === undefined) store.add(previous, keyForParent);
+          else if (!isCheckpoint(retained.result, itemId) || !equalHead(retained.result, previous)) {
+            transaction.abort();
+          }
+        } catch {
+          transaction.abort();
+        }
+      };
+    }
     if (independent || (fork && Array.isArray(view.slot))) {
       const slot: CheckpointSlot = [key, saved.source];
       const next = { token, epoch: 1 };

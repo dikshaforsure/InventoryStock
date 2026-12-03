@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   activateArchivedCheckpoint, claimCheckpoint, getEditorToken, IncompatibleCheckpointError,
-  readArchivedCheckpoints, readCheckpoint, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
+  publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
+  StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode,
 } from './checkpoint';
 import { preview } from './preview';
@@ -169,14 +170,31 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRemoteStatus('');
     try {
       await verifyCheckpoint(view, token);
-      const { receipt } = await sendJson('/api/item-ack', 'POST', {
-        itemId: local.itemId, itemVersion: local.itemVersion,
-      });
-      await verifyCheckpoint(view, token);
-      const acknowledged = await sendJson('/api/checkpoints', 'PUT', { checkpoint: local, receipt });
-      if (acknowledged.source !== local.source || acknowledged.generation !== local.generation) {
-        throw new Error('Checkpoint acknowledgment did not match');
+      const prerequisites: Checkpoint[] = [];
+      const visited = new Set([local.source]);
+      for (let parent = local.parent; parent;) {
+        if (visited.has(parent.source)) throw new Error('Invalid checkpoint ancestry');
+        visited.add(parent.source);
+        const localParent = await readForkParent(key, item.id, parent);
+        if (!localParent) break; // The existing server parent check handles synced parents.
+        const available = await fetch(`/api/checkpoints/${parent.source}/${parent.generation}`);
+        if (available.ok) break;
+        if (available.status !== 404) throw new Error('Could not verify fork parent');
+        prerequisites.push(localParent);
+        parent = localParent.parent;
       }
+      const publish = async (checkpoint: Checkpoint, historyOnly: boolean) => {
+        const { receipt } = await sendJson('/api/item-ack', 'POST', {
+          itemId: checkpoint.itemId, itemVersion: checkpoint.itemVersion,
+        });
+        const acknowledged = await publishWithClaim(view, token, () =>
+          sendJson('/api/checkpoints', 'PUT', { checkpoint, receipt, historyOnly }));
+        if (acknowledged.source !== checkpoint.source || acknowledged.generation !== checkpoint.generation) {
+          throw new Error('Checkpoint acknowledgment did not match');
+        }
+      };
+      for (const checkpoint of prerequisites.reverse()) await publish(checkpoint, true);
+      await publish(local, false);
       if (revision === edit.current) setRemoteStatus('Synced and available on other devices');
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);

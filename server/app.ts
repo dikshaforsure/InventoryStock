@@ -98,15 +98,18 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
 
   app.put('/api/checkpoints', async (request, response) => {
     const { tenantId, userId }: Principal = response.locals.principal;
-    const { checkpoint: input, receipt } = record(request.body);
+    const { checkpoint: input, receipt, historyOnly = false } = record(request.body);
     const checkpoint = checkpointFrom(input);
-    if (!checkpoint || typeof receipt !== 'string' || !uuid.test(receipt)) {
+    if (!checkpoint || typeof receipt !== 'string' || !uuid.test(receipt) || typeof historyOnly !== 'boolean') {
       response.sendStatus(400);
       return;
     }
-    const { rows } = await pool.query(`
-      WITH published AS (
-        INSERT INTO private_checkpoint (tenant_id, user_id, source, generation, item_id, state)
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const { rows } = await db.query(`
+      WITH retained AS (
+        INSERT INTO checkpoint_generation (tenant_id, user_id, source, generation, item_id, state)
         SELECT $1, $2, $3, $4, item.id, $5
         ${assignedItem} AND item.id = $6 AND item.revision = $7
         AND EXISTS (
@@ -117,29 +120,42 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
           SELECT 1 FROM checkpoint_generation
           WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND source = $9 AND generation = $10
         ))
+        ON CONFLICT (tenant_id, user_id, source, generation)
+        DO UPDATE SET state = EXCLUDED.state
+        WHERE checkpoint_generation.item_id = EXCLUDED.item_id
+        AND checkpoint_generation.state = EXCLUDED.state
+        RETURNING tenant_id, user_id, source, generation, item_id, state
+      ), published AS (
+        INSERT INTO private_checkpoint (tenant_id, user_id, source, generation, item_id, state)
+        SELECT tenant_id, user_id, source, generation, item_id, state FROM retained WHERE NOT $11::boolean
         ON CONFLICT (tenant_id, user_id, source)
         DO UPDATE SET generation = EXCLUDED.generation, state = EXCLUDED.state
         WHERE private_checkpoint.item_id = EXCLUDED.item_id
         AND private_checkpoint.state->'parent' = EXCLUDED.state->'parent'
         AND (private_checkpoint.generation < EXCLUDED.generation OR
              (private_checkpoint.generation = EXCLUDED.generation AND private_checkpoint.state = EXCLUDED.state))
-        RETURNING tenant_id, user_id, source, generation, item_id, state
-      ), retained AS (
-        INSERT INTO checkpoint_generation (tenant_id, user_id, source, generation, item_id, state)
-        SELECT tenant_id, user_id, source, generation, item_id, state FROM published
-        ON CONFLICT DO NOTHING
+        RETURNING source, generation
       )
       SELECT source, generation FROM published
-    `, [
-      tenantId, userId, checkpoint.source, checkpoint.generation, JSON.stringify(checkpoint),
-      checkpoint.itemId, checkpoint.itemVersion, receipt,
-      checkpoint.parent?.source ?? null, checkpoint.parent?.generation ?? null,
-    ]);
-    if (!rows[0]) {
-      response.sendStatus(409);
-      return;
+      UNION ALL SELECT source, generation FROM retained WHERE $11::boolean
+      `, [
+        tenantId, userId, checkpoint.source, checkpoint.generation, JSON.stringify(checkpoint),
+        checkpoint.itemId, checkpoint.itemVersion, receipt,
+        checkpoint.parent?.source ?? null, checkpoint.parent?.generation ?? null, historyOnly,
+      ]);
+      if (!rows[0]) {
+        await db.query('ROLLBACK');
+        response.sendStatus(409);
+        return;
+      }
+      await db.query('COMMIT');
+      response.json(rows[0]);
+    } catch (cause) {
+      await db.query('ROLLBACK');
+      throw cause;
+    } finally {
+      db.release();
     }
-    response.json(rows[0]);
   });
 
   app.get('/api/checkpoints', async (_request, response) => {
