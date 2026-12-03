@@ -44,17 +44,42 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
     } finally { setBusy(false); }
   }
   async function reload() {
-    const next: ReviewState & { scope: string } = await read('/api/review');
+    const response = await fetch('/api/review', { cache: 'no-store' });
     requireLease();
+    if (response.status === 401) { lockWork(); return; }
+    if (response.status === 403) {
+      // The delegation is no longer current. Show nothing resolvable; stored intents stay listed.
+      setConflict(undefined);
+      setState(previous => ({ ...previous, counts: [], conflicts: [] }));
+      setMessage('Your review delegation is not current. Pending resolutions remain on this device.');
+      return;
+    }
+    if (!response.ok) throw new Error('Review unavailable');
+    const next: ReviewState & { scope: string } = await response.json();
     if (next.scope !== state.scope) { lockWork(); return; }
     setState(next);
   }
+  // Conflict detail without locking the session on a lost delegation: 404 means no longer available.
+  async function detail(id: string): Promise<Conflict | undefined> {
+    const response = await fetch('/api/conflicts/' + encodeURIComponent(id), { cache: 'no-store' });
+    requireLease();
+    if (response.status === 401) { lockWork(); return; }
+    if (response.status === 404) {
+      setConflict(undefined);
+      setMessage('This conflict is no longer available to you.');
+      await reload();
+      return;
+    }
+    if (!response.ok) throw new Error('Conflict unavailable');
+    const found: Conflict = await response.json();
+    requireLease();
+    if (found.id !== id) throw new Error('Conflict does not match');
+    return found;
+  }
   async function inspect(id: string) {
     setConflict(undefined);
-    const detail: Conflict = await read('/api/conflicts/' + encodeURIComponent(id));
-    requireLease();
-    if (detail.id !== id) throw new Error('Conflict does not match');
-    setConflict(detail);
+    const found = await detail(id);
+    if (found) setConflict(found);
   }
   async function send(entry: ResolutionEntry, lookup: boolean) {
     if (!lookup) await markResolution(key, undefined, undefined, entry, 'unknown');
@@ -78,9 +103,9 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
   async function resolve(selected: Observation) {
     if (!conflict?.canResolve) return;
     // Reconfirm the version and take the delegated grant immediately before staging the intent.
-    const latest: Conflict = await read('/api/conflicts/' + encodeURIComponent(conflict.id));
-    requireLease();
-    if (latest.id !== conflict.id || !latest.canResolve || !latest.grant) {
+    const latest = await detail(conflict.id);
+    if (!latest) return;
+    if (!latest.canResolve || !latest.grant) {
       setConflict(latest); setMessage('You can no longer resolve this conflict.'); return;
     }
     if (latest.version !== conflict.version || !latest.observations.some(o => o.id === selected.id)) {

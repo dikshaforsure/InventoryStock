@@ -388,15 +388,23 @@ function isResolutionEntry(value:unknown):value is ResolutionEntry {
 }
 // The intent is durable before dispatch. One conflict version keeps one operation identity:
 // a second choice for the same version returns the stored intent instead of a new command.
+// The server refused these without executing them (a persisted closed receipt, or a deadline
+// that is checked only after the receipt lookup), so a fresh grant may try again.
+const replaceableResolution=['closed','expired-unconfirmed'];
 export async function stageResolution(key:string, view:CheckpointView|undefined, token:string|undefined, id:string, command:Resolution) {
   const slot=resolutionKey(key,id,command.version);
   return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
+    const store=tx.objectStore(storeName);
+    const entry:ResolutionEntry={conflictId:id,command,disposition:'staged'};
     if(stored!==undefined) {
       if(!isResolutionEntry(stored) || stored.conflictId!==id) throw new Error('Invalid stored resolution');
-      return stored;
+      if(!replaceableResolution.includes(stored.disposition) || stored.command.grant.issued>=command.grant.issued) return stored;
+      // Keep the refused attempt as history beside the new intent.
+      store.add(stored,[key,['resolution',id,command.version,'attempt',stored.command.operationId]]);
+      store.put(entry,slot);
+      return entry;
     }
-    const entry:ResolutionEntry={conflictId:id,command,disposition:'staged'};
-    tx.objectStore(storeName).add(entry,slot);
+    store.add(entry,slot);
     return entry;
   },view && token ? {view,token} : undefined);
 }
@@ -442,19 +450,38 @@ export async function readStaleDrafts(key:string,item:ItemRevision):Promise<Chec
   } finally {database.close();}
 }
 
+// D-02: the explicitly continued draft becomes the head of the current revision slot, which is
+// what recovery opens after a reload. Earlier drafts stay untouched in their own slots.
 export async function advanceReviewedDraft(
   key:string,view:CheckpointView,token:string,item:ItemRevision,draft:Draft,
-) {
+):Promise<CheckpointView> {
+  const target=JSON.stringify([key,item.revision]);
   return readSlot(view.slot,'readwrite',(head,claim,tx)=>{
     assertOwner(view,token,head,claim);
-    const source=crypto.randomUUID();
-    const next:Checkpoint={...draft,source,generation:1,schemaVersion:1,itemId:item.id,itemVersion:item.revision,parent:null};
+    const next:Checkpoint={...draft,source:crypto.randomUUID(),generation:1,schemaVersion:1,
+      itemId:item.id,itemVersion:item.revision,parent:null};
     if(!isCheckpoint(next,item.id))throw new Error('Invalid reviewed draft');
-    const slot:CheckpointSlot=[key,source];
-    const owner={token,epoch:1};
-    tx.objectStore(storeName).add(next,slot);
-    tx.objectStore(claimStore).add(owner,slot);
-    return {slot,head:next,claim:owner};
+    const heads=tx.objectStore(storeName), claims=tx.objectStore(claimStore);
+    if(view.slot===target){
+      // Same slot: it must not already hold a current draft.
+      if(head!==undefined && eligibleCheckpoint(head,item)) throw new StaleCheckpointError();
+      heads.put(next,target);
+      return {slot:target,head:next,claim:view.claim};
+    }
+    const existing=heads.get(target), owner=claims.get(target);
+    const taken={token,epoch:1};
+    owner.onsuccess=()=>{
+      try {
+        requireLease();
+        const held=owner.result as Claim|undefined;
+        // Never take over a current draft or another editor's claim here.
+        if(existing.result!==undefined || held && held.token!==token) { abortPending(tx); return; }
+        taken.epoch=(held?.epoch??0)+1;
+        heads.add(next,target);
+        claims.put(taken,target);
+      } catch { abortPending(tx); }
+    };
+    return {slot:target,head:next,claim:taken};
   });
 }
 

@@ -528,3 +528,121 @@ test('H3-02 N-g an unassigned delegated Reviewer resolves from the review screen
   await context.close();
   await Promise.all([a.dispose(), other.dispose()]);
 });
+
+test('H3-02 a changed row keeps unsaved input, and a continued draft survives reload', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  const other = await client(playwright, 'b');
+  await page.goto('/');
+  const loose = page.getByLabel('Loose units', { exact: true });
+  await page.getByLabel('Calculator mode').selectOption('units');
+  await loose.fill('5');
+  await page.getByRole('button', { name: 'Save draft on this device' }).click();
+  await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+  const base = (await current(other)).revision;
+  expect((await record(other, command(await grantFor(other), base, 9))).body.disposition).toBe('recorded');
+  // Unsaved input, then an online Record Count that finds the row changed.
+  await loose.fill('6');
+  const before = await effects();
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  const review = page.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText('Your unsaved input: 6 units');
+  await expect(review).toContainText(`Your draft from revision ${base}: 5 units`);
+  // Only continuing the unsaved input is offered; nothing was queued or recorded.
+  await expect(review.getByRole('button', { name: `Continue this draft at revision ${base + 1}` })).toBeDisabled();
+  await expect(review.getByRole('button', { name: 'Start from the current official quantity' })).toBeDisabled();
+  expect((await stored(page)).filter(entry => entry.value?.command)).toEqual([]);
+  expect(await effects()).toEqual(before);
+  await review.getByRole('button', { name: `Continue my unsaved input at revision ${base + 1}` }).click();
+  await expect(loose).toHaveValue('6');
+  await expect(review).toHaveCount(0);
+  // The continued draft is the current head after a reload, and the earlier draft is kept.
+  await page.reload();
+  await expect(loose).toHaveValue('6');
+  await expect(page.getByRole('region', { name: 'Changed since viewed' })).toHaveCount(0);
+  const drafts = (await stored(page)).filter(entry => entry.value?.loose && entry.value.itemId === item && !entry.value.command);
+  expect(drafts.map(entry => [entry.value.loose, entry.value.itemVersion]).sort()).toEqual([['5', base], ['6', base + 1]]);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(page)).toHaveText('Server confirmed Record Count.');
+  const { rows: [latest] } = await db.query('SELECT observation FROM record_event ORDER BY id DESC LIMIT 1');
+  expect(latest.observation).toMatchObject({ quantity: 6, baseRevision: base + 1 });
+  await context.close();
+  await other.dispose();
+});
+
+test('H3-02 a refused resolution attempt can be replaced only with fresher authority and stays in history', async ({ browser, playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 121));
+  await record(other, command(await grantFor(other), base, 122));
+  const open = await openConflict();
+  await delegate('fixture-reviewer');
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Conflict review', level: 1 })).toBeVisible();
+  // The app creates its version-2 store on first use; plant only after that.
+  await expect.poll(() => page.evaluate(async () =>
+    (await indexedDB.databases()).find(d => d.name === 'spectov-checkpoints')?.version)).toBe(2);
+  const reviewKey = JSON.stringify([JSON.stringify(['north', 'fixture-reviewer']), 'review']);
+  const issued = Number(process.env.SPECTOV_SESSION_ISSUED_reviewer);
+  const plant = (grantIssued, disposition, selected) => page.evaluate(({ reviewKey, id, version, grantIssued, disposition, selected }) =>
+    new Promise((resolve, reject) => {
+      const request = indexedDB.open('spectov-checkpoints', 2);
+      request.onerror = () => reject(request.error);
+      request.onupgradeneeded = () => { request.transaction.abort(); };
+      request.onsuccess = () => {
+        const tx = request.result.transaction('heads', 'readwrite');
+        const signature = 'f'.repeat(64);
+        tx.objectStore('heads').put({ conflictId: id, disposition, command: { operationId: signature + '.' + crypto.randomUUID(),
+          grant: { issued: grantIssued, signature }, version, selected } }, [reviewKey, ['resolution', id, version]]);
+        tx.oncomplete = () => { request.result.close(); resolve(); };
+        tx.onabort = () => reject(tx.error);
+      };
+    }), { reviewKey, id: open.id, version: open.version, grantIssued, disposition, selected });
+  const inspect = async () => {
+    await page.reload();
+    await page.getByRole('button', { name: 'Inspect conflict for Training cones' }).click();
+  };
+  // A refusal under the same session is not replaced: a different choice is reported as pending.
+  await plant(issued, 'closed', open.events[0]);
+  await inspect();
+  await page.getByRole('button', { name: /Choose observation 122 / }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toContainText('already pending');
+  // An older refused attempt is replaced by fresh authority and kept as history.
+  await plant(issued - 60_000, 'closed', open.events[0]);
+  await inspect();
+  await page.getByRole('button', { name: /Choose observation 122 / }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toHaveText('Server confirmed the resolution.');
+  const entries = (await stored(page)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'));
+  expect(entries.map(entry => [entry.key[1].length, entry.value.disposition]).sort()).toEqual([[3, 'resolved'], [5, 'closed']]);
+  const { rows: [decision] } = await db.query('SELECT resolved_by,selected_event::text FROM count_conflict WHERE id=$1', [open.id]);
+  expect(decision).toEqual({ resolved_by: 'fixture-reviewer', selected_event: open.events[1] });
+  await context.close();
+  await Promise.all([a.dispose(), other.dispose()]);
+});
+
+test('H3-02 a Reviewer whose delegation is revoked sees no resolvable conflicts and is not locked out', async ({ browser, playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 131));
+  await record(other, command(await grantFor(other), base, 132));
+  await delegate('fixture-reviewer');
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Inspect conflict for Training cones' }).click();
+  await expect(page.getByRole('button', { name: /Choose observation 132 / })).toBeVisible();
+  await delegate('fixture-reviewer', false);
+  const before = await effects();
+  await page.getByRole('button', { name: /Choose observation 132 / }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toHaveText('Your review delegation is not current. Pending resolutions remain on this device.');
+  await expect(page.getByRole('heading', { name: 'Conflict review', level: 1 })).toBeVisible();
+  await expect(page.getByText('No open conflicts.')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Conflict', exact: true })).toHaveCount(0);
+  expect(await effects()).toEqual(before);
+  await delegate('fixture-reviewer');
+  await context.close();
+  await Promise.all([a.dispose(), other.dispose()]);
+});

@@ -225,6 +225,9 @@ function Editor({ item, entry, token, onRevision }: {
 
   // D-02: the visible draft was saved against an earlier official revision.
   const staleHead = Boolean(local && local.itemVersion < item.revision);
+  // Input typed since the last save or load. A review choice must never silently replace it.
+  const unsaved = edit.current !== 0 && status !== 'Saved on this device';
+  const describeDraft = (d: Draft) => d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units';
   const editable = writable && !staleHead;
 
   useEffect(() => {
@@ -533,19 +536,26 @@ function Editor({ item, entry, token, onRevision }: {
             <p role="status">Changed since viewed. The official quantity is now {item.official_quantity ?? 'blank'} at
               revision {item.revision}. Compare before recording.</p>
             <ul aria-label="Earlier drafts">
+              {staleHead && unsaved && <li>
+                Your unsaved input: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
+                <button type="button" disabled={!writable || recovering || saving || syncing}
+                  onClick={() => continueReviewed(draft)}>Continue my unsaved input at revision {item.revision}</button>
+              </li>}
               {staleHead && sentHead && local && <li>Your recording from revision {local.itemVersion} was already sent.
                 It keeps its original base.</li>}
               {(staleHead && local ? (sentHead ? [] : [local]) : staleDrafts.slice(0, 3)).map(stale => (
                 <li key={stale.source + stale.generation}>
-                  Your draft from revision {stale.itemVersion}: {stale.mode === 'units' ? stale.loose + ' units'
-                    : stale.cartons + ' cartons + ' + stale.loose + ' units'} · preview {preview(stale.mode, stale.cartons, stale.loose, item.frozen_pack_size) ?? 'blank'}
-                  <button type="button" disabled={!writable || recovering || saving || syncing}
+                  Your draft from revision {stale.itemVersion}: {describeDraft(stale)} · preview {preview(stale.mode, stale.cartons, stale.loose, item.frozen_pack_size) ?? 'blank'}
+                  <button type="button" disabled={!writable || recovering || saving || syncing || unsaved}
                     onClick={() => continueReviewed(stale)}>Continue this draft at revision {item.revision}</button>
                 </li>
               ))}
             </ul>
-            {staleHead && <button type="button" disabled={!writable || recovering || saving || syncing}
+            {staleHead && <button type="button" disabled={!writable || recovering || saving || syncing || unsaved}
               onClick={() => continueReviewed(null)}>Start from the current official quantity</button>}
+            {unsaved && <p role="status" aria-label="Unsaved input">{staleHead
+              ? 'Your unsaved input is kept. Continue it, or compare first; other choices stay disabled while it is unsaved.'
+              : 'Save your current input before continuing an earlier draft.'}</p>}
           </section>
         )}
         {reviewStatus && <p role="status" aria-label="Draft review">{reviewStatus}</p>}

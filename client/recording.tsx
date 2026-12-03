@@ -67,7 +67,10 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     const seen=await read('/api/counts/'+encodeURIComponent(item.stocktake)+'/changes').catch(()=>undefined);
     const row:{itemId:string;revision:number}|undefined=seen?.rows?.find((r:{itemId:string})=>r.itemId===item.id);
     if(row && row.revision!==item.revision){
-      setMessage('Changed since viewed. Review the current row before recording.');return;
+      setMessage('Changed since viewed. Review the current row before recording.');
+      // Reload the row so the editor shows its compare-and-choose panel now.
+      await onChanged().catch(()=>{});
+      return;
     }
     const command:PendingRecord={operationId:grant.signature+'.'+crypto.randomUUID(),grant,itemId:item.id,
       baseRevision:item.revision,mode:draft.mode,cartons:draft.mode==='units'?'':draft.cartons,loose:draft.loose,reason:null};
@@ -121,12 +124,23 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     await applyCount(countKey,old,next);setShared(next);
     return next;
   }
+  // Conflict detail. A 404 means it is no longer available to this user (closed count or lost
+  // access); say so instead of implying that something was sent.
+  async function detail(id:string):Promise<Conflict|undefined>{
+    const response=await fetch('/api/conflicts/'+encodeURIComponent(id),{headers:headers(),cache:'no-store'});
+    requireLease();
+    if(response.status===401){lockWork();return;}
+    if(response.status===404){setConflict(undefined);setMessage('This conflict is no longer available to you.');return;}
+    if(!response.ok)throw new Error('Conflict unavailable');
+    const found:Conflict=await response.json();
+    requireLease();
+    if(found.id!==id || found.itemId!==item.id)throw new Error('Conflict does not match');
+    return found;
+  }
   async function inspect(id:string){
     setConflict(undefined);
-    const detail:Conflict=await read('/api/conflicts/'+encodeURIComponent(id));
-    requireLease();
-    if(detail.id!==id || detail.itemId!==item.id)throw new Error('Conflict does not match');
-    setConflict(detail);
+    const found=await detail(id);
+    if(found)setConflict(found);
   }
   async function sendResolution(entry:ResolutionEntry,lookup:boolean){
     if(!token || !writable)return;
@@ -155,9 +169,9 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   async function resolve(selected:Observation){
     if(!token || !writable || !conflict?.canResolve)return;
     // Resolution is online only. Reconfirm the conflict version and take its delegated grant.
-    const latest:Conflict=await read('/api/conflicts/'+encodeURIComponent(conflict.id));
-    requireLease();
-    if(latest.id!==conflict.id || latest.itemId!==item.id || !latest.canResolve || !latest.grant) {
+    const latest=await detail(conflict.id);
+    if(!latest)return;
+    if(!latest.canResolve || !latest.grant) {
       setConflict(latest);setMessage('You can no longer resolve this conflict.');return;
     }
     if(latest.version!==conflict.version || !latest.observations.some(o=>o.id===selected.id)) {
