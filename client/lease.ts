@@ -2,15 +2,16 @@ export const maximumLease = 24 * 60 * 60 * 1000;
 export const lockedMessage = 'Protected work is locked. Saved work is retained. Connect and reauthenticate to restore eligible work.';
 
 export type Sample = { ticks: number; wall: number };
-export type Grant = { issued: number; expires: number; qualified: boolean };
+export type Grant = { issued: number; serverNow: number; expires: number; qualified: boolean };
 
 // The server duration starts no later than request dispatch. Neither local clock can renew it.
 // A large unobserved gap or clock disagreement ends continuity early.
 export function liveBudget(start: Sample, grant: Grant) {
   const duration = grant.expires - grant.issued;
-  const deadline = start.ticks + duration - 1000;
+  const deadline = start.ticks + (grant.expires - grant.serverNow) - 1000;
   let last = start;
   let live = grant.qualified === true && Number.isSafeInteger(grant.issued) &&
+    Number.isSafeInteger(grant.serverNow) && grant.serverNow >= grant.issued &&
     Number.isSafeInteger(grant.expires) && duration > 0 && duration <= maximumLease;
   return (now: Sample) => {
     const elapsed = now.ticks - start.ticks;
@@ -34,13 +35,19 @@ export function guardWrite(transaction: IDBTransaction) {
   transaction.addEventListener('complete', finished, { once: true });
 }
 
+export function abortPending(transaction: IDBTransaction) {
+  try { transaction.abort(); } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'InvalidStateError')) throw error;
+  }
+}
+
 export function lockWork() {
   valid = undefined;
   const callback = onLock;
   onLock = undefined;
   callback?.();
   for (const transaction of writes) {
-    try { transaction.abort(); } catch { /* Already committed or aborted. */ }
+    abortPending(transaction);
   }
 }
 

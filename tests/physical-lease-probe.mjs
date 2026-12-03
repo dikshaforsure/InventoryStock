@@ -45,7 +45,7 @@ createServer((req,res) => {
   if (req.url === '/observation') {
     const issued = Date.now();
     res.setHeader('Content-Type','application/json');
-    res.end(JSON.stringify({ issued, expires: issued + 120000, qualified: true }));
+    res.end(JSON.stringify({ issued, serverNow: issued, expires: issued + 120000, qualified: true }));
   } else if (req.url === '/clock.js') {
     res.setHeader('Content-Type','text/javascript');
     res.end(clock);

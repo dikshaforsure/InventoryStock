@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 
+import { fixtureHeaders } from './fixture-auth.mjs';
+
 const retained = /Saved work is retained/;
 const loose = page => page.getByLabel('Loose units', { exact: true });
 const save = page => page.getByRole('button', { name: 'Save draft on this device' });
@@ -23,6 +25,10 @@ test('H2-D two offline confirmations survive continuity loss and locked warm res
   await expect(save(page)).toBeEnabled();
   const grant = (await (await page.request.get('/api/item')).json()).lease;
   expect(grant.expires - grant.issued).toBe(86400000);
+  const repeat = (await (await page.request.get('/api/item')).json()).lease;
+  expect(repeat.issued).toBe(grant.issued);
+  expect(repeat.expires).toBe(grant.expires);
+  expect(repeat.serverNow).toBeGreaterThanOrEqual(grant.serverNow);
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await context.setOffline(true);
   for (const [index, input] of ['03', '04'].entries()) {
@@ -50,7 +56,7 @@ test('H2-D unqualified or overdue response never opens local storage', async ({ 
       const response = await route.fetch();
       const item = await response.json();
       item.lease.qualified = qualified;
-      if (qualified) item.lease.expires = item.lease.issued + 500;
+      if (qualified) item.lease.expires = item.lease.serverNow + 500;
       await route.fulfill({ json: item });
     });
     await page.goto('/');
@@ -78,9 +84,11 @@ test('H2-D clock rollback locks this execution independently of a second tab', a
 });
 
 test('H2-D expiry aborts an outstanding save and suppresses private display', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/item', async route => {
     const item = await (await route.fetch()).json();
-    item.lease.expires = item.lease.issued + 15000;
+    item.lease.expires = item.lease.serverNow + 15000;
     await route.fulfill({ json: item });
   });
   await page.goto('/');
@@ -104,6 +112,7 @@ test('H2-D expiry aborts an outstanding save and suppresses private display', as
   await expect(page.getByRole('alert')).toHaveText(retained, { timeout: 18000 });
   await expect(loose(page)).toHaveCount(0);
   expect(await stored(page)).toEqual(before);
+  expect(errors).toEqual([]);
 });
 
 test('H2-D interrupted startup cannot consume a late grant', async ({ page }) => {
@@ -176,4 +185,37 @@ test('H2-D a late picker reply cannot reveal private choices when expiry timers 
   release();
   await expect(page.getByRole('alert')).toHaveText(retained);
   await expect(page.getByRole('list', { name: 'Drafts' })).toHaveCount(0);
+});
+
+test('H2-D two edited fields survive graceful browser shutdown and offline process restart', async ({
+  playwright, baseURL,
+}, info) => {
+  const profile = info.outputPath('edge-profile');
+  const launch = offline => playwright.chromium.launchPersistentContext(profile, {
+    channel: process.env.H1_BROWSER_CHANNEL, offline, baseURL, extraHTTPHeaders: fixtureHeaders(),
+  });
+  let context = await launch(false);
+  try {
+    const editor = await context.newPage();
+    await editor.goto('/');
+    await expect(save(editor)).toBeEnabled();
+    await editor.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await context.setOffline(true);
+    for (const [field, value] of [['Cartons', '02'], ['Loose units', '04']]) {
+      await editor.getByLabel(field, { exact: true }).fill(value);
+      await save(editor).click();
+      await expect(editor.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+    }
+    const confirmed = await stored(editor);
+    expect(confirmed.heads[0]).toMatchObject({ cartons: '02', loose: '04', generation: 2 });
+    await context.close();
+    context = await launch(true);
+    const reopened = await context.newPage();
+    await reopened.goto('/');
+    await expect(reopened.getByRole('alert')).toHaveText(retained);
+    await expect(loose(reopened)).toHaveCount(0);
+    expect(await stored(reopened)).toEqual(confirmed);
+  } finally {
+    await context.close();
+  }
 });

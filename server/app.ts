@@ -2,7 +2,7 @@ import express, { type Request } from 'express';
 import type { Pool } from 'pg';
 import { fileURLToPath } from 'node:url';
 
-export type Principal = { tenantId: string; userId: string };
+export type Principal = { tenantId: string; userId: string; authenticatedAt: number };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const assignedItem = `
   FROM stocktake_item AS item
@@ -72,9 +72,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(404);
       return;
     }
-    const issued = Date.now();
+    const { authenticatedAt: issued }: Principal = response.locals.principal;
+    const serverNow = Date.now();
     response.json({ ...rows[0], scope: JSON.stringify([tenantId, userId]),
-      lease: { issued, expires: issued + 86_400_000,
+      lease: { issued, serverNow, expires: issued + 86_400_000,
         qualified: qualifiedProfile(request, response.locals.principal) } });
   });
 

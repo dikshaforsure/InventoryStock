@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { liveBudget, maximumLease } from '../client/lease.ts';
 
 const start = { ticks: 10, wall: 100000 };
-const grant = { issued: 20, expires: 5020, qualified: true };
+const grant = { issued: 20, serverNow: 20, expires: 5020, qualified: true };
 const after = ms => ({ ticks: start.ticks + ms, wall: start.wall + ms });
 
 test('lease starts at dispatch, expires early and activity cannot renew it', () => {
@@ -12,6 +12,8 @@ test('lease starts at dispatch, expires early and activity cannot renew it', () 
   assert.equal(check(after(4000)), false);
   assert.equal(check(after(1)), false);
   assert.equal(liveBudget(start, grant)(after(4500)), false);
+  assert.equal(liveBudget(start, { ...grant, serverNow: 4500 })(start), false);
+  assert.equal(liveBudget(start, { ...grant, serverNow: 19 })(start), false);
 });
 
 test('duration cap, qualification, gaps and clock anomalies fail closed', () => {

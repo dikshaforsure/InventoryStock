@@ -1,4 +1,4 @@
-import { guardWrite, requireLease } from './lease';
+import { abortPending, guardWrite, requireLease } from './lease';
 
 export type Mode = 'cartons' | 'units';
 export type Focus = { field: 'cartons' | 'loose'; start: number; end: number };
@@ -41,7 +41,7 @@ function openDatabase(): Promise<IDBDatabase> {
         if (blocked) throw new Error('Upgrade was abandoned');
         guardWrite(upgrade);
       } catch {
-        upgrade.abort();
+        abortPending(upgrade);
         return;
       }
       if (event.oldVersion === 0) request.result.createObjectStore(storeName);
@@ -195,7 +195,7 @@ async function readSlot<S>(
         result = use(head.result, claim.result, transaction);
       } catch (cause) {
         error = cause;
-        transaction.abort();
+        abortPending(transaction);
       }
     };
     await transactionDone(transaction).catch(cause => { throw error ?? cause; });
@@ -292,10 +292,10 @@ export async function writeCheckpoint(
           requireLease();
           if (retained.result === undefined) store.add(previous, keyForParent);
           else if (!isCheckpoint(retained.result, itemId) || !equalHead(retained.result, previous)) {
-            transaction.abort();
+            abortPending(transaction);
           }
         } catch {
-          transaction.abort();
+          abortPending(transaction);
         }
       };
     }
@@ -369,7 +369,7 @@ export async function activateArchivedCheckpoint(
         store.put(pick.result, key);
         store.delete(archivedKey);
       } catch {
-        transaction.abort();
+        abortPending(transaction);
       }
     };
     await transactionDone(transaction);
