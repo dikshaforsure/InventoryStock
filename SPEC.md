@@ -95,7 +95,7 @@ Every row is mapped. Design status applies only to the stated scope. The build l
 | O2 | State synchronization | Partial | FR-06, FR-08, NFR-03 | AC-06, AC-08, AC-13 | H3-01, H5-02 | Race snapshot and write, interrupt pull, then compare B’s rows and cursor. |
 | O3 | Conflict resolution | Partial | FR-07, FR-08 | AC-07, AC-08 | H3-02 | Permute recordings, retry resolution and count effects. |
 | O4 | Cross-device recovery | Partial | FR-04, FR-06, FR-10 | AC-04, AC-06, AC-10 | H1-D, H1-E, H2-E, H2-02, H5-02 | Restore the chosen acknowledged branch and exclude A’s never-transferred edit. |
-| O5 | Offline/online transition | Partial | FR-05, FR-09, NFR-01 | AC-05, AC-09, AC-11 | H2-A, H2-D, H2-E, H5-01 | Compare warm and cold launches, lease expiry and allowed or denied reauthentication before explicit sync. |
+| O5 | Offline/online transition | Partial | FR-05, FR-09, NFR-01 | AC-05, AC-09, AC-11 | H2-A, H2-D, H2-E, H5-01 | Compare warm and cold launches and lease expiry. H2-E tests fixture-backed reconnect revalidation before protected recovery and explicit sync as partial FR-09 and AC-09 evidence. H5-01 covers broader permissions. |
 | O6 | Unfinished workflow restoration | Partial | FR-03, FR-04, FR-08, FR-10 | AC-03, AC-04, AC-08, AC-10 | H4-01, H4-02, H5-02 | Restore paused work across all four statuses and reconcile pending commands. |
 | S1 | UI position | Complete | FR-04 | AC-04 | H1-D, H1-E | Assert visible row, focused field and valid selection at both widths. |
 | S2 | Unsaved work | Partial | FR-04, FR-06, FR-09 | AC-04, AC-06, AC-09 | H1-B, H1-C, H1-E, H4-01 | Restore raw fields and partial reason text, deny cross-user reads and query official row. |
@@ -103,7 +103,7 @@ Every row is mapped. Design status applies only to the stated scope. The build l
 | S4 | Selected components | Complete | FR-04, FR-10 | AC-04, AC-10 | H1-D, H5-02 | Rename, reorder and remove selected item. Check stable ID or safe parent. |
 | S5 | Temporary calculations | Complete | FR-02, FR-04 | AC-02, AC-04 | H1-A, H1-B, H1-E | Check frozen operands, blank versus zero, preview and untouched official row. |
 | S6 | Navigation state | Complete | FR-04 | AC-04 | H4-01 | Use Back after handoff and compare filter, sort and selection. |
-| S7 | Permissions | Partial | FR-09, NFR-04 | AC-09, AC-14 | H5-01 | Deny direct reads and writes after revocation or tenant switch. |
+| S7 | Permissions | Partial | FR-09, NFR-04 | AC-09, AC-14 | H5-01 | Verify role and tenant isolation, direct private reads, revocation, downgrade, account and tenant switching, sign-out and old-worker fencing beyond H2-E reconnect revalidation. |
 | S8 | Partially completed actions | Partial | FR-08, NFR-03 | AC-08, AC-13 | H3-01, H3-02, H4-02, H5-02 | Drop responses and retry across receipt expiry. Inspect database effect counts. |
 | I1 | Device switching | Complete | FR-06 | AC-06 | H1-E, H6-01 | Repeat isolated profile handoff on physical laptop and tablet. |
 | I2 | Network disconnection | Partial | FR-05, FR-06, NFR-01 | AC-05, AC-06, AC-11 | H2-D, H2-E, H2-02 | Disconnect A only. Compare its local 28 with acknowledged 27 on B. |
