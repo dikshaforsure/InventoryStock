@@ -1,32 +1,48 @@
 import { useEffect, useRef, useState } from 'react';
 import { enqueueRecord, listRecords, markRecord, publishWithClaim, cachedCount, applyCount,
-  type CheckpointView, type CheckpointRef, type Draft, type PendingRecord, type RecordGrant } from './checkpoint';
+  stageResolution, listResolutions, markResolution,
+  type CheckpointView, type CheckpointRef, type ConflictRef, type Draft, type PendingRecord, type RecordGrant,
+  type ResolutionEntry } from './checkpoint';
 import { lockWork, requireLease } from './lease';
 import { preview } from './preview';
 
 type Props = {
   item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number};
   storageKey:string;draft:Draft;view:CheckpointView;token?:string;writable:boolean;
+  // The visible draft was saved against an earlier revision and has not been reviewed.
+  stale:boolean;
   headers:()=>Record<string,string>|undefined;
   read:(path:string)=>Promise<any>;
   onQueued:(view:CheckpointView)=>void;
   parent:CheckpointRef|null;
   onConfirmed:(command:PendingRecord, revision:number)=>Promise<void>;
+  // The official row changed without advancing this draft. Reload it so the editor can compare.
+  onChanged:()=>Promise<void>;
 };
+type Observation = {id:string;actor:string;recordedAt:string;
+  observation:{baseRevision:number;mode:string;cartons:string;loose:string;reason:string|null;quantity:number}};
+type Conflict = {id:string;version:number;itemId:string;revision:number;quantity:number|null;resolved:boolean;
+  observations:Observation[];decisions:{version:number;selected:string;quantity:number}[];canResolve:boolean};
 
-export function Recording({item,storageKey,draft,view,token,writable,headers,read,onQueued,parent,onConfirmed}:Props) {
+// Commands the server has settled. They neither block a new recording nor accept a resend.
+const settled=['recorded','contested','closed','stale-revision'];
+
+export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,onQueued,parent,onConfirmed,onChanged}:Props) {
   const [grant,setGrant]=useState<RecordGrant>();
   const [entries,setEntries]=useState<Awaited<ReturnType<typeof listRecords>>>([]);
+  const [resolutions,setResolutions]=useState<ResolutionEntry[]>([]);
   const [message,setMessage]=useState('');
   const [busy,setBusy]=useState(false);
   const [shared,setShared]=useState<Awaited<ReturnType<typeof cachedCount>>>();
+  const [conflict,setConflict]=useState<Conflict>();
   const active=useRef(false);
   const countKey=JSON.stringify([item.scope,item.stocktake,item.id]);
+  const actor=(()=>{try{return JSON.parse(item.scope)[1] as string;}catch{return '';}})();
   useEffect(()=>{
     let live=true;
     async function load(){
-      const pending=await listRecords(storageKey);
-      if(live)setEntries(pending);
+      const [pending,staged]=await Promise.all([listRecords(storageKey),listResolutions(storageKey)]);
+      if(live){setEntries(pending);setResolutions(staged);}
       const answer=await read('/api/record-grant');
       if(live && answer.itemId===item.id)setGrant(answer.grant);
     }
@@ -43,7 +59,7 @@ export function Recording({item,storageKey,draft,view,token,writable,headers,rea
   }
   const quantity=preview(draft.mode,draft.cartons,draft.loose,item.frozen_pack_size);
   async function queue(){
-    if(!token || !writable || !grant || quantity===null || quantity>2147483647)return;
+    if(!token || !writable || stale || !grant || quantity===null || quantity>2147483647)return;
     const command:PendingRecord={operationId:grant.signature+'.'+crypto.randomUUID(),grant,itemId:item.id,
       baseRevision:item.revision,mode:draft.mode,cartons:draft.mode==='units'?'':draft.cartons,loose:draft.loose,reason:null};
     const updated=await enqueueRecord(storageKey,view,token,command,draft,parent);
@@ -63,18 +79,25 @@ export function Recording({item,storageKey,draft,view,token,writable,headers,rea
     }
     let disposition='unknown';
     let revision:number|undefined;
+    let contested:ConflictRef|undefined;
     if(response.ok || [409,410].includes(response.status)){
       const outcome=await response.json();
       if(outcome.operationId===command.operationId){
         disposition=outcome.disposition==='expired'?'expired-unconfirmed':outcome.disposition;
         if(Number.isSafeInteger(outcome.revision)) revision=outcome.revision;
+        if(outcome.conflict) contested=outcome.conflict;
       }
     }
     await markRecord(storageKey,view,token,command,disposition);
     setEntries(await listRecords(storageKey));
-    setMessage(disposition==='recorded'?'Server confirmed Record Count.':'Recording outcome: '+disposition);
-    if(disposition==='recorded' && revision!==undefined) {
-      await onConfirmed(command,revision).catch(()=>setMessage('Server confirmed Record Count. Reopen the editor to refresh the row.'));
+    setMessage(disposition==='recorded'?'Server confirmed Record Count.':
+      disposition==='contested'?'Server kept this as a competing observation. The official quantity is contested.':
+      'Recording outcome: '+disposition);
+    if((disposition==='recorded' || disposition==='contested') && revision!==undefined) {
+      const advanced=revision===command.baseRevision+1 && command.baseRevision===item.revision;
+      await (advanced ? onConfirmed(command,revision) : onChanged())
+        .catch(()=>setMessage('Server confirmed Record Count. Reopen the editor to refresh the row.'));
+      if(contested) await refresh().catch(()=>{});
     }
   }
   async function refresh(){
@@ -88,21 +111,89 @@ export function Recording({item,storageKey,draft,view,token,writable,headers,rea
     const next={cursor:batch.cursor,visibility:batch.visibility,rows:[...rows.values()]};
     await applyCount(countKey,old,next);setShared(next);
   }
+  async function inspect(id:string){
+    setConflict(undefined);
+    const detail:Conflict=await read('/api/conflicts/'+encodeURIComponent(id));
+    requireLease();
+    if(detail.id!==id || detail.itemId!==item.id)throw new Error('Conflict does not match');
+    setConflict(detail);
+  }
+  async function sendResolution(entry:ResolutionEntry,lookup:boolean){
+    if(!token || !writable)return;
+    if(!lookup) await markResolution(storageKey,view,token,entry,'unknown');
+    const response=await publishWithClaim(view,token,()=>lookup ?
+      fetch('/api/operations/'+encodeURIComponent(entry.command.operationId),{headers:headers()}) :
+      fetch('/api/conflicts/'+encodeURIComponent(entry.conflictId)+'/resolve',{method:'POST',
+        headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(entry.command)}));
+    requireLease();
+    if(response.status===401){lockWork();return;}
+    let disposition=response.status===403?'denied':'unknown';
+    if(response.ok || [409,410].includes(response.status)){
+      const outcome=await response.json();
+      if(outcome.operationId===entry.command.operationId)
+        disposition=outcome.disposition==='expired'?'expired-unconfirmed':outcome.disposition;
+    }
+    await markResolution(storageKey,view,token,entry,disposition);
+    setResolutions(await listResolutions(storageKey));
+    setMessage(disposition==='resolved'?'Server confirmed the resolution.':'Resolution outcome: '+disposition);
+    if(disposition==='resolved'){
+      setConflict(undefined);
+      await refresh().catch(()=>{});
+      await onChanged().catch(()=>setMessage('Server confirmed the resolution. Reopen the editor to refresh the row.'));
+    }
+  }
+  async function resolve(selected:Observation){
+    if(!token || !writable || !conflict?.canResolve)return;
+    // Resolution needs a current, online grant. Reconfirm the conflict version first.
+    const answer=await read('/api/record-grant');
+    requireLease();
+    if(answer.itemId!==item.id)throw new Error('Grant does not match');
+    const fresh:RecordGrant=answer.grant;
+    const entry=await stageResolution(storageKey,view,token,conflict.id,{
+      operationId:fresh.signature+'.'+crypto.randomUUID(),grant:fresh,version:conflict.version,selected:selected.id});
+    setResolutions(await listResolutions(storageKey));
+    if(entry.command.selected!==selected.id){
+      setMessage('A different choice is already pending for this conflict version. Check its outcome.');return;
+    }
+    await sendResolution(entry,false);
+  }
   const latest=shared?.rows.find(r=>r.itemId===item.id);
+  const describe=(o:Observation['observation'])=>o.mode==='units'?o.loose+' units':o.cartons+' cartons + '+o.loose+' units';
   return <section aria-label="Official recording">
     {latest && <p>Shared official quantity {latest.quantity ?? 'blank'} · revision {latest.revision}</p>}
     {latest && latest.revision!==item.revision && <p role="status">Changed since viewed. Review the current row before recording.</p>}
-    <button type="button" disabled={busy||!writable||!grant||quantity===null||quantity>2147483647||
-      entries.some(entry=>!['recorded','closed'].includes(entry.disposition))||
+    {latest?.conflict && <p role="status" aria-label="Conflict status">Official quantity contested · conflict version {latest.conflict.version}
+      <button type="button" disabled={busy} onClick={()=>void perform(()=>inspect(latest.conflict!.id))}>Inspect conflict</button></p>}
+    <button type="button" disabled={busy||!writable||stale||!grant||quantity===null||quantity>2147483647||
+      entries.some(entry=>!settled.includes(entry.disposition))||
       Boolean(latest && latest.revision!==item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(refresh)}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>
       {command.mode==='units'?command.loose:command.cartons+' cartons + '+command.loose} · {disposition}
-      {disposition!=='recorded' && <>
-        <button type="button" disabled={busy||!writable||disposition.startsWith('expired')||disposition==='closed'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
+      {!['recorded','contested'].includes(disposition) && <>
+        <button type="button" disabled={busy||!writable||disposition.startsWith('expired')||disposition==='closed'||disposition==='stale-revision'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
         <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>deliver(command,true))}>Check outcome</button>
       </>}
     </li>)}</ul>
+    {conflict && <section aria-label="Conflict">
+      <h3>Competing observations · version {conflict.version}</h3>
+      <p>Current official quantity {conflict.quantity ?? 'blank'} · revision {conflict.revision}</p>
+      <ol aria-label="Observations">{conflict.observations.map(o=><li key={o.id}>
+        <span>{o.observation.quantity} ({describe(o.observation)}) · based on revision {o.observation.baseRevision}
+          {o.actor===actor?' · yours':''}{o.observation.reason?' · reason: '+o.observation.reason:''}</span>
+        {conflict.canResolve && <button type="button" disabled={busy||!writable}
+          onClick={()=>void perform(()=>resolve(o))}>Choose observation {o.observation.quantity} ({o.id})</button>}
+      </li>)}</ol>
+      {!conflict.canResolve && <p role="status">You can review this conflict. A delegated reviewer who did not record it must resolve it online.</p>}
+      {conflict.decisions.length>0 && <p>Earlier decisions: {conflict.decisions.map(d=>'version '+d.version+' chose '+d.quantity).join('; ')}</p>}
+    </section>}
+    {resolutions.length>0 && <ul aria-label="Resolutions">{resolutions.map(entry=><li key={entry.command.operationId}>
+      Resolution for version {entry.command.version} · {entry.disposition}
+      {!['resolved','stale-conflict','payload-mismatch'].includes(entry.disposition) && <>
+        <button type="button" disabled={busy||!writable||entry.disposition.startsWith('expired')} onClick={()=>void perform(()=>sendResolution(entry,false))}>Send resolution</button>
+        <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>sendResolution(entry,true))}>Check resolution outcome</button>
+      </>}
+    </li>)}</ul>}
     <p role="status" aria-label="Recording status">{message}</p>
   </section>;
 }

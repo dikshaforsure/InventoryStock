@@ -136,8 +136,13 @@ export function registerRecordings(app: Express, pool: Pool,
     JOIN stocktake_item i ON i.id=r.item_id
     JOIN count_assignment a ON a.tenant_id=r.tenant_id AND a.item_id=r.item_id
     WHERE f.tenant_id=$1 AND a.user_id=$2 AND f.id=$3 AND a.assignment_active AND a.can_count`;
-  const conflictFields = `f.id,f.item_id,f.version,f.resolved_at,r.count_id,
+  const conflictFields = `f.id,f.item_id,f.version,f.resolved_at,r.count_id,r.quantity,
     i.revision+r.version_offset AS revision,c.is_open AND i.stocktake_open AS open`;
+  // Earlier decisions on the same row stay readable alongside the current version.
+  const decisions = `SELECT f.version,f.selected_event AS selected,f.resolved_at AS "resolvedAt",
+    (e.observation->>'quantity')::integer AS quantity
+    FROM count_conflict f JOIN record_event e ON e.id=f.selected_event
+    WHERE f.tenant_id=$1 AND f.item_id=$2 AND f.resolved_at IS NOT NULL ORDER BY f.resolved_at,f.version`;
   const observations = `SELECT e.id,e.actor,e.observation,e.recorded_at AS "recordedAt"
     FROM conflict_observation m JOIN record_event e ON e.id=m.event_id
     WHERE m.conflict_id=$1 ORDER BY e.id`;
@@ -154,8 +159,11 @@ export function registerRecordings(app: Express, pool: Pool,
         [p.tenantId,p.userId,req.params.id]);
       if(!row?.open || !inScope(p,row) || !await current(req,p)){res.sendStatus(404);return;}
       const members=(await db.query(observations,[row.id])).rows;
+      const history=(await db.query(decisions,[p.tenantId,row.item_id])).rows;
       const {rows:[grant]}=await db.query(resolverGrant,[p.tenantId,row.count_id,p.userId]);
-      res.json({id:row.id,version:row.version,itemId:row.item_id,observations:members,
+      if(!await current(req,p)){res.sendStatus(404);return;}
+      res.json({id:row.id,version:row.version,itemId:row.item_id,revision:row.revision,quantity:row.quantity,
+        resolved:Boolean(row.resolved_at),observations:members,decisions:history,
         canResolve:Boolean(grant?.enabled && !row.resolved_at && !members.some(member=>member.actor===p.userId))});
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
   });

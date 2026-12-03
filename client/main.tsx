@@ -3,9 +3,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  activateArchivedCheckpoint, advanceRecordedCheckpoint, claimCheckpoint, getEditorToken, IncompatibleCheckpointError,
-  publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent, readRecoveryCheckpoint,
-  StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
+  activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, getEditorToken,
+  IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
+  readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
 import { preview } from './preview';
@@ -198,10 +198,63 @@ function Editor({ item, entry, token, onRevision }: {
   }>();
   const [recoveryStatus, setRecoveryStatus] = useState('');
   const [recovering, setRecovering] = useState(false);
+  const [staleDrafts, setStaleDrafts] = useState<Checkpoint[]>([]);
+  const [reviewStatus, setReviewStatus] = useState('');
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
   const focus = useRef<Focus | null>(initial?.focus ?? null);
   const edit = useRef(0);
+
+  // D-02: the visible draft was saved against an earlier official revision.
+  const staleHead = Boolean(local && local.itemVersion < item.revision);
+  const editable = writable && !staleHead;
+
+  useEffect(() => {
+    let live = true;
+    // Private drafts saved against an earlier revision stay on this device. Drafts whose
+    // values were already sent as an explicit Record Count keep their original base.
+    void readStaleDrafts(key, item).then(found => {
+      if (!live) return;
+      const latest = new Map<string, Checkpoint>();
+      for (const draft of found) {
+        if (draft.operations?.length) continue;
+        const kept = latest.get(draft.source);
+        if (!kept || kept.generation < draft.generation) latest.set(draft.source, draft);
+      }
+      setStaleDrafts([...latest.values()].sort((a, b) => b.itemVersion - a.itemVersion || b.generation - a.generation));
+    }).catch(() => { if (live) setStaleDrafts([]); });
+    return () => { live = false; };
+  }, [key, item.id, item.revision, local]);
+
+  async function refreshItem() {
+    const refreshed: Item = await receiveJson('/api/item');
+    if (refreshed.id !== item.id || refreshed.scope !== item.scope || refreshed.lease.issued !== item.lease.issued) return;
+    await validateRecovery(refreshed);
+    onRevision(refreshed);
+  }
+
+  async function continueReviewed(source: Draft | null) {
+    if (!token || !writable) return;
+    setRecovering(true);
+    setReviewStatus('');
+    try {
+      await validateRecovery(item);
+      const reviewed = await advanceReviewedDraft(key, view, token, item,
+        source ? { mode: source.mode, cartons: source.cartons, loose: source.loose, focus: null }
+          : { mode: 'cartons', cartons: '', loose: '', focus: null });
+      setView(reviewed);
+      setLostClaim(false);
+      setParent(null);
+      showDraft(reviewed.head, true);
+      setStaleDrafts([]);
+      setReviewStatus(source ? `Draft moved to revision ${item.revision}. Review it before recording.`
+        : `Started from the current official quantity. Earlier drafts remain on this device.`);
+    } catch {
+      setReviewStatus('Could not continue that draft. It is still saved on this device.');
+    } finally {
+      setRecovering(false);
+    }
+  }
 
   async function confirmRecording(command: PendingRecord, revision: number) {
     if (!token || !writable || revision !== item.revision + 1) return;
@@ -431,19 +484,19 @@ function Editor({ item, entry, token, onRevision }: {
         <h2 id="item">{item.item}</h2>
         <p>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</p>
         <label htmlFor="calculator-mode">Calculator mode</label>
-        <select id="calculator-mode" disabled={recovering || !writable} value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
+        <select id="calculator-mode" disabled={recovering || !editable} value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
           <option value="cartons">Cartons and loose units</option>
           <option value="units">Loose units only</option>
         </select>
         <div className="operands">
           {draft.mode === 'cartons' && <label>Cartons
-            <input ref={cartonsInput} readOnly={!writable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.cartons}
+            <input ref={cartonsInput} readOnly={!editable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.cartons}
               onChange={event => change('cartons', event.target.value)}
               onFocus={event => rememberFocus('cartons', event.currentTarget)}
               onBlur={event => rememberFocus('cartons', event.currentTarget)} />
           </label>}
           <label>Loose units
-            <input ref={looseInput} readOnly={!writable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.loose}
+            <input ref={looseInput} readOnly={!editable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.loose}
               onChange={event => change('loose', event.target.value)}
               onFocus={event => rememberFocus('loose', event.currentTarget)}
               onBlur={event => rememberFocus('loose', event.currentTarget)} />
@@ -453,7 +506,27 @@ function Editor({ item, entry, token, onRevision }: {
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
         </dl>
+        {(staleHead || (!local && staleDrafts.length > 0)) && (
+          <section aria-label="Changed since viewed">
+            <p role="status">Changed since viewed. The official quantity is now {item.official_quantity ?? 'blank'} at
+              revision {item.revision}. Compare before recording.</p>
+            <ul aria-label="Earlier drafts">
+              {(staleHead && local ? [local] : staleDrafts.slice(0, 3)).map(stale => (
+                <li key={stale.source + stale.generation}>
+                  Your draft from revision {stale.itemVersion}: {stale.mode === 'units' ? stale.loose + ' units'
+                    : stale.cartons + ' cartons + ' + stale.loose + ' units'} · preview {preview(stale.mode, stale.cartons, stale.loose, item.frozen_pack_size) ?? 'blank'}
+                  <button type="button" disabled={!writable || recovering || saving || syncing}
+                    onClick={() => continueReviewed(stale)}>Continue this draft at revision {item.revision}</button>
+                </li>
+              ))}
+            </ul>
+            {staleHead && <button type="button" disabled={!writable || recovering || saving || syncing}
+              onClick={() => continueReviewed(null)}>Start from the current official quantity</button>}
+          </section>
+        )}
+        {reviewStatus && <p role="status" aria-label="Draft review">{reviewStatus}</p>}
         <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
+          stale={staleHead} onChanged={refreshItem}
           parent={parent} onConfirmed={confirmRecording}
           headers={recoveryHeaders} read={receiveJson} onQueued={next=>{
             setView(next);
@@ -470,7 +543,7 @@ function Editor({ item, entry, token, onRevision }: {
             <button type="button" disabled={saving || recovering} onClick={() => save(true)}>Save as a separate draft</button>
           </div>
         )}
-        <button type="button" disabled={!writable || saving || syncing || recovering}
+        <button type="button" disabled={!editable || saving || syncing || recovering}
           onClick={() => save()}>Save draft on this device</button>
         <p role="status" aria-label="Device save">{status}</p>
         <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || syncing || saving || recovering} onClick={sync}>

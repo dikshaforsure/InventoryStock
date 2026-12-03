@@ -376,12 +376,52 @@ export async function applyCount(key:string, prior:SharedView|undefined, next:Sh
 }
 
 export type Resolution = { operationId:string;grant:RecordGrant;version:number;selected:string };
+export type ResolutionEntry = { conflictId:string;command:Resolution;disposition:string };
+function resolutionKey(key:string,id:string,version:number):IDBValidKey { return [key,['resolution',id,version]]; }
+function isResolutionEntry(value:unknown):value is ResolutionEntry {
+  if(!isRecord(value) || typeof value.conflictId!=='string' || !uuid.test(value.conflictId) ||
+      typeof value.disposition!=='string' || !isRecord(value.command)) return false;
+  const {operationId,grant,version,selected}=value.command;
+  return typeof operationId==='string' && /^[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(operationId) &&
+    isRecord(grant) && Number.isSafeInteger(grant.issued) && typeof grant.signature==='string' &&
+    isPositiveInteger(version) && typeof selected==='string' && /^[1-9]\d{0,18}$/.test(selected);
+}
+// The intent is durable before dispatch. One conflict version keeps one operation identity:
+// a second choice for the same version returns the stored intent instead of a new command.
 export async function stageResolution(key:string, view:CheckpointView, token:string, id:string, command:Resolution) {
-  const slot:IDBValidKey=[key,['resolution',id,command.version]];
+  const slot=resolutionKey(key,id,command.version);
   return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
-    if(stored) return stored as Resolution;
-    tx.objectStore(storeName).add(command,slot);
-    return command;
+    if(stored!==undefined) {
+      if(!isResolutionEntry(stored) || stored.conflictId!==id) throw new Error('Invalid stored resolution');
+      return stored;
+    }
+    const entry:ResolutionEntry={conflictId:id,command,disposition:'staged'};
+    tx.objectStore(storeName).add(entry,slot);
+    return entry;
+  },{view,token});
+}
+
+export async function listResolutions(key:string):Promise<ResolutionEntry[]> {
+  const database=await openDatabase();
+  try {
+    const tx=database.transaction(storeName,'readonly');
+    const request=tx.objectStore(storeName).getAll(IDBKeyRange.bound([key,['resolution']],[key,['resolution',[]]]));
+    await transactionDone(tx);
+    requireLease();
+    return request.result.filter(isResolutionEntry);
+  } finally {database.close();}
+}
+
+const settledResolution=['resolved','stale-conflict','payload-mismatch'];
+export async function markResolution(key:string,view:CheckpointView,token:string,entry:ResolutionEntry,disposition:string) {
+  const slot=resolutionKey(key,entry.conflictId,entry.command.version);
+  return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
+    if(!isResolutionEntry(stored) || JSON.stringify(stored.command)!==JSON.stringify(entry.command)) throw new StaleCheckpointError();
+    // A settled server answer is final. Later lookups cannot downgrade it.
+    if(settledResolution.includes(stored.disposition)) return stored;
+    const next={...stored,disposition};
+    tx.objectStore(storeName).put(next,slot);
+    return next;
   },{view,token});
 }
 
