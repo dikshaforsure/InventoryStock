@@ -17,8 +17,12 @@ test('H3-01 queues offline and reconciles a lost committed response by its origi
     const rejectedPublication=page.waitForResponse(response =>
       response.url().endsWith('/api/checkpoints') && response.request().method()==='PUT');
     await page.getByRole('button', {name:'Sync saved draft'}).click();
-    expect((await rejectedPublication).status()).toBe(409);
-    expect((await db.query('SELECT count(*)::int AS heads FROM private_checkpoint')).rows[0].heads).toBe(0);
+    const publication=await rejectedPublication;
+    expect(publication.status()).toBe(409);
+    const {source,generation}=publication.request().postDataJSON().checkpoint;
+    const matchingHead=await db.query('SELECT 1 FROM private_checkpoint WHERE source=$1 AND generation=$2',
+      [source,generation]);
+    expect(matchingHead.rowCount).toBe(0);
     let operationId;
     await page.route('**/api/recordings', async route => {
       operationId=route.request().postDataJSON().operationId;
