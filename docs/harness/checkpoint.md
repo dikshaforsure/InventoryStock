@@ -30,3 +30,7 @@ D-14 authorized H2-A only. At base a67352dabc62254a9a84fd03999902cc6a2b1bbe, bui
 H2-A acceptance is BLOCKED pending independent read-only review and clean full-SHA candidate proof. This handoff supersedes earlier pending-authorization wording above. The separate H2-B authorization gate remains.
 
 This is the historical D-14 status. The later H2-A exact-SHA PASS receipt and D-15 govern current H2 status and subsequent authorization.
+
+## Current H3 checkpoint
+
+H3-01 authorized on h3-record-count at 1c5aad5868e0c93d19f865ae9f66728f3393f1f9. Codex owns product changes. See the H3 decisions above the next implementation gate in the decision register. H3-02 requires independent H3-01 PASS.

@@ -420,3 +420,7 @@ The reviewer verified the H2-A through H2-E entry records, exact manifests, 5/5 
 ### Phase H2 owner acceptance
 
 On December 3, 2026, the project owner explicitly accepted the frozen integration candidate 1c5aad5868e0c93d19f865ae9f66728f3393f1f9 in the Codex chat. The H2-02 technical PASS and the owner's decision complete Phase H2 under D-15. See the decision register and the local owner acceptance receipt.
+
+## H3 entry
+
+Fresh isolated product checkout at the accepted H2 SHA matched the approved raw SPEC and PLAN digests. Owner authorized sequential H3-01 and H3-02 with separate testing and independent review.

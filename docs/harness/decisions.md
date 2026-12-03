@@ -74,3 +74,14 @@ On December 3, 2026, the project owner authorized VS Code Codex as the implement
 ### Final H2 owner acceptance under D-15
 
 On December 3, 2026, the project owner accepted Phase H2 in the Codex chat with the statement “I accept H2 at 1c5aad5868e0c93d19f865ae9f66728f3393f1f9”. This acceptance covers H2-A through H2-E and H2-02 on the frozen integration candidate. Independent H2-02 technical PASS by /root/h2_02_independent is recorded separately. See the build log and the local H2-02 evidence.
+
+## H3 owner decisions and sequential authorization
+
+On December 3, 2026 the project owner selected the following options in the H3 planning chat and instructed Codex to implement the resulting plan. D-02 and D-06 are approved for H3 in the scope below. Their earlier deferred entries describe H2.
+
+- D-06 grants first execution strictly before 30 days from original server grant issuance. Keep outcomes through that deadline plus 30 days. Original actors may retrieve minimal outcomes after closure under current scoped historical-read authority. Preserve inconclusive late work for explicit reconciliation. The maximum 24-hour qualified live lease governs offline creation.
+- D-02 uses a changed-since-viewed indicator and requires comparison and explicit choice before recording a stale private draft. Preserve the original base of a previously queued recording.
+- Preserve distinct competing operations even at equal quantities. Mark the last official value contested. Choosing an existing observation resolves the current conflict version. A later eligible competitor opens a new version while preserving prior decisions. Retain supplied reasons. H3 adds no mandatory reason.
+- An authorized Coordinator delegates a tenant-and-count resolution capability. Only an online, currently authorized nonparticipant may resolve.
+- Codex is the sole designated writer. Local candidate and governance commits are authorized from product 1c5aad5868e0c93d19f865ae9f66728f3393f1f9 and receipts 99b2b7ae0159ffe384294a4750b4a0cd7a5f1e65. D-08 SPEC SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2 and D-09 PLAN SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb apply.
+- H3-01 preserves stale commands pending H3-02. H3 covers basic gap recovery and H5 owns long-absence qualification. Independent test execution and separate read-only candidate review precede package PASS. H3-02 follows H3-01 PASS. Stop after integrated technical review for owner acceptance. Authorization is local only.
