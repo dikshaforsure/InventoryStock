@@ -30,6 +30,7 @@ function localKey(item: Item) {
 }
 
 async function protectedJson(response: Response) {
+  if (response.status === 401 || response.status === 403) lockWork();
   if (!response.ok) throw new Error('Request failed');
   const value = await response.json();
   requireLease();
@@ -50,17 +51,38 @@ async function receiveJson(url: string) {
   return protectedJson(response);
 }
 
+async function validateRecovery(item: Item, signal?: AbortSignal) {
+  const response = await fetch('/api/recovery-validation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId: item.id, itemVersion: item.revision }),
+    signal,
+  });
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) lockWork();
+    throw new Error(lockedMessage);
+  }
+  const result = await response.json();
+  if (result.itemId !== item.id || result.itemVersion !== item.revision ||
+      result.scope !== item.scope || result.authenticatedAt !== item.lease.issued) {
+    lockWork();
+    throw new Error(lockedMessage);
+  }
+}
+
 function App() {
   const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string }>();
   const [error, setError] = useState('');
 
   useEffect(() => {
     const start = sample();
+    const recovery = new AbortController();
     let cancelled = false;
     let active = false;
     const locked = () => {
       active = false;
       cancelled = true;
+      recovery.abort();
       document.documentElement.dataset.protected = 'locked';
       setLoaded(undefined);
       setError(lockedMessage);
@@ -96,12 +118,19 @@ function App() {
       })
       .then(async item => {
         if (!item || cancelled) return;
+        try {
+          await validateRecovery(item, recovery.signal);
+        } catch {
+          if (!cancelled) locked();
+          return;
+        }
+        if (cancelled) return;
         beginLease(start, item.lease, locked);
         active = true;
         visibility();
-        let view = await readCheckpoint(localKey(item), item.id);
+        let view = await readCheckpoint(localKey(item), item);
         const token = await getEditorToken();
-        if (token) view = await claimCheckpoint(view, item.id, token).catch(() => view);
+        if (token) view = await claimCheckpoint(view, item, token).catch(() => view);
         requireLease();
         if (!cancelled) setLoaded({ item, view, token });
       })
@@ -109,6 +138,7 @@ function App() {
         || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.'));
     return () => {
       cancelled = true;
+      recovery.abort();
       clearInterval(timer);
       window.removeEventListener('pagehide', end);
       document.removeEventListener('freeze', end);
@@ -220,13 +250,15 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setSyncing(true);
     setRemoteStatus('');
     try {
+      await validateRecovery(item);
+      requireLease();
       await verifyCheckpoint(view, token);
       const prerequisites: Checkpoint[] = [];
       const visited = new Set([local.source]);
       for (let parent = local.parent; parent;) {
         if (visited.has(parent.source)) throw new Error('Invalid checkpoint ancestry');
         visited.add(parent.source);
-        const localParent = await readForkParent(key, item.id, parent);
+        const localParent = await readForkParent(key, item, parent);
         if (!localParent) break; // The existing server parent check handles synced parents.
         requireLease();
         const available = await fetch(`/api/checkpoints/${parent.source}/${parent.generation}`);
@@ -260,7 +292,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item.id);
+      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item);
       try {
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
         setChoices({ local, remote: heads.filter(head => head.itemId === item.id), incompatible });
@@ -293,8 +325,8 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      const latest = await readCheckpoint(view.slot, item.id);
-      const claimed = await claimCheckpoint(latest, item.id, token, true);
+      const latest = await readCheckpoint(view.slot, item);
+      const claimed = await claimCheckpoint(latest, item, token, true);
       if (claimed.claim?.token !== token) throw new StaleCheckpointError();
       setView(claimed);
       setLostClaim(false);
@@ -314,26 +346,26 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     try {
       await verifyCheckpoint(view, token);
       if (fromDevice) {
-        const selected = await readCheckpoint([key, choice.source], item.id);
+        const selected = await readCheckpoint([key, choice.source], item);
         if (selected.claim || Array.isArray(view.slot)) {
           if (selected.head?.source !== choice.source || selected.head.generation !== choice.generation) {
             throw new StaleCheckpointError();
           }
-          const claimed = await claimCheckpoint(selected, item.id, token, false, view);
+          const claimed = await claimCheckpoint(selected, item, token, false, view);
           if (claimed.claim?.token !== token || claimed.head?.generation !== choice.generation) {
             throw new StaleCheckpointError();
           }
           setView(claimed);
           showDraft(claimed.head, true);
         } else {
-          const switched = await activateArchivedCheckpoint(key, view, token, item.id, choice);
+          const switched = await activateArchivedCheckpoint(key, view, token, item, choice);
           setView(switched);
           showDraft(switched.head, true);
         }
         setParent(null);
       } else {
         const checkpoint: Checkpoint = await receiveJson(`/api/checkpoints/${choice.source}/${choice.generation}`);
-        if (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id ||
+        if (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id || checkpoint.itemVersion !== item.revision ||
             checkpoint.source !== choice.source || checkpoint.generation !== choice.generation) {
           throw new Error('Draft does not match');
         }

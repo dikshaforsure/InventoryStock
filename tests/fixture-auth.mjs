@@ -1,29 +1,75 @@
 const header = 'x-spectov-test-session';
+const recoveryHeader = 'x-spectov-test-reauthentication';
 
 const principals = {
   a: { tenantId: 'north', userId: 'counter' },
+  recovery: { tenantId: 'north', userId: 'counter' },
   otherUser: { tenantId: 'north', userId: 'another-counter' },
   otherTenant: { tenantId: 'south', userId: 'counter' },
 };
 
 export function initializeSessions(randomUUID) {
+  process.env.SPECTOV_FIXTURE_CONTROL ??= randomUUID();
   for (const actor of Object.keys(principals)) {
     if (!process.env['SPECTOV_H1_SESSION_' + actor]) {
       process.env['SPECTOV_H1_SESSION_' + actor] = randomUUID();
       process.env['SPECTOV_SESSION_ISSUED_' + actor] = String(Date.now());
     }
+    process.env['SPECTOV_RECOVERY_CREDENTIAL_' + actor] ??= randomUUID();
   }
 }
 
-export function fixtureHeaders(actor = 'a') {
-  return { [header]: process.env['SPECTOV_H1_SESSION_' + actor] };
+export function fixtureControlHeaders() {
+  return { 'x-spectov-fixture-control': process.env.SPECTOV_FIXTURE_CONTROL };
+}
+
+export function controlRecoverySession(request, response, randomUUID) {
+  const control = process.env.SPECTOV_FIXTURE_CONTROL;
+  if (!control || request.get('x-spectov-fixture-control') !== control) {
+    response.sendStatus(403);
+    return;
+  }
+  const { state } = request.body ?? {};
+  if (!['valid', 'expired', 'revoked'].includes(state)) {
+    response.sendStatus(400);
+    return;
+  }
+  const actor = 'recovery';
+  if (state === 'revoked') {
+    delete process.env.SPECTOV_H1_SESSION_recovery;
+    response.sendStatus(204);
+    return;
+  }
+  process.env.SPECTOV_H1_SESSION_recovery = randomUUID();
+  process.env.SPECTOV_RECOVERY_CREDENTIAL_recovery = randomUUID();
+  process.env.SPECTOV_SESSION_ISSUED_recovery = String(Date.now() - (state === 'expired' ? 86_400_000 : 0));
+  response.set('Cache-Control', 'no-store').json(fixtureHeaders(actor));
+}
+
+export function fixtureHeaders(actor = 'a', reauthenticate = true) {
+  const session = { [header]: process.env['SPECTOV_H1_SESSION_' + actor] };
+  if (reauthenticate) session[recoveryHeader] = process.env['SPECTOV_RECOVERY_CREDENTIAL_' + actor];
+  return session;
+}
+
+function findActor(request) {
+  const token = request.get(header);
+  if (!token) return null;
+  return Object.keys(principals).find(actor => fixtureHeaders(actor, false)[header] === token);
 }
 
 export function authenticateFixture(request) {
-  const token = request.get(header);
-  if (!token) return null;
-  const actor = Object.keys(principals).find(actor => fixtureHeaders(actor)[header] === token);
+  const actor = findActor(request);
+  if (!actor) return null;
   const authenticatedAt = Number(process.env['SPECTOV_SESSION_ISSUED_' + actor]);
-  return actor && Number.isSafeInteger(authenticatedAt)
+  return Number.isSafeInteger(authenticatedAt) && authenticatedAt <= Date.now() &&
+    Date.now() < authenticatedAt + 86_400_000
     ? { ...principals[actor], authenticatedAt } : null;
+}
+
+export function reauthenticateFixture(request) {
+  const actor = findActor(request);
+  const proof = request.get(recoveryHeader);
+  return actor && proof && proof === process.env['SPECTOV_RECOVERY_CREDENTIAL_' + actor]
+    ? authenticateFixture(request) : null;
 }

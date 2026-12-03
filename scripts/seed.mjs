@@ -8,6 +8,7 @@ try {
   await pool.query(await readFile(new URL('../db/002-private-checkpoints.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/003-checkpoint-history.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/004-h1-integration.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../db/005-recovery-eligibility.sql', import.meta.url), 'utf8'));
   await pool.query(`
     INSERT INTO catalog_item (id, pack_size)
     VALUES ('training-cones', 12)

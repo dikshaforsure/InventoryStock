@@ -8,6 +8,7 @@ const assignedItem = `
   FROM stocktake_item AS item
   JOIN count_assignment AS assignment ON assignment.item_id = item.id
   WHERE assignment.tenant_id = $1 AND assignment.user_id = $2
+    AND assignment.can_count AND item.stocktake_open
 `;
 
 function record(value: unknown): Record<string, unknown> {
@@ -47,8 +48,13 @@ function checkpointFrom(input: unknown) {
 }
 
 export function createApp(pool: Pool, authenticate: (request: Request) => Principal | null = () => null,
-  qualifiedProfile: (request: Request, principal: Principal) => boolean = () => false) {
+  qualifiedProfile: (request: Request, principal: Principal) => boolean = () => false,
+  reauthenticate: (request: Request) => Principal | null = () => null) {
   const app = express();
+  function sameSession(original: Principal, current: Principal | null) {
+    return current !== null && current.tenantId === original.tenantId &&
+      current.userId === original.userId && current.authenticatedAt === original.authenticatedAt;
+  }
   app.disable('x-powered-by');
   app.use('/api', (request, response, next) => {
     response.set('Cache-Control', 'no-store');
@@ -61,8 +67,33 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     next();
   }, express.json({ limit: '16kb' }));
 
+  app.post('/api/recovery-validation', async (request, response) => {
+    const original: Principal = response.locals.principal;
+    const fresh = reauthenticate(request);
+    if (!sameSession(original, fresh) || !qualifiedProfile(request, original)) {
+      response.sendStatus(403);
+      return;
+    }
+    const { itemId, itemVersion } = record(request.body);
+    if (!textField(itemId) || !positiveInteger(itemVersion)) {
+      response.sendStatus(400);
+      return;
+    }
+    const { rowCount } = await pool.query(
+      `SELECT 1 ${assignedItem} AND item.id = $3 AND item.revision = $4`,
+      [original.tenantId, original.userId, itemId, itemVersion],
+    );
+    if (!rowCount || !sameSession(original, reauthenticate(request))) {
+      response.sendStatus(403);
+      return;
+    }
+    response.json({ itemId, itemVersion, scope: JSON.stringify([original.tenantId, original.userId]),
+      authenticatedAt: original.authenticatedAt });
+  });
+
   app.get('/api/item', async (request, response) => {
-    const { tenantId, userId }: Principal = response.locals.principal;
+    const principal: Principal = response.locals.principal;
+    const { tenantId, userId, authenticatedAt: issued } = principal;
     const { rows } = await pool.query(`
       SELECT item.id, item.stocktake, item.shelf, item.item, item.expected_quantity,
              item.frozen_pack_size, item.official_quantity, item.revision
@@ -72,7 +103,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(404);
       return;
     }
-    const { authenticatedAt: issued }: Principal = response.locals.principal;
+    if (!sameSession(principal, authenticate(request))) {
+      response.sendStatus(401);
+      return;
+    }
     const serverNow = Date.now();
     response.json({ ...rows[0], scope: JSON.stringify([tenantId, userId]),
       lease: { issued, serverNow, expires: issued + 86_400_000,
@@ -102,7 +136,8 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   });
 
   app.put('/api/checkpoints', async (request, response) => {
-    const { tenantId, userId }: Principal = response.locals.principal;
+    const principal: Principal = response.locals.principal;
+    const { tenantId, userId } = principal;
     const { checkpoint: input, receipt, historyOnly = false } = record(request.body);
     const checkpoint = checkpointFrom(input);
     if (!checkpoint || typeof receipt !== 'string' || !uuid.test(receipt) || typeof historyOnly !== 'boolean') {
@@ -112,6 +147,11 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
+      if (!sameSession(principal, authenticate(request))) {
+        await db.query('ROLLBACK');
+        response.sendStatus(401);
+        return;
+      }
       const { rows } = await db.query(`
       WITH retained AS (
         INSERT INTO checkpoint_generation (tenant_id, user_id, source, generation, item_id, state)
@@ -124,6 +164,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         AND ($9::uuid IS NULL OR EXISTS (
           SELECT 1 FROM checkpoint_generation
           WHERE tenant_id = $1 AND user_id = $2 AND item_id = $6 AND source = $9 AND generation = $10
+          AND state->'itemVersion' = to_jsonb($7::integer)
         ))
         ON CONFLICT (tenant_id, user_id, source, generation)
         DO UPDATE SET state = EXCLUDED.state
@@ -153,6 +194,11 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         response.sendStatus(409);
         return;
       }
+      if (!sameSession(principal, authenticate(request))) {
+        await db.query('ROLLBACK');
+        response.sendStatus(401);
+        return;
+      }
       await db.query('COMMIT');
       response.json(rows[0]);
     } catch (cause) {
@@ -163,17 +209,27 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     }
   });
 
-  app.get('/api/checkpoints', async (_request, response) => {
-    const { tenantId, userId }: Principal = response.locals.principal;
+  app.get('/api/checkpoints', async (request, response) => {
+    const principal: Principal = response.locals.principal;
+    const { tenantId, userId } = principal;
     const { rows } = await pool.query(`
-      SELECT source, generation, item_id AS "itemId" FROM private_checkpoint
-      WHERE tenant_id = $1 AND user_id = $2 ORDER BY source
+      SELECT saved.source, saved.generation, saved.item_id AS "itemId"
+      FROM private_checkpoint AS saved
+      WHERE saved.tenant_id = $1 AND saved.user_id = $2
+      AND EXISTS (SELECT 1 ${assignedItem} AND item.id = saved.item_id
+        AND saved.state->'itemVersion' = to_jsonb(item.revision))
+      ORDER BY saved.source
     `, [tenantId, userId]);
+    if (!sameSession(principal, authenticate(request))) {
+      response.sendStatus(401);
+      return;
+    }
     response.json(rows);
   });
 
   app.get('/api/checkpoints/:source/:generation', async (request, response) => {
-    const { tenantId, userId }: Principal = response.locals.principal;
+    const principal: Principal = response.locals.principal;
+    const { tenantId, userId } = principal;
     const { source } = request.params;
     const generation = Number(request.params.generation);
     if (!uuid.test(source) || !positiveInteger(generation)) {
@@ -181,11 +237,19 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       return;
     }
     const { rows } = await pool.query(`
-      SELECT state FROM checkpoint_generation
-      WHERE tenant_id = $1 AND user_id = $2 AND source = $3 AND generation = $4
+      SELECT saved.state
+      FROM checkpoint_generation AS saved
+      WHERE saved.tenant_id = $1 AND saved.user_id = $2
+      AND saved.source = $3 AND saved.generation = $4
+      AND EXISTS (SELECT 1 ${assignedItem} AND item.id = saved.item_id
+        AND saved.state->'itemVersion' = to_jsonb(item.revision))
     `, [tenantId, userId, source, generation]);
     if (!rows[0]) {
       response.sendStatus(404);
+      return;
+    }
+    if (!sameSession(principal, authenticate(request))) {
+      response.sendStatus(401);
       return;
     }
     response.json(rows[0].state);

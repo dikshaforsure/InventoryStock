@@ -1,7 +1,8 @@
 import express from 'express';
 import pg from 'pg';
+import { randomUUID } from 'node:crypto';
 import { createApp } from '../dist/server/app.js';
-import { authenticateFixture } from './fixture-auth.mjs';
+import { controlRecoverySession, reauthenticateFixture } from './fixture-auth.mjs';
 import { enrollPhysical, physicalTarget } from './physical-fixture.mjs';
 
 const args = process.argv.slice(2);
@@ -14,16 +15,27 @@ if (args.length === 1 && args[0] === '--identify-physical') {
   if (args.length && !model && !physical) throw new Error('Invalid or conflicting fixture mode');
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   const app = express();
-  let authenticate = authenticateFixture;
+  if (model) {
+    app.post('/__fixture/recovery-session', express.json({ limit: '1kb' }),
+      (request, response) => controlRecoverySession(request, response, randomUUID));
+  }
+  let authenticate = reauthenticateFixture;
+  let reauthenticate = reauthenticateFixture;
   if (physical) {
     const target = physicalTarget();
-    authenticate = await enrollPhysical(target, args[1]);
+    const checkTarget = await enrollPhysical(target, args[1]);
+    const requestPrincipals = new WeakMap();
+    authenticate = request => {
+      if (!requestPrincipals.has(request)) requestPrincipals.set(request, checkTarget(request));
+      return requestPrincipals.get(request);
+    };
+    reauthenticate = authenticate;
     app.use((_request, response, next) => {
       response.set('Accept-CH', 'Sec-CH-UA-Full-Version-List');
       next();
     });
     console.log(`In PowerShell run: & "${target.executable}" --user-data-dir="${target.profile}" http://127.0.0.1:4173/`);
   }
-  app.use(createApp(pool, authenticate, () => model || physical));
+  app.use(createApp(pool, authenticate, () => model || physical, reauthenticate));
   app.listen(4173, '127.0.0.1');
 }

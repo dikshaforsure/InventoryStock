@@ -4,6 +4,7 @@ export type Mode = 'cartons' | 'units';
 export type Focus = { field: 'cartons' | 'loose'; start: number; end: number };
 export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus | null };
 export type CheckpointRef = { source: string; generation: number };
+type ItemRevision = { id: string; revision: number };
 export type Checkpoint = Draft & CheckpointRef & {
   schemaVersion: 1;
   itemId: string;
@@ -151,15 +152,20 @@ function equalClaim(left: unknown, right: Claim | undefined) {
     : left === undefined;
 }
 
-function decodeSlot(slot: CheckpointSlot, itemId: string, raw: unknown, claim: unknown): CheckpointView {
+function eligibleCheckpoint(value: unknown, item: ItemRevision): value is Checkpoint {
+  return isCheckpoint(value, item.id) && value.itemVersion === item.revision;
+}
+
+function decodeSlot(slot: CheckpointSlot, item: ItemRevision, raw: unknown, claim: unknown): CheckpointView {
   if (isRecord(raw) && 'schemaVersion' in raw && raw.schemaVersion !== 1) {
     throw new IncompatibleCheckpointError();
   }
   let head: Checkpoint | undefined;
   if (raw !== undefined) {
-    if (!isCheckpoint(raw, itemId) || (Array.isArray(slot) && raw.source !== slot[1])) {
+    if (!isCheckpoint(raw, item.id) || (Array.isArray(slot) && raw.source !== slot[1])) {
       throw new Error('Invalid stored checkpoint');
     }
+    if (raw.itemVersion !== item.revision) throw new IncompatibleCheckpointError();
     head = { ...raw, parent: raw.parent ?? null };
   }
   if (claim === undefined) return { slot, head };
@@ -207,13 +213,13 @@ async function readSlot<S>(
 }
 
 export async function readCheckpoint(
-  slot: CheckpointSlot, itemId: string,
+  slot: CheckpointSlot, item: ItemRevision,
 ): Promise<CheckpointView> {
-  return readSlot(slot, 'readonly', (head, claim) => decodeSlot(slot, itemId, head, claim));
+  return readSlot(slot, 'readonly', (head, claim) => decodeSlot(slot, item, head, claim));
 }
 
 export async function claimCheckpoint(
-  view: CheckpointView, itemId: string, token: string, takeOver = false, origin?: CheckpointView,
+  view: CheckpointView, item: ItemRevision, token: string, takeOver = false, origin?: CheckpointView,
 ): Promise<CheckpointView> {
   if (view.claim && view.claim.token !== token && !takeOver) {
     const { held } = await navigator.locks.query();
@@ -221,7 +227,7 @@ export async function claimCheckpoint(
   }
   return navigator.locks.request(publicationLock(view.slot), () =>
     readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
-      const current = decodeSlot(view.slot, itemId, head, claim);
+      const current = decodeSlot(view.slot, item, head, claim);
       if (!equalHead(head, view.head) || !equalClaim(claim, view.claim)) throw new StaleCheckpointError();
       if (current.claim?.token === token) return current;
       if (Array.isArray(view.slot) && !current.head) throw new StaleCheckpointError();
@@ -261,9 +267,9 @@ function parentKey(key: string, parent: CheckpointRef): IDBValidKey {
   return [key, [parent.source, parent.generation]];
 }
 
-export async function readForkParent(key: string, itemId: string, parent: CheckpointRef) {
+export async function readForkParent(key: string, item: ItemRevision, parent: CheckpointRef) {
   return readSlot(parentKey(key, parent), 'readonly', head =>
-    isCheckpoint(head, itemId) && equalHead(head, parent) ? head : undefined);
+    eligibleCheckpoint(head, item) && equalHead(head, parent) ? head : undefined);
 }
 
 export async function writeCheckpoint(
@@ -273,7 +279,9 @@ export async function writeCheckpoint(
   return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
     // An independent fork only adds a new slot. Its parent is the snapshot the editor saw.
     if (!independent) assertOwner(view, token, head, claim);
-    const previous = independent ? view.head : decodeSlot(view.slot, itemId, head, claim).head;
+    const item = { id: itemId, revision: itemVersion };
+    const previous = independent ? view.head : decodeSlot(view.slot, item, head, claim).head;
+    if (previous && !eligibleCheckpoint(previous, item)) throw new IncompatibleCheckpointError();
 
     const fork = independent || forkFrom !== null;
     const saved: Checkpoint = {
@@ -291,7 +299,7 @@ export async function writeCheckpoint(
         try {
           requireLease();
           if (retained.result === undefined) store.add(previous, keyForParent);
-          else if (!isCheckpoint(retained.result, itemId) || !equalHead(retained.result, previous)) {
+          else if (!eligibleCheckpoint(retained.result, item) || !equalHead(retained.result, previous)) {
             abortPending(transaction);
           }
         } catch {
@@ -312,7 +320,7 @@ export async function writeCheckpoint(
   });
 }
 
-export async function readArchivedCheckpoints(key: string, itemId: string): Promise<{
+export async function readArchivedCheckpoints(key: string, item: ItemRevision): Promise<{
   choices: CheckpointRef[];
   incompatible: boolean;
 }> {
@@ -330,7 +338,7 @@ export async function readArchivedCheckpoints(key: string, itemId: string): Prom
     read.result.forEach((value: unknown, index) => {
       const storedKey = keys.result[index];
       if (Array.isArray(storedKey) && storedKey.length === 2 && storedKey[0] === key &&
-          isCheckpoint(value, itemId) && value.source === storedKey[1]) {
+          eligibleCheckpoint(value, item) && value.source === storedKey[1]) {
         choices.push({ source: value.source, generation: value.generation });
       }
     });
@@ -341,7 +349,7 @@ export async function readArchivedCheckpoints(key: string, itemId: string): Prom
 }
 
 export async function activateArchivedCheckpoint(
-  key: string, view: CheckpointView, token: string, itemId: string, choice: CheckpointRef,
+  key: string, view: CheckpointView, token: string, item: ItemRevision, choice: CheckpointRef,
 ): Promise<CheckpointView> {
   if (Array.isArray(view.slot)) throw new StaleCheckpointError();
   const database = await openDatabase();
@@ -360,9 +368,9 @@ export async function activateArchivedCheckpoint(
       try {
         requireLease();
         assertOwner(view, token, previous.result, owner.result);
-        if (archivedOwner.result !== undefined || !isCheckpoint(pick.result, itemId) ||
+        if (archivedOwner.result !== undefined || !eligibleCheckpoint(pick.result, item) ||
             !equalHead(pick.result, choice) ||
-            (previous.result !== undefined && !isCheckpoint(previous.result, itemId))) {
+            (previous.result !== undefined && !eligibleCheckpoint(previous.result, item))) {
           throw new StaleCheckpointError();
         }
         if (previous.result) store.add(previous.result, [key, previous.result.source]);
