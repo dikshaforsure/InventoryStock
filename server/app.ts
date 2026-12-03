@@ -49,7 +49,9 @@ function checkpointFrom(input: unknown) {
 
 export function createApp(pool: Pool, authenticate: (request: Request) => Principal | null = () => null,
   qualifiedProfile: (request: Request, principal: Principal) => boolean = () => false,
-  reauthenticate: (request: Request) => Principal | null = () => null) {
+  reauthenticate: (request: Request) => Principal | null = () => null,
+  beginRecovery?: (request: Request) => Promise<string | null>,
+  verifyTarget: (request: Request) => Promise<boolean> = async () => true) {
   const app = express();
   function sameSession(original: Principal, current: Principal | null) {
     return current !== null && current.tenantId === original.tenantId &&
@@ -59,7 +61,8 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   app.use('/api', (request, response, next) => {
     response.set('Cache-Control', 'no-store');
     const principal = authenticate(request);
-    if (!principal || !sameSession(principal, reauthenticate(request))) {
+    const recoveryBootstrap = beginRecovery && (request.path === '/item' || request.path === '/recovery-validation');
+    if (!principal || (!recoveryBootstrap && !sameSession(principal, reauthenticate(request)))) {
       response.sendStatus(401);
       return;
     }
@@ -69,12 +72,13 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
 
   app.post('/api/recovery-validation', async (request, response) => {
     const original: Principal = response.locals.principal;
+    const { itemId, itemVersion, startup } = record(request.body);
     const fresh = reauthenticate(request);
-    if (!sameSession(original, fresh) || !qualifiedProfile(request, original)) {
+    const needsExchange = startup === true && beginRecovery;
+    if ((!needsExchange && !sameSession(original, fresh)) || !qualifiedProfile(request, original)) {
       response.sendStatus(403);
       return;
     }
-    const { itemId, itemVersion } = record(request.body);
     if (!textField(itemId) || !positiveInteger(itemVersion)) {
       response.sendStatus(400);
       return;
@@ -83,12 +87,17 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       `SELECT 1 ${assignedItem} AND item.id = $3 AND item.revision = $4`,
       [original.tenantId, original.userId, itemId, itemVersion],
     );
-    if (!rowCount || !sameSession(original, reauthenticate(request))) {
+    if (!rowCount || !await verifyTarget(request)) {
+      response.sendStatus(403);
+      return;
+    }
+    const recoveryKey = needsExchange ? await beginRecovery(request) : undefined;
+    if (needsExchange ? !recoveryKey : !sameSession(original, reauthenticate(request))) {
       response.sendStatus(403);
       return;
     }
     response.json({ itemId, itemVersion, scope: JSON.stringify([original.tenantId, original.userId]),
-      authenticatedAt: original.authenticatedAt });
+      authenticatedAt: original.authenticatedAt, recoveryKey });
   });
 
   app.get('/api/item', async (request, response) => {
@@ -103,7 +112,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(404);
       return;
     }
-    if (!sameSession(principal, reauthenticate(request))) {
+    if (!beginRecovery && !sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }
@@ -132,7 +141,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       DO UPDATE SET item_revision = EXCLUDED.item_revision
       RETURNING receipt
     `, [tenantId, userId, itemId, itemVersion]);
-      const current = sameSession(principal, reauthenticate(request));
+      const current = await verifyTarget(request) && sameSession(principal, reauthenticate(request));
       if (!rows[0] || !current) {
         await db.query('ROLLBACK');
         response.sendStatus(current ? 409 : 401);
@@ -207,7 +216,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         response.sendStatus(409);
         return;
       }
-      if (!sameSession(principal, reauthenticate(request))) {
+      if (!await verifyTarget(request) || !sameSession(principal, reauthenticate(request))) {
         await db.query('ROLLBACK');
         response.sendStatus(401);
         return;
@@ -233,7 +242,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         AND saved.state->'itemVersion' = to_jsonb(item.revision))
       ORDER BY saved.source
     `, [tenantId, userId]);
-    if (!sameSession(principal, reauthenticate(request))) {
+    if (!await verifyTarget(request) || !sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }
@@ -261,7 +270,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(404);
       return;
     }
-    if (!sameSession(principal, reauthenticate(request))) {
+    if (!await verifyTarget(request) || !sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }

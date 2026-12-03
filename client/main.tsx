@@ -29,6 +29,11 @@ function localKey(item: Item) {
   return JSON.stringify([item.scope, item.id]);
 }
 
+let recoveryKey: string | undefined;
+function recoveryHeaders() {
+  return recoveryKey ? { 'x-spectov-recovery-key': recoveryKey } : undefined;
+}
+
 async function protectedJson(response: Response) {
   if (response.status === 401 || response.status === 403) lockWork();
   if (!response.ok) throw new Error('Request failed');
@@ -40,22 +45,23 @@ async function protectedJson(response: Response) {
 async function sendJson(url: string, method: string, data: unknown) {
   requireLease();
   const response = await fetch(url, {
-    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    method, headers: { ...recoveryHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
   return protectedJson(response);
 }
 
 async function receiveJson(url: string) {
   requireLease();
-  const response = await fetch(url);
+  const response = await fetch(url, { headers: recoveryHeaders() });
   return protectedJson(response);
 }
 
-async function validateRecovery(item: Item, signal?: AbortSignal, allowOffline = false) {
+async function validateRecovery(item: Item, options: { signal?: AbortSignal; allowOffline?: boolean; startup?: boolean } = {}) {
+  const { signal, allowOffline, startup = false } = options;
   const response = await fetch('/api/recovery-validation', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ itemId: item.id, itemVersion: item.revision }),
+    headers: { ...recoveryHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId: item.id, itemVersion: item.revision, startup }),
     signal,
   }).catch(error => {
     if (!allowOffline || !(error instanceof TypeError)) throw error;
@@ -75,6 +81,7 @@ async function validateRecovery(item: Item, signal?: AbortSignal, allowOffline =
     lockWork();
     throw new Error(lockedMessage);
   }
+  if (startup && !signal?.aborted && typeof result.recoveryKey === 'string') recoveryKey = result.recoveryKey;
 }
 
 function App() {
@@ -90,6 +97,7 @@ function App() {
       active = false;
       cancelled = true;
       recovery.abort();
+      recoveryKey = undefined;
       document.documentElement.dataset.protected = 'locked';
       setLoaded(undefined);
       setError(lockedMessage);
@@ -126,7 +134,7 @@ function App() {
       .then(async item => {
         if (!item || cancelled) return;
         try {
-          await validateRecovery(item, recovery.signal);
+          await validateRecovery(item, { signal: recovery.signal, startup: true });
         } catch {
           if (!cancelled) locked();
           return;
@@ -270,7 +278,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
         const localParent = await readForkParent(key, item, parent);
         if (!localParent) break; // The existing server parent check handles synced parents.
         requireLease();
-        const available = await fetch(`/api/checkpoints/${parent.source}/${parent.generation}`);
+        const available = await fetch(`/api/checkpoints/${parent.source}/${parent.generation}`, { headers: recoveryHeaders() });
         if (available.ok) break;
         if (available.status !== 404) throw new Error('Could not verify fork parent');
         prerequisites.push(localParent);
@@ -301,7 +309,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      await validateRecovery(item, undefined, true);
+      await validateRecovery(item, { allowOffline: true });
       const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item);
       try {
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
@@ -335,7 +343,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      await validateRecovery(item, undefined, true);
+      await validateRecovery(item, { allowOffline: true });
       const latest = await readCheckpoint(view.slot, item);
       const claimed = await claimCheckpoint(latest, item, token, true);
       if (claimed.claim?.token !== token) throw new StaleCheckpointError();
@@ -355,7 +363,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      await validateRecovery(item, undefined, fromDevice);
+      await validateRecovery(item, { allowOffline: fromDevice });
       await verifyCheckpoint(view, token);
       if (fromDevice) {
         const selected = await readCheckpoint([key, choice.source], item);

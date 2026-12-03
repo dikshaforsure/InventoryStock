@@ -1,6 +1,7 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
 
 const origin = 'http://127.0.0.1:4173';
@@ -54,6 +55,21 @@ export function physicalAuthority(token, edge, matchesTarget, authenticatedAt, c
   };
 }
 
+export function physicalRecovery(checkRecoveryCredential) {
+  let recoveryKey;
+  return {
+    async beginRecovery(request) {
+      if (recoveryKey || !checkRecoveryCredential(request)) return null;
+      recoveryKey = randomUUID();
+      return recoveryKey;
+    },
+    reauthenticate(request) {
+      return recoveryKey && request.get('x-spectov-recovery-key') === recoveryKey
+        ? checkRecoveryCredential(request) : null;
+    },
+  };
+}
+
 export async function enrollPhysical(target, approvedDigest) {
   if (target.digest !== approvedDigest) throw new Error('Qualified target fingerprint mismatch');
   const token = randomUUID();
@@ -70,7 +86,27 @@ export async function enrollPhysical(target, approvedDigest) {
   } finally {
     await context.close();
   }
-  const authenticate = physicalAuthority(token, target.edge, () => physicalTarget().digest === approvedDigest, issued);
-  const reauthenticate = physicalAuthority(recoveryToken, target.edge, () => true, issued, recoveryCookie);
-  return { authenticate, reauthenticate };
+  const matchesTarget = () => physicalTarget().digest === approvedDigest;
+  const checkEnrollment = physicalAuthority(token, target.edge, matchesTarget, issued);
+  const checkEnrollmentCookie = physicalAuthority(token, target.edge, () => true, issued);
+  const checkRecoveryCredential = physicalAuthority(recoveryToken, target.edge, () => true, issued, recoveryCookie);
+  return {
+    ...physicalRecovery(checkRecoveryCredential),
+    authenticate(request) {
+      if (request.originalUrl === '/api/recovery-validation' && request.method === 'POST') {
+        return checkEnrollmentCookie(request);
+      }
+      return checkEnrollment(request);
+    },
+    async verifyTarget(request) {
+      try {
+        const { stdout } = await promisify(execFile)(process.execPath,
+          ['--input-type=module', '-e', "import { physicalTarget } from './tests/physical-fixture.mjs'; console.log(physicalTarget().digest);"],
+          { encoding: 'utf8', timeout: 4500, windowsHide: true });
+        return stdout.trim() === approvedDigest && Boolean(checkEnrollmentCookie(request));
+      } catch {
+        return false;
+      }
+    },
+  };
 }

@@ -223,3 +223,17 @@ test('H2-E preserves a stale active draft and opens its eligible sibling only wh
     await expect(loose(page)).toHaveCount(0);
     expect(await storedHeads(page)).toEqual(baseline);
   });
+
+test('H2-E a protected picker denial after validation locks the live editor', async ({ page }) => {
+  await page.goto('/');
+  await confirm(page, '06');
+  const baseline = await storedHeads(page);
+  await page.route('**/api/checkpoints', route => route.fulfill({ status: 403 }));
+  const validation = page.waitForResponse(response =>
+    response.url().endsWith('/api/recovery-validation') && response.ok());
+  await page.getByRole('button', { name: 'Find drafts' }).click();
+  await validation;
+  await expect(page.getByRole('alert')).toHaveText(/Saved work is retained/);
+  await expect(page.getByRole('list', { name: 'Drafts' })).toHaveCount(0);
+  expect(await storedHeads(page)).toEqual(baseline);
+});

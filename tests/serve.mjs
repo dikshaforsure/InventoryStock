@@ -21,15 +21,17 @@ if (args.length === 1 && args[0] === '--identify-physical') {
   }
   let authenticate = reauthenticateFixture;
   let reauthenticate = reauthenticateFixture;
+  let beginRecovery;
+  let verifyTarget;
   if (physical) {
     const target = physicalTarget();
-    ({ authenticate, reauthenticate } = await enrollPhysical(target, args[1]));
+    ({ authenticate, reauthenticate, beginRecovery, verifyTarget } = await enrollPhysical(target, args[1]));
     app.use((_request, response, next) => {
       response.set('Accept-CH', 'Sec-CH-UA-Full-Version-List');
       next();
     });
     console.log(`In PowerShell run: & "${target.executable}" --user-data-dir="${target.profile}" http://127.0.0.1:4173/`);
   }
-  app.use(createApp(pool, authenticate, () => model || physical, reauthenticate));
+  app.use(createApp(pool, authenticate, () => model || physical, reauthenticate, beginRecovery, verifyTarget));
   app.listen(4173, '127.0.0.1');
 }

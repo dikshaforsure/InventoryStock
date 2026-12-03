@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { physicalAuthority } from './physical-fixture.mjs';
+import { physicalAuthority, physicalRecovery } from './physical-fixture.mjs';
 
 test('physical fixture binds the original grant to its profile, origin, Edge build and qualified target', () => {
   const headers = {
@@ -21,4 +21,19 @@ test('physical fixture binds the original grant to its profile, origin, Edge bui
   ]) assert.equal(authorize(request({ ...headers, ...invalid })), null);
   for (const check of [() => false, () => { throw Error('inventory unavailable'); }])
     assert.equal(physicalAuthority('secret', '150.1.2.3', check, issued)(request(headers)), null);
+});
+
+test('physical recovery consumes its credential and requires the in-memory page key afterward', async () => {
+  const principal = { tenantId: 'north', userId: 'counter', authenticatedAt: Date.now() };
+  const exchange = physicalRecovery(request => request.get('cookie') === 'provisioned' ? principal : null);
+  const request = ({ cookie, key } = {}) => ({ get: name => name === 'cookie' ? cookie : key });
+  const provisioned = request({ cookie: 'provisioned' });
+  assert.equal(await exchange.beginRecovery(request()), null);
+  assert.equal(exchange.reauthenticate(provisioned), null);
+  const key = await exchange.beginRecovery(provisioned);
+  assert.equal(typeof key, 'string');
+  assert.equal(await exchange.beginRecovery(provisioned), null);
+  assert.equal(exchange.reauthenticate(provisioned), null);
+  assert.equal(exchange.reauthenticate(request({ key })), null);
+  assert.deepEqual(exchange.reauthenticate(request({ cookie: 'provisioned', key })), principal);
 });
