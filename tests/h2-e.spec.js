@@ -247,7 +247,19 @@ test('H2-E physical-style item route releases data only after the fresh exchange
   const authenticate = request => request.get('x-enrolled-fixture') === 'dedicated' ? principal : null;
   const recovery = physicalRecovery(request => request.get('x-recovery-fixture') === 'fresh' ? principal : null);
   let verified = true;
-  const server = createApp(db, authenticate, () => true, recovery.reauthenticate, recovery.beginRecovery,
+  let holdItem;
+  let receivedItem;
+  const observedPool = {
+    async query(...args) {
+      const result = await db.query(...args);
+      if (holdItem) {
+        receivedItem();
+        await holdItem;
+      }
+      return result;
+    },
+  };
+  const server = createApp(observedPool, authenticate, () => true, recovery.reauthenticate, recovery.beginRecovery,
     async () => verified).listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
@@ -261,6 +273,19 @@ test('H2-E physical-style item route releases data only after the fresh exchange
     expect((await exchange({ 'x-enrolled-fixture': 'dedicated' })).status).toBe(403);
     verified = false;
     expect((await exchange(enrolled)).status).toBe(403);
+    verified = true;
+
+    let release;
+    holdItem = new Promise(resolve => { release = resolve; });
+    const held = new Promise(resolve => { receivedItem = resolve; });
+    const pending = exchange(enrolled);
+    await held;
+    verified = false;
+    release();
+    const denied = await pending;
+    holdItem = undefined;
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).not.toMatch(/Training cones|lease|recoveryKey/);
     verified = true;
 
     const accepted = await exchange(enrolled);

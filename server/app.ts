@@ -100,12 +100,8 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
 
   if (beginRecovery) app.post('/api/recovery-exchange', async (request, response) => {
     const principal: Principal = response.locals.principal;
-    if (!qualifiedProfile(request, principal) || !await verifyTarget(request)) {
-      response.sendStatus(403);
-      return;
-    }
     const item = await assignedRow(principal);
-    if (!item) {
+    if (!item || !qualifiedProfile(request, principal) || !await verifyTarget(request)) {
       response.sendStatus(403);
       return;
     }
