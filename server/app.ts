@@ -8,7 +8,7 @@ const assignedItem = `
   FROM stocktake_item AS item
   JOIN count_assignment AS assignment ON assignment.item_id = item.id
   WHERE assignment.tenant_id = $1 AND assignment.user_id = $2
-    AND assignment.can_count AND item.stocktake_open
+    AND assignment.assignment_active AND assignment.can_count AND item.stocktake_open
 `;
 
 function record(value: unknown): Record<string, unknown> {
@@ -59,7 +59,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   app.use('/api', (request, response, next) => {
     response.set('Cache-Control', 'no-store');
     const principal = authenticate(request);
-    if (!principal) {
+    if (!principal || !sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }
@@ -103,7 +103,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(404);
       return;
     }
-    if (!sameSession(principal, authenticate(request))) {
+    if (!sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }
@@ -114,13 +114,17 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   });
 
   app.post('/api/item-ack', async (request, response) => {
-    const { tenantId, userId }: Principal = response.locals.principal;
+    const principal: Principal = response.locals.principal;
+    const { tenantId, userId } = principal;
     const { itemId, itemVersion } = record(request.body);
     if (!textField(itemId) || !positiveInteger(itemVersion)) {
       response.sendStatus(400);
       return;
     }
-    const { rows } = await pool.query(`
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const { rows } = await db.query(`
       INSERT INTO item_acknowledgment (tenant_id, user_id, item_id, item_revision)
       SELECT $1, $2, item.id, item.revision
       ${assignedItem} AND item.id = $3 AND item.revision = $4
@@ -128,11 +132,20 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       DO UPDATE SET item_revision = EXCLUDED.item_revision
       RETURNING receipt
     `, [tenantId, userId, itemId, itemVersion]);
-    if (!rows[0]) {
-      response.sendStatus(409);
-      return;
+      const current = sameSession(principal, reauthenticate(request));
+      if (!rows[0] || !current) {
+        await db.query('ROLLBACK');
+        response.sendStatus(current ? 409 : 401);
+        return;
+      }
+      await db.query('COMMIT');
+      response.json(rows[0]);
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    } finally {
+      db.release();
     }
-    response.json(rows[0]);
   });
 
   app.put('/api/checkpoints', async (request, response) => {
@@ -147,7 +160,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
-      if (!sameSession(principal, authenticate(request))) {
+      if (!sameSession(principal, reauthenticate(request))) {
         await db.query('ROLLBACK');
         response.sendStatus(401);
         return;
@@ -194,7 +207,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         response.sendStatus(409);
         return;
       }
-      if (!sameSession(principal, authenticate(request))) {
+      if (!sameSession(principal, reauthenticate(request))) {
         await db.query('ROLLBACK');
         response.sendStatus(401);
         return;
@@ -220,7 +233,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         AND saved.state->'itemVersion' = to_jsonb(item.revision))
       ORDER BY saved.source
     `, [tenantId, userId]);
-    if (!sameSession(principal, authenticate(request))) {
+    if (!sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }
@@ -248,7 +261,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(404);
       return;
     }
-    if (!sameSession(principal, authenticate(request))) {
+    if (!sameSession(principal, reauthenticate(request))) {
       response.sendStatus(401);
       return;
     }

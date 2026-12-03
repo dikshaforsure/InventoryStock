@@ -6,6 +6,7 @@ import { chromium } from '@playwright/test';
 const origin = 'http://127.0.0.1:4173';
 const profile = resolve('.local', 'h2d-physical-edge');
 const cookie = 'spectov_h2d_physical';
+const recoveryCookie = 'spectov_physical_recovery';
 
 function run(command, args) {
   return execFileSync(command, args, { encoding: 'utf8', windowsHide: true }).trim();
@@ -40,12 +41,12 @@ export function physicalTarget() {
   return { digest, revision, profile, edge: hardware.edge, executable: hardware.executable };
 }
 
-export function physicalAuthority(token, edge, matchesTarget, authenticatedAt) {
+export function physicalAuthority(token, edge, matchesTarget, authenticatedAt, cookieName = cookie) {
   return request => {
     const versions = request.get('sec-ch-ua-full-version-list') || '';
     if (Date.now() >= authenticatedAt + 86400000 || request.get('host') !== '127.0.0.1:4173' ||
         !versions.split(',').some(part => part.trim() === `"Microsoft Edge";v="${edge}"`) ||
-        !(request.get('cookie') || '').split(';').some(part => part.trim() === `${cookie}=${token}`)) return null;
+        !(request.get('cookie') || '').split(';').some(part => part.trim() === `${cookieName}=${token}`)) return null;
     try {
       if (matchesTarget()) return { tenantId: 'north', userId: 'counter', authenticatedAt };
     } catch { /* Unavailable inventory locks the fixture. */ }
@@ -56,13 +57,20 @@ export function physicalAuthority(token, edge, matchesTarget, authenticatedAt) {
 export async function enrollPhysical(target, approvedDigest) {
   if (target.digest !== approvedDigest) throw new Error('Qualified target fingerprint mismatch');
   const token = randomUUID();
+  const recoveryToken = randomUUID();
   const issued = Date.now();
   const context = await chromium.launchPersistentContext(profile, { executablePath: target.executable, headless: false });
   try {
-    await context.addCookies([{ name: cookie, value: token, domain: '127.0.0.1', path: '/api',
-      httpOnly: true, sameSite: 'Strict', expires: Math.floor(issued / 1000) + 86400 }]);
+    const credential = { domain: '127.0.0.1', path: '/api', httpOnly: true,
+      sameSite: 'Strict', expires: Math.floor(issued / 1000) + 86400 };
+    await context.addCookies([
+      { ...credential, name: cookie, value: token },
+      { ...credential, name: recoveryCookie, value: recoveryToken },
+    ]);
   } finally {
     await context.close();
   }
-  return physicalAuthority(token, target.edge, () => physicalTarget().digest === approvedDigest, issued);
+  const authenticate = physicalAuthority(token, target.edge, () => physicalTarget().digest === approvedDigest, issued);
+  const reauthenticate = physicalAuthority(recoveryToken, target.edge, () => true, issued, recoveryCookie);
+  return { authenticate, reauthenticate };
 }

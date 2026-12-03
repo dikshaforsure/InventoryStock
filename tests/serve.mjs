@@ -23,13 +23,7 @@ if (args.length === 1 && args[0] === '--identify-physical') {
   let reauthenticate = reauthenticateFixture;
   if (physical) {
     const target = physicalTarget();
-    const checkTarget = await enrollPhysical(target, args[1]);
-    const requestPrincipals = new WeakMap();
-    authenticate = request => {
-      if (!requestPrincipals.has(request)) requestPrincipals.set(request, checkTarget(request));
-      return requestPrincipals.get(request);
-    };
-    reauthenticate = authenticate;
+    ({ authenticate, reauthenticate } = await enrollPhysical(target, args[1]));
     app.use((_request, response, next) => {
       response.set('Accept-CH', 'Sec-CH-UA-Full-Version-List');
       next();

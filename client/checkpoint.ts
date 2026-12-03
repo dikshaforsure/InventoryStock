@@ -80,6 +80,8 @@ export class IncompatibleCheckpointError extends Error {
   }
 }
 
+class StaleItemRevisionError extends IncompatibleCheckpointError {}
+
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -165,7 +167,7 @@ function decodeSlot(slot: CheckpointSlot, item: ItemRevision, raw: unknown, clai
     if (!isCheckpoint(raw, item.id) || (Array.isArray(slot) && raw.source !== slot[1])) {
       throw new Error('Invalid stored checkpoint');
     }
-    if (raw.itemVersion !== item.revision) throw new IncompatibleCheckpointError();
+    if (raw.itemVersion !== item.revision) throw new StaleItemRevisionError();
     head = { ...raw, parent: raw.parent ?? null };
   }
   if (claim === undefined) return { slot, head };
@@ -216,6 +218,18 @@ export async function readCheckpoint(
   slot: CheckpointSlot, item: ItemRevision,
 ): Promise<CheckpointView> {
   return readSlot(slot, 'readonly', (head, claim) => decodeSlot(slot, item, head, claim));
+}
+
+export async function readRecoveryCheckpoint(key: string, item: ItemRevision) {
+  const revisionKey = JSON.stringify([key, item.revision]);
+  const revisionView = await readCheckpoint(revisionKey, item);
+  if (revisionView.head || revisionView.claim) return revisionView;
+  try {
+    return await readCheckpoint(key, item);
+  } catch (error) {
+    if (!(error instanceof StaleItemRevisionError)) throw error;
+    return revisionView;
+  }
 }
 
 export async function claimCheckpoint(

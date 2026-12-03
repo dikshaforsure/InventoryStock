@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   activateArchivedCheckpoint, claimCheckpoint, getEditorToken, IncompatibleCheckpointError,
-  publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
+  publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent, readRecoveryCheckpoint,
   StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode,
 } from './checkpoint';
@@ -51,13 +51,20 @@ async function receiveJson(url: string) {
   return protectedJson(response);
 }
 
-async function validateRecovery(item: Item, signal?: AbortSignal) {
+async function validateRecovery(item: Item, signal?: AbortSignal, allowOffline = false) {
   const response = await fetch('/api/recovery-validation', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ itemId: item.id, itemVersion: item.revision }),
     signal,
+  }).catch(error => {
+    if (!allowOffline || !(error instanceof TypeError)) throw error;
+    return null;
   });
+  if (!response) {
+    requireLease();
+    return;
+  }
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) lockWork();
     throw new Error(lockedMessage);
@@ -108,7 +115,7 @@ function App() {
     const timer = window.setInterval(check, 500);
     fetch('/api/item', { cache: 'no-store' })
       .catch(() => {
-        setError(lockedMessage);
+        if (!cancelled) setError(lockedMessage);
         return null;
       })
       .then(response => {
@@ -128,14 +135,16 @@ function App() {
         beginLease(start, item.lease, locked);
         active = true;
         visibility();
-        let view = await readCheckpoint(localKey(item), item);
+        let view = await readRecoveryCheckpoint(localKey(item), item);
         const token = await getEditorToken();
         if (token) view = await claimCheckpoint(view, item, token).catch(() => view);
         requireLease();
         if (!cancelled) setLoaded({ item, view, token });
       })
-      .catch(error => setError(error instanceof IncompatibleCheckpointError
-        || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.'));
+      .catch(error => {
+        if (!cancelled) setError(error instanceof IncompatibleCheckpointError
+          || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.');
+      });
     return () => {
       cancelled = true;
       recovery.abort();
@@ -292,6 +301,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
+      await validateRecovery(item, undefined, true);
       const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item);
       try {
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
@@ -325,6 +335,7 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
+      await validateRecovery(item, undefined, true);
       const latest = await readCheckpoint(view.slot, item);
       const claimed = await claimCheckpoint(latest, item, token, true);
       if (claimed.claim?.token !== token) throw new StaleCheckpointError();
@@ -344,10 +355,11 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
+      await validateRecovery(item, undefined, fromDevice);
       await verifyCheckpoint(view, token);
       if (fromDevice) {
         const selected = await readCheckpoint([key, choice.source], item);
-        if (selected.claim || Array.isArray(view.slot)) {
+        if (selected.claim || view.slot !== key) {
           if (selected.head?.source !== choice.source || selected.head.generation !== choice.generation) {
             throw new StaleCheckpointError();
           }

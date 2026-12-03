@@ -3,6 +3,7 @@ const recoveryHeader = 'x-spectov-test-reauthentication';
 
 const principals = {
   a: { tenantId: 'north', userId: 'counter' },
+  b: { tenantId: 'north', userId: 'counter' },
   recovery: { tenantId: 'north', userId: 'counter' },
   otherUser: { tenantId: 'north', userId: 'another-counter' },
   otherTenant: { tenantId: 'south', userId: 'counter' },

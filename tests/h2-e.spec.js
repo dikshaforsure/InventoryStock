@@ -58,7 +58,7 @@ test('H2-E restores the second offline generation only after fresh validation an
       await confirm(editor, '04');
       const confirmed = await storedHeads(editor, true);
 
-      b = await launch(info.outputPath('b'));
+      b = await launch(info.outputPath('b'), { extraHTTPHeaders: fixtureHeaders('b') });
       const other = await b.newPage();
       await other.goto('/');
       await other.getByRole('button', { name: 'Find drafts' }).click();
@@ -119,6 +119,8 @@ test('H2-E changed stocktake, capability or item revision denies recovery and pr
           "UPDATE stocktake_item SET stocktake_open=true WHERE id='fixture-item'"],
         ["UPDATE count_assignment SET can_count=false WHERE tenant_id='north' AND user_id='counter'",
           "UPDATE count_assignment SET can_count=true WHERE tenant_id='north' AND user_id='counter'"],
+        ["UPDATE count_assignment SET assignment_active=false WHERE tenant_id='north' AND user_id='counter'",
+          "UPDATE count_assignment SET assignment_active=true WHERE tenant_id='north' AND user_id='counter'"],
         ["UPDATE stocktake_item SET revision=2 WHERE id='fixture-item'",
           "UPDATE stocktake_item SET revision=1 WHERE id='fixture-item'"],
       ]) {
@@ -179,3 +181,45 @@ test('H2-E a late successful recovery response cannot unlock an invalidated page
   await expect(loose(page)).toHaveCount(0);
   expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
 });
+
+test('H2-E preserves a stale active draft and opens its eligible sibling only while authorized',
+  async ({ page, context }) => {
+    await page.goto('/');
+    await confirm(page, '06');
+    const sibling = await page.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('spectov-checkpoints');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('heads', 'readwrite');
+        const store = tx.objectStore('heads');
+        const all = store.openCursor();
+        const source = crypto.randomUUID();
+        all.onsuccess = () => {
+          const current = all.result;
+          store.add({ ...current.value, source }, [current.key, source]);
+          current.update({ ...current.value, itemVersion: 2, loose: '09' });
+        };
+        tx.oncomplete = () => { db.close(); resolve(source); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    }));
+    const baseline = await storedHeads(page);
+    const picker = () => page.getByRole('button', { name: 'Find drafts' }).click();
+    const eligible = () => page.getByRole('button', { name: `Open local draft ${sibling.slice(0, 8)} · save 1` });
+    await page.reload();
+    await expect(loose(page)).toHaveValue('');
+    await picker();
+    await eligible().click();
+    await expect(loose(page)).toHaveValue('06');
+    expect(await storedHeads(page)).toEqual(baseline);
+
+    await page.reload();
+    await picker();
+    await expect(eligible()).toBeVisible();
+    await context.setExtraHTTPHeaders(fixtureHeaders('otherTenant'));
+    await eligible().click();
+    await expect(page.getByRole('alert')).toHaveText(/Saved work is retained/);
+    await expect(loose(page)).toHaveCount(0);
+    expect(await storedHeads(page)).toEqual(baseline);
+  });
