@@ -13,6 +13,7 @@
 | D-09 | Approved | Implementation plan approval | Project owner approved on December 3, 2026, for exact PLAN.md SHA-256 82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07. Scope includes the phases, dependencies, H1-A through H1-E, H1-01 stop/go milestone and H6 demonstration sequence. | — |
 | D-10 | Approved | Authorize H1 implementation | The project owner authorized Codex on December 3, 2026 to proceed sequentially from H1-A through H1-E, subject to the required evidence for each task, then stop at H1-01. All five final proofs must use one candidate revision. D-03 applies. Bound to exact SPEC.md SHA-256 `8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3` and PLAN.md SHA-256 `82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07`. Both files must remain byte-for-byte unchanged. H2 and later work, deployment, and publication require separate authorization. | — |
 | D-11 | Open | Accept the demonstration candidate? | Review evidence, device envelope, and residual risks before public use. | H6-01 |
+| D-12 | Approved | Authorize H2-01 only | On December 3, 2026, the project owner authorized Codex to implement and verify H2-01 only at the exact D-08 SPEC.md and D-09 PLAN.md fingerprints. D-04 applies. The owner requires the H1 regression suite, deterministic revision-bound evidence, independent read-only review, and a stop for owner review. D-02, D-05, D-06, and D-07 remain deferred. | — |
 
 ## D-04 Offline lease rights and duration
 
@@ -21,4 +22,12 @@ The project owner approved D-04 on December 3, 2026, at repository revision 7b4b
 - **While valid.** A previously authenticated and authorized user-device profile has a 24-hour offline lease. It may read cached authorized information, create and edit private drafts, save drafts locally, and queue explicit Record Count commands for later synchronization. Setup, assignment changes, conflict resolution, and review require an online connection. The server determines expiry. Client activity and unverified device clocks cannot extend the lease.
 - **On expiry.** Block further offline mutations and cached business-data access until online reauthentication succeeds. Preserve all pending drafts and commands locally, including their original operation IDs, payloads, and provenance. Keep work locked and clearly tell the user it is retained pending reauthentication. Never silently delete, overwrite, discard, or automatically upload pending work.
 - **On reconnection.** Require online reauthentication and server-side revalidation of identity, session, tenant, assignment, stocktake status, and current authorization before synchronization. Resume only eligible pending work. Preserve unauthorized, revoked, and stale work for explicit handling. Current permissions always apply.
-- **Remaining decisions.** D-05 governs sign-out, deletion, and retention. D-06 governs command expiry, receipts, idempotency, and retries. Both decisions remain deferred. D-04 resolves only the lease policy. H2-01 implementation requires separate project-owner authorization.
+- **Remaining decisions.** D-05 governs sign-out, deletion, and retention. D-06 governs command expiry, receipts, idempotency, and retries. Both decisions remain deferred. D-12 records the separate H2-01 implementation authorization.
+
+## D-12 H2-01 implementation authorization
+
+The project owner authorized Codex on December 3, 2026. Verified entry revision: `2faa7ecec2857bcd8169c878e3be0ebef9bfa8b5`.
+
+- SPEC.md SHA-256 `8c3715282ed52fc45f3c80bf962173ef69cc9db9cad3a7744be9a02f6f84a8c3`
+- PLAN.md SHA-256 `82ded35b04cb3b6f9d7592981ed05739742472e40378cb33abd09f8948a17c07`
+- Scope includes FR-04, FR-05, FR-06, NFR-01, NFR-03 and AC-04, AC-05, AC-06, AC-11, AC-13. Apply D-04 and preserve both approved documents byte for byte. The owner requires separate approval for changes to architecture, security, retention, or scope. Authorization ends at H2-01 and excludes later milestones, deployment, and publication.

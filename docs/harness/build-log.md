@@ -181,3 +181,11 @@ This documentation candidate is unstaged. The audit checks the exact three-file 
 | docs/harness/checkpoint.md | 275bc0b843f436889eafcd394677921090205e73ef901da3be55fcb3c4bfc0d7 | 8e9a8572546ab2159e110fb86a9f09efc75ed03c3ad217941f9a6abf83658ced |
 | docs/harness/decisions.md | 69b1e4a510d6025a67d61d254bb612243cf393dba755c120e59e4f6095f9a158 | 3fa0394efc66647dbd63c48fc219decb41d6c8fc1e8b1f28758dbb5a91e66580 |
 | docs/harness/evaluation-policy.md | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 | 6933d6f22a7c3b3c7790e17cf6074ac8ab7b8ad89cd6e730b26df6a65255ccd9 |
+
+## H2-01 · HUMAN_DECISION_REQUIRED
+
+On December 3, 2026, the project owner granted [D-12](decisions.md#d-12-h2-01-implementation-authorization). Entry was clean in E:\SpectoV on main at `2faa7ecec2857bcd8169c878e3be0ebef9bfa8b5`. Local origin/main and GitHub live main matched. The exact working-tree SPEC.md and PLAN.md SHA-256 values matched D-08 and D-09 before edits.
+
+AC-05 and the H2-01 termination gate require the warmed profile to reopen offline after the browser process has exited. D-04 requires expiry based on a server-authoritative 24-hour deadline and prohibits extension by an unverified device clock. The server can issue the deadline. Checking it offline after a restart still needs trusted elapsed time. A browser monotonic clock covers one browser execution, and a timestamp stored in IndexedDB cannot establish how much time passed while the browser was closed. See [W3C High Resolution Time, Clocks](https://www.w3.org/TR/hr-time-3/#sec-clocks).
+
+The owner needs to approve a trusted time source and supported environment for offline restart, or explicitly revise the guarantee. Locking on every offline restart would prevent the current AC-05 recovery proof. Accepting a normal system clock on restart would make local expiry dependent on an unverified clock. No product candidate or new executable proof was produced. H1-01 remains the last verified milestone.
