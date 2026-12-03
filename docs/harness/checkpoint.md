@@ -34,3 +34,9 @@ This is the historical D-14 status. The later H2-A exact-SHA PASS receipt and D-
 ## Current H3 checkpoint
 
 H3-01 authorized on h3-record-count at 1c5aad5868e0c93d19f865ae9f66728f3393f1f9. Codex owns product changes. See the H3 decisions above the next implementation gate in the decision register. H3-02 requires independent H3-01 PASS.
+
+### H3-01 qualification checkpoint
+
+Product candidate c2eb54ba36ff231d1bbc6651fbdb678cb6677b8b on h3-record-count. Focused and external proof passed. Inspect the final full-suite receipt before its disposition. Physical fixture preflight requires restoring AC power to match the accepted H2 envelope. Qualify the candidate's offline queue, locked Edge reopen, exact recovery and explicit delivery, then obtain the separate H3-01 disposition. H3-02 requires H3-01 PASS.
+
+Independent exact-SHA automated verification complete. Full Edge 34/34, focused Edge 1/1 and unit 5/5. H3-01 final acceptance is pending candidate-bound physical evidence and independent disposition. Local physical runner is work/run-physical-h301.ps1 in the Codex workspace.

@@ -424,3 +424,12 @@ On December 3, 2026, the project owner explicitly accepted the frozen integratio
 ## H3 entry
 
 Fresh isolated product checkout at the accepted H2 SHA matched the approved raw SPEC and PLAN digests. Owner authorized sequential H3-01 and H3-02 with separate testing and independent review.
+
+### H3-01 candidate attempts
+
+- Initial candidate 37dcbdf3e21790e147c046fdf8a6c7181ec4a851 received independent RETRYABLE_FAILURE. Successive recordings could accumulate dependencies that blocked revision advancement. An expired command could incorrectly allow a replacement while its outcome remained unknown.
+- Repair 4cd3f7596ad6fe9040bec653602af91a697f3a0e scopes each queued generation to its operation and selected parent, and blocks replacement when the prior outcome is still inconclusive. Focused Edge and independent API and IndexedDB checks passed. The full suite's 33 legacy cases passed. Its H3 case failed on a global private-head count because the preceding legacy cases left 10 valid heads.
+- Candidate c2eb54ba36ff231d1bbc6651fbdb678cb6677b8b scopes the assertion to the attempted generation. Fresh focused Edge passed with 2 observations, 2 journal changes and 2 receipts. Independent external proof passed duplicate and changed-payload cases, authorization isolation, deadline crossing, snapshot/write ordering, aborted queue, forced Edge termination, locked offline reopen, exact queue recovery without delivery and aborted shared apply. Exact evidence is in the local work/test-proof/h301r2/proof directory.
+- Physical qualification preflight compared the exact candidate with the accepted H2 clock-target inputs. The clock, probe and dependency lockfile are unchanged. The current device is on battery, while the accepted configuration is on AC. The power plan and sleep-state inventory match. Physical queue qualification and final independent disposition must be recorded before authorizing H3-02.
+
+Independent exact-candidate executable result for c2eb54ba36ff231d1bbc6651fbdb678cb6677b8b. Build, 5/5 unit, 1/1 focused Edge and 34/34 unfiltered Edge passed. No skips, unexpected outcomes or flakes. Before and after 49-blob manifest SHA-256 8aca9755bbf0033db9ce3a1715b005384a59dc2dbb0208a503904393f43f2773. Full Playwright JSON SHA-256 48689b3927ce25ebcd4a34925f61ac33766da79340429cde9df4fb9018c7eb1e. Hash index SHA-256 2c44fbd44e917702e1bf65c8d8445f4f70c46d2fa1c88da4719b60ffbec3c027. New production routes returned 401 and no-store under fixture headers. The model evidence does not supply the outstanding enrolled physical check.
