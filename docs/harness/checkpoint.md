@@ -2,7 +2,8 @@
 
 | Field | Current value |
 |---|---|
-| Checkout and writer | E:\SpectoV on main. Local HEAD, origin/main and GitHub main matched at clean review entry 5f73be24182728bc319a03fc045971f224ef4a7a. Codex owns the documentation corrections. |
+| Checkout and writer | E:\SpectoV on main. Local HEAD, origin/main and GitHub main matched at clean handoff entry 5b40ffbdf79730160a9b44b5cfb2e3dc1eb15264. Codex is the writer for this documentation handoff. |
+| Historical documentation correction entry | 5f73be24182728bc319a03fc045971f224ef4a7a |
 | Historical D-13 documentation entry | 5773f85c40f290ce9128e0f812150c85060df2f6 |
 | Original pre-H0 baseline | b215f981ed4772d667952ad3eda2d3a94fb4247f |
 | Historical committed H0 audit base | 2123cd9c1e7657f21049d120e6d3d6d6abf12ee5 |
@@ -14,4 +15,4 @@
 | H2 status | H2-01 is historical. H2-A through H2-E and H2-02 await sequential authorization. No H2 implementation has started. |
 | Next action | Await explicit owner approval of the exact revised D-08 and D-09 fingerprints below. Consider H2-A separately under successor authorization. |
 
-Pending exact-document approvals. D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2. D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb. H1 acceptance remains bound to the recorded H1 candidate.
+Pending exact-document approvals for revision 5b40ffbdf79730160a9b44b5cfb2e3dc1eb15264. D-08 SPEC.md SHA-256 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2. D-09 PLAN.md SHA-256 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb. Both fingerprints are for exact LF working bytes that match the committed blobs. H1 acceptance remains bound to the recorded H1 candidate.

@@ -199,3 +199,16 @@ Candidate exact-byte SHA-256 for separate owner review:
 - PLAN.md `25c95b088975f3516f6e7a68d8a618f57b51908ec4095754dec9ef9b9f7c3f1f`
 
 Proposed successor authorization, awaiting the owner: authorize Codex for H2-A only against the two fingerprints above after their separate approval. Deliver and test the versioned static shell under the H2-A gate, run affected H1 regressions, record revision-bound evidence, obtain independent read-only review and stop. Protected caching, lease issuance and later tasks require their own authority. No product gate ran for this documentation revision.
+
+## December 3, 2026 final H2 documentation candidate handoff
+
+Verified a clean E:\SpectoV checkout on main. Local HEAD, origin/main and GitHub main matched at 5b40ffbdf79730160a9b44b5cfb2e3dc1eb15264, with zero divergence. The working files mirror the committed SPEC.md and PLAN.md blobs byte for byte. Both representations use LF line endings. The hashes below use the raw bytes without normalization.
+
+| Pending renewal | File | Exact SHA-256 |
+|---|---|---|
+| D-08 | SPEC.md | 4bb67873f493378f2a4ac6c1ba1dea334d1f91f4227fbd82ad5ad755569357f2 |
+| D-09 | PLAN.md | 268ee124d4ddc94d04be39498cfc9409e625ddfd73cf65e49b477951d30c12cb |
+
+The checkpoint already listed these fingerprints. This handoff binds them to the verified committed revision. The earlier D-13 candidate fingerprints above describe the superseded candidate at 5f73be24182728bc319a03fc045971f224ef4a7a and remain historical. SPEC.md and PLAN.md were frozen for owner review. H1-01 remains the last verified product milestone.
+
+D-08 and D-09 renewals await explicit approval of the exact fingerprints above. D-12 is historical. Any successor H2-A authorization requires a separate owner decision after both renewals. This receipt records documentation verification only.
