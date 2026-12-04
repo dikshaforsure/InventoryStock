@@ -826,3 +826,38 @@ Not run: kit, physical step, independent review. Nothing pushed or deployed. Nex
 **Developmental evidence on Windows** (Edge 158, one worker, retries 0, short output path): build 0; unit 29/29; test:db 9/9; test:routes 2/2; H5 spec 18/18; full browser 105/105, with 0 skipped, unexpected or flaky; H4 invariants 14/14 true.
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed.
+
+### H5-01 decision 6, 836c40c: tenant-scoped, immutable approved-report snapshots
+
+**Product.**
+- Migration 010 adds `approved_report` (one header per tenant and count: name, revision, approver and operation from the approval audit row, time, line count, SHA-256 digest of the lines) and `approved_report_line` (shelf, item, expected, pack size, official quantity, reason, recorder).
+- A trigger on the approve transition copies the count's lines from its own tenant's rows in the approving transaction, so the snapshot commits or rolls back with the approval and its audit row.
+- Write-once guards: a header is inserted only for an approved count and sealed once, in its creating transaction; lines are added only in that transaction. Every other INSERT, UPDATE, DELETE and TRUNCATE is refused, including a forged seal setting. Counts approved before the migration are backfilled once, idempotently. Nothing is deleted (D-05).
+- The report route reads the snapshot under the same authorization and tenant checks as before. Coordinators and Reviewers see every line; a counter sees only lines actively assigned to them. A missing or altered snapshot gives 409 report-unavailable and is never replaced by live data. The response adds a `snapshot` block (approver, time, line count, digest).
+- The H4 guards, including the global `stocktake_item` freeze, are unchanged, so H4 and H3 behaviour stays as accepted.
+
+**Tests.** A new H5 API test approves a count through the API, then checks the following.
+- The snapshot carries the approval audit row's actor and operation, and the digest is intact.
+- Another tenant's Coordinator and counter, including the same user IDs, are refused and see nothing of it.
+- An unassigned user, and a counter after withdrawal, see no line.
+- Every direct write is refused, including a forged seal, a second snapshot and a snapshot of a non-approved count.
+- A direct change to the shared line's name, shelf and expected quantity never reaches the report.
+- A snapshot altered outside the application gives 409. The test then restores both direct changes.
+- With the digest check removed from the route, the test fails.
+
+**Developmental evidence on Windows** (Edge 158, one worker, retries 0, short output path): build 0; unit 29/29; test:routes 2/2; test:db 9/9 on a freshly seeded database (it exercises the trigger); full browser 106/106 on a freshly seeded database, 0 skipped, unexpected or flaky; H4 invariants 14/14 true; snapshots 8/8 intact. Seeding twice works, so the backfill is idempotent.
+
+**Noted.**
+- An earlier full run, on a freshly seeded database, had one H2-E timeout (tests/h2-e.spec.js:45), recorded below.
+- That earlier run also showed `official_bound` false, because the first version of the new test changed `shared_row.quantity` directly. The test now changes only the shared line's name, shelf and expected quantity, and restores them. No product code was involved.
+
+**H2-E intermittent timeout (already present at the accepted H4 commit).** `tests/h2-e.spec.js:45` ("restores the second offline generation") sometimes times out at 30 seconds. Isolated runs, each on a freshly seeded database:
+- h5 at 836c40c: 4 failures in 10 runs of the whole H2-E file. The other six tests in the file passed every time.
+- 251941b, before decision 6: 1 failure in 10 runs of that one test.
+- Accepted H4 2ecf87e: 1 failure in 10 runs of that one test.
+
+The failure signature is the same each time. The test closes and relaunches the same persistent Edge profile, the same mechanism the follow-up chat found behind the H2-B hang. The samples are too small to say whether the rate differs, and they don't establish a defect introduced by H5. The test is unchanged. It is passed to the H4 follow-up for its root cause; until then, a failure in a kit run fails that run's mandatory gate.
+
+A run that repeats H2-E against one database already used is not valid evidence, because its recovery fixtures are single-use (it gave 403 where 200 is expected). It is not counted here.
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed.

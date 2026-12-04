@@ -114,3 +114,5 @@ H5 decisions 1 to 9 approved (see decisions). Writer: Claude. Branch h5 in work/
 H5-01 slice 2 committed at c922cd3 (API matrix A2-A14, cross-origin guard). Developmental: H5 spec 14/14; full 101/101, and 100/101 with only the known H2-B hang. Slice 1's test:db record is corrected in the build log. Next: slice 3.
 
 H5-01 slice 3 committed at 251941b (decision 1, N6 lock, S4 tests; full 105/105). Decision 6 returned to the owner (see build log). Next: slice 4 (delegation management), after the owner's answer on decision 6.
+
+H5 decision 6 revised by the owner (per-tenant approved-report snapshots) and implemented at 836c40c (migration 010; full 106/106; H4 invariants true). H2-E:45 intermittent timeout, also present at 2ecf87e, passed to the H4 follow-up. Next: slice 4 (delegation management).

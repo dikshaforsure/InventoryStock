@@ -163,3 +163,9 @@ The follow-up investigation found an environmental cause. After the test's force
 The base 3adb086 fails the same way, 3 times in 30. The earlier "10 of 10 at the base" was a small sample.
 
 No product defect is established. The H4 acceptance at 2ecf87e is unchanged.
+
+### H5 decision 6 revised by the owner (December 4, 2026)
+
+Decision 6 as first approved ("scoping the approved-count guards by tenant") could not be done without per-tenant line data, and went back to the owner (build log, slice 3). The owner replied in the H5 chat: "I approve Decision 6: snapshot approved reports per tenant. Implement tenant-scoped, immutable approved-report snapshots while preserving the authoritative shared inventory records." The owner required that one tenant cannot access another tenant's snapshots, that approval and report history stay independently auditable, that an approved snapshot cannot silently change when shared data changes, that current authorization and tenant checks apply to report access, and that H4 workflows and H3 behaviour stay intact.
+
+Decision 6 now reads: **an approved report is a write-once snapshot per tenant**, taken in the transaction that approves the count. The shared inventory records and every H4 guard on them, including the freeze of the shared line's name and shelf, are unchanged. Implemented at 836c40c (build log).
