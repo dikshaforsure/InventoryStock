@@ -92,3 +92,5 @@ H4 slice 5 committed at 24f6cf0 on h4 (Submit, Return, Approve with receipts and
 H4 slice 6 committed at 528e2b9 on h4 (four-state paused draft recovery, final report, selected-item recovery). Developmental: unit 28/28, test:db 6/6, full browser 86/86. Next: slice 7.
 
 H4 slice 7 committed at 35dec4c on h4 (self-audit fixes, H4 kit in work/h4-qual). Developmental: unit 28/28, test:db 6/6, full browser 87/87, H3 and H4 invariants true. Preflight FAILED: port 55455 held by the leftover H3 kit fixture, and the kit anchors (7ef3609 and older) are missing after a history rewrite in E:/SpectoV (tree-identical equivalents found). Owner decisions needed before qualification. Not run: H4 kit, physical gate, independent review.
+
+Kits re-anchored (owner approved) to tree-verified rewritten anchors afa3fde, 8370658, 3adb086. H4 preflight PASSED at 35dec4c (27/27, exit 0) after the owner stopped the leftover fixture on 55455. Next: owner runs work/h4-qual/RUN-H4-QUALIFICATION.cmd on AC power, then a fresh read-only independent review. Not a passed qualification yet.
