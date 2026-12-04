@@ -96,3 +96,5 @@ H4 slice 7 committed at 35dec4c on h4 (self-audit fixes, H4 kit in work/h4-qual)
 Kits re-anchored (owner approved) to tree-verified rewritten anchors afa3fde, 8370658, 3adb086. H4 preflight PASSED at 35dec4c (27/27, exit 0) after the owner stopped the leftover fixture on 55455. Next: owner runs work/h4-qual/RUN-H4-QUALIFICATION.cmd on AC power, then a fresh read-only independent review. Not a passed qualification yet.
 
 H4 at 35dec4c: automated qualification COMPLETE (run-1796379438, full 87/87) and physical COMPLETE (physical-1796380368, after restoring display brightness to the accepted 70%). Next: fresh read-only independent review, then owner acceptance.
+
+Independent review of 35dec4c: PASS (work/h4-qual/INDEPENDENT-REVIEW-35dec4c.md), no BLOCKING; 4 SHOULD-FIX and 13 NOTEs logged. S1 (database immutability of approved counts is partial) may be read as BLOCKING by the owner. Next: owner acceptance.

@@ -622,3 +622,36 @@ Physical step, first attempt work/h302-qual/physical-1796379862: failed at the t
 Physical step, rerun by this writer at the owner's request, work/h302-qual/physical-1796380368: "PHYSICAL QUALIFICATION COMPLETE for 35dec4c...". The log is bound to the candidate and target 12531dc1. It shows the offline lock, a 428 then 200 recovery exchange, authorized recovery, and one delivery of the queued recording (quantity 27). The log is hashed in physical.sha256. This run did not show the H3 open item 2 lock after a successful exchange; one pass does not establish that its cause is gone.
 
 Not done: the fresh read-only independent review of 35dec4c. H4 is not accepted until that review and owner acceptance. Open H3 items remain logged, not resolved.
+
+### Independent review of 35dec4c: PASS
+
+A fresh, separately launched, read-only reviewer (a subagent of this writer's session with no earlier review context, using read-only git commands only, with no tests or processes run) reviewed 35dec4c against work/h4-qual/INDEPENDENT-REVIEW-BRIEF-H4.md. The report is work/h4-qual/INDEPENDENT-REVIEW-35dec4c.md (SHA-256 b78d070f4c3a234addefadfe299b5697e8e84eb3bbbcc937550a2ec3ced6dcad), the reviewer's only write. Disposition: PASS for H4-01 and H4-02, with no BLOCKING finding under decision 9.
+
+The reviewer verified the following:
+- The tree of each old anchor (1c5aad5, c2eb54b, 7ef3609) equals the tree of its rewritten anchor. The old commits were decoded from the work/h302-dev bundles in memory, without unbundling.
+- The candidate descends from all three rewritten anchors.
+- SPEC and PLAN hashes are unchanged at the base, at the candidate and in the worktree.
+- Every gate in run-1796379438 has the expected exit code.
+- The Playwright reports show 1, 39, 7, 7 and 87 tests, with 0 skipped, unexpected or flaky.
+- The invariants are 9/9 and 14/14 true.
+- All 74 proof files match the run's hashes.sha256. This writer re-checked that independently: 74/74 OK once CRLF is stripped.
+- The physical log is bound to 35dec4c and matches physical.sha256.
+- The physical fixture is unchanged from the base.
+
+SHOULD-FIX, logged and not fixed:
+- (S1) db/008-lifecycle.sql enforces approved-count immutability only in part. The shared_row trigger lacks INSERT, nothing guards stocktake_item or conflict_observation, and count_transition audit rows can be updated or deleted. No application route can do any of this. This writer confirmed it by reading the migration. The plan says I4 is "also enforced in the database", so a strict reading could make this BLOCKING; that reading is the owner's decision.
+- (S2) Decision 4 as written lets one user who is both counter and delegated Reviewer, and who recorded nothing, submit and approve alone (server/authorization.ts:79-81).
+- (S3) Focus and caret in the variance reason field are not restored (AC-04 partial).
+- (S4) Open conflicts blocking Submit, and a conflict winner without a reason, are tested only at the unit level, with no API or browser test.
+
+The reviewer also logged 13 NOTEs. Among them:
+- The slice 7 late-reply test fails on 528e2b9 only through its saved-view check.
+- 403, 404, count-exists and 422 refusals leave no receipt.
+- The kit comment claims an open conflict that its migration data does not create.
+- The kit asserts no unit or test:db counts and does not hash its own scripts.
+- The re-anchoring approval is recorded in build-log.md, not decisions.md.
+- There are minor accessibility points.
+
+H3 remains accepted by owner exception, LATER CHECK REQUIRED. The physical recovery lock after a successful exchange is not resolved.
+
+Not done: owner acceptance of H4. Nothing pushed or deployed.
