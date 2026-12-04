@@ -99,3 +99,25 @@ On December 4, 2026 the project owner recorded the following in the H3 completio
 ## H3 owner authorization for final remediation
 
 On December 4, 2026 the project owner authorized a new remediation cycle beyond the exhausted H3-02 repair budget, starting from b70df82093c9d3bec7c487ca023ac8ec214baaa6. Scope: diagnose and fix the physical recovery 403 without bypassing fingerprint or authorization checks; fix stale drafts reopening blank after reload (S1), silent replacement of unsaved input (S2) and resolution recovery after closed or expired attempts (S3); verify the unassigned Reviewer interface; fix further genuine defects found within approved H3 scope. Claude may modify product, IndexedDB, database, tests and qualification scripts and create local commits. Approved business decisions, tenant isolation, authorization, provenance, idempotency, offline guarantees, lease enforcement and production fail-closed behaviour must be preserved. Resolver delegation management stays deferred to H5-01. Complete candidate-bound Windows Edge and physical qualification and a new separately launched read-only review are required. No push, deployment or production change.
+
+## H3 owner exception (December 4, 2026)
+
+At 12:55 IST on December 4, 2026 the project owner stated "mark H3 complete with later check warning". H3 is accepted by owner exception at candidate 7ef3609e89e300f39c80737907727b3ca93ca6d3 (branch h3-record-count), LATER CHECK REQUIRED. This is not a passed qualification. Full Windows browser suite, physical test and independent review of 7ef3609 were not done. The run on 7ef3609 exited 0 for unit and production-artifact gates and then stopped at "Fixture port 55455 is not available". A cloud pre-check (Linux Chromium, PostgreSQL 16, substitute client build) passed 70 of 71 browser tests and 5 of 5 unit tests. Parent 71fb14d received RETRYABLE_FAILURE review and FAILED physical recovery. The last physical pass is d87deef.
+
+Open items: qualify and review 7ef3609 or its successor; physical recovery lock after a successful exchange (cause unconfirmed; lease and fingerprint checks stay unchanged); SHOULD-FIX known expiry announced as unknown and stale Send dispatch; SHOULD-FIX older list overwriting closed with unknown; notes on separate Save with a stale local head, injected-epoch Open ordering, bundle transfer evidence limits and physical script differences; resolver delegation management and provenance remain deferred to H5-01 and fail closed.
+
+## H4 authorization (December 4, 2026)
+
+On December 4, 2026 the project owner replied "approved as recommended" to the H4 plan. Approved:
+
+1. Claude is the sole writer for H4-01 and H4-02, with local commits on branch h4 from 7ef3609. Git lock and tracked-file replacement permissions are allowed. No push.
+2. The H3 rules for stale views (D-02) and 30-day command windows and receipts (D-06) extend to H4, including setup and review commands. D-05 stays deferred and nothing is deleted.
+3. Recording after Return requires fresh sign-in. The closure fence is unchanged.
+4. Review requires a delegated Reviewer who recorded nothing in that count. Coordinator and Reviewer roles are fixture-seeded and production fails closed.
+5. A variance is explained by a nonblank reason on the official observation. A conflict winner without one must be recorded again.
+6. Recovery after restart may target the selected item, limited to one verified assigned item.
+7. The two logged H3 SHOULD-FIX defects are fixed in H4 slice 0.
+8. H4-01 and H4-02 receive one combined Windows qualification and independent review. The owner waives the requirement that H4-01 pass before H4-02 starts.
+9. Severity: BLOCKING is a broken invariant, data loss, duplicate effect, access bypass or failed mandatory gate. Everything else is logged.
+
+SPEC.md and PLAN.md remain byte-for-byte unchanged. Push, deployment, destructive database operations and spec changes need separate authorization.

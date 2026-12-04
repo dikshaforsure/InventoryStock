@@ -70,3 +70,7 @@ Frozen product candidate 647ee3a1db3c395e03e0ddded9a8fbb75c0e280f on h3-record-c
 ## Current H3 checkpoint after defect-class remediation
 
 Frozen product candidate c787f7e0eddaca1580542def3971c75cedddf92b on h3-record-count (work/h3 clean). Next: RUN-H3-QUALIFICATION.cmd on AC power (expects 1, 33 and 67, then physical), then a freshly launched read-only review, then owner acceptance.
+
+## Current H4 checkpoint
+
+H3 accepted by owner exception at 7ef3609e89e300f39c80737907727b3ca93ca6d3, LATER CHECK REQUIRED (see decisions). H4-01 and H4-02 authorized. Writer: Claude. Product branch h4 in work/h3, base 7ef3609. Current step: slice 0. No push or deployment.

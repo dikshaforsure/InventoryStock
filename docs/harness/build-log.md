@@ -518,3 +518,7 @@ Sandbox evidence (development only): focused H3-02 33/33, H3-01 1/1, full 66 pas
 ### Automated qualification run-1796360803 at c787f7e0eddaca1580542def3971c75cedddf92b
 
 Every gate passed: identity and manifests, offline dependencies, real Vite build, unit, artifact scan, migrations, H3-01 and H3-02 probes, local persistence, production routes, focused Edge 1/1 and 33/33, full Edge 67/67 with zero skipped, unexpected or flaky, invariants, and after-run identity, manifest and primary checks; the completion marker was written. The run then reported fixture-stop exit 1: pg_ctl waited its 15 s limit while the disposable PostgreSQL shutdown checkpoint took 16.2 s (10429 buffers); postgres.log records a clean shutdown at 10:43:10 and no postmaster.pid remains. Harness only: the stop limit is raised to 120 s. The physical gate did not start because the launcher stopped; RUN-H3-PHYSICAL.cmd runs it for c787f7e.
+
+## H3 owner exception and H4 start (December 4, 2026)
+
+H3 accepted by owner exception, LATER CHECK REQUIRED. Not a passed qualification. H4 plan approved; invariants I1-I8 and slices 0-7 as presented. Base 7ef3609.
