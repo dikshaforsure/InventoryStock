@@ -82,3 +82,5 @@ H4 slice 0 gates at 3f0d205 (developmental, Windows Edge): build exit 0, unit 13
 H4 slice 1 committed at 05189c4 on h4 (migration 008, lifecycle, commands, authorization). Developmental: unit 23/23, test:db 6/6, full browser 73/73. Next: slice 2.
 
 H4 slice 2 committed at e9e2aef on h4 (setup, assignment, My Counts; announcement-order fix). Developmental: unit 23/23, test:db 6/6, full browser 76/76. Next: slice 3.
+
+H4 slice 3 committed at b43ff66 on h4 (count sheet, reasons, discrepancies, readiness). Developmental: unit 24/24, test:db 6/6, full browser 78/78. Next: slice 4.
