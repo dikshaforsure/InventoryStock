@@ -90,3 +90,5 @@ H4 slice 4 committed at bbdd7f7 on h4 (sheet navigation restore, reason in draft
 H4 slice 5 committed at 24f6cf0 on h4 (Submit, Return, Approve with receipts and lost-reply recovery). Developmental: unit 28/28, test:db 6/6, full browser 83/83. Next: slice 6.
 
 H4 slice 6 committed at 528e2b9 on h4 (four-state paused draft recovery, final report, selected-item recovery). Developmental: unit 28/28, test:db 6/6, full browser 86/86. Next: slice 7.
+
+H4 slice 7 committed at 35dec4c on h4 (self-audit fixes, H4 kit in work/h4-qual). Developmental: unit 28/28, test:db 6/6, full browser 87/87, H3 and H4 invariants true. Preflight FAILED: port 55455 held by the leftover H3 kit fixture, and the kit anchors (7ef3609 and older) are missing after a history rewrite in E:/SpectoV (tree-identical equivalents found). Owner decisions needed before qualification. Not run: H4 kit, physical gate, independent review.
