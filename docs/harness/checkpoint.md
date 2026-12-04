@@ -130,3 +130,5 @@ H4 follow-up accepted by the owner at 1bbecad (December 5, 2026). SF-1 is deferr
 H5-01 slice 6 committed at eb35efb (browser suite B1 to B10 and the retried sign-out; tests only; full 121/121; H4 invariants true). h5 does not yet contain the accepted follow-up 1bbecad. Next: bring 1bbecad into h5, then slice 7 (self-audit, kit, preflight).
 
 h5 merged the accepted H4 follow-up 1bbecad at 5b2f4e4 (no conflicts; db 12/12, full 121/121; H4 invariants true). Next: slice 7 (self-audit, kit, preflight).
+
+H5-01 slice 7: self-audit done and the work/h5-qual kit built; preflight PASS and developmental dry run complete at candidate 5b2f4e4 (not owner evidence). Open: the owner's D-05 (c) retention deadline value. Next: the owner-launched kit run (RUN-H5-QUALIFICATION.cmd), the physical step, then an independent review.

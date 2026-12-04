@@ -1028,3 +1028,39 @@ On the owner's instruction of December 5, 2026 ("Merge 1bbecad"), the accepted H
 **Evidence on fresh databases.** Build 0; unit 30/30; routes 2/2; db 12/12 (9 plus the 3 follow-up tests); full Edge suite 121/121 (work/h5-dev/merge-full.log); H4 invariants 14/14 true.
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed.
+
+### H5-01 slice 7: self-audit, the work/h5-qual kit and preflight (candidate 5b2f4e4)
+
+**Self-audit against the approved H5 decisions.**
+- Decisions 1, 2, 4, 5 and 6 are implemented and tested: slices 1 to 6 and decision 6 (836c40c). The B1 to B10 suite is in slice 6. Decision 3 (a) and (b) are in slice 5 and slice 6. Decision 7: the S4 tests and the N6 lock are in slice 3; S3 stays for H6 by the decision itself. Decisions 8 and 9 are followed.
+- **Open, owner input needed: D-05 (c).** "A retention deadline is written down as policy only" has not been done. No deadline value has been recorded anywhere. Choosing the value is a retention decision for the owner. No deletion job exists or is proposed.
+- No product change in this slice. The candidate is h5 at 5b2f4e4c0b69f860c0479b82e88f991e5947372c.
+
+**Kit, work/h5-qual** (outside the repository; derived from work/h4-qual). The SHA-256 of each file:
+- RUN-H5-QUALIFICATION.cmd 62842e1886dbc876ee33fbf7a2b0e6b74328d8e572d5da4a3f70a1799a609e1f
+- preflight-h5.ps1 53b3fe4a600e40b2ca1d976ff6773e45555decb78febd431aac6a205edadc774
+- qualify-h5.ps1 a9d0d61c5e61f822c3bb4acd5ef134c3d021e52cf59fb48b099df87b8d835639
+- check-production-h5.mjs e2fd2a9c98c0a2080a4b7de0e47ed32d16d15598324f6c4d6faf494bf00a159c
+- run-physical-h5.ps1 bc1ad29869e6a0328266c0c99dd5e32536925b12bbe9aa4562e58cc3a17d69cc
+
+What it adds to the H4 kit:
+- Anchors for accepted H4 2ecf87e and the accepted follow-up 1bbecad, each with its tree, as well as the earlier ones.
+- work/h5 is the candidate worktree; work/h3 is never used.
+- Exact node --test counts: unit 30, routes 2, test:db 12.
+- Migrations 009 to 011 applied twice over data from the exact 1bbecad seed. Existing rows are unchanged, the delegation history is backfilled once as "seed", and there are no sessions or snapshots.
+- The production entry refuses all 31 routes of the H5-01 matrix (read from the candidate) under forged fixture headers and a forged account scope, with 401 and no-store; no fixture control route is served.
+- New focused runs: the H5-01 API suite (23 tests) and the H5-01 browser suite (11). Full suite: 121, with zero skipped, unexpected or flaky. Invariants are checked after each H4 and H5 suite.
+- The SHA-256 of every script it runs is written to proof/kit.sha256 before anything runs.
+- The primary repository status must be byte-equal before and after the run.
+- The owner reporting rule: every failed or flaky test is listed by name, with its first error, in proof/failures-*.txt, and the run fails. An H2-E failure only while the browser closes therefore shows up separately and is never a PASS.
+- Windows tar is called by full path.
+- The physical step, run-physical-h5.ps1, is h302-qual/run-physical-h3.ps1 with only the product worktree (work/h5), its message and the path of the unchanged physical-h3.mjs changed.
+
+**Preflight and developmental dry runs.** These are not owner evidence and qualify nothing.
+- preflight-h5.ps1: PASS for 5b2f4e4, with AC power online. All three PowerShell scripts parse.
+- Dry run 1 (work/h5-qual/dryrun-1796413825-bash-tar) stopped at compat-extract: I launched it from Git Bash, which put Git's Unix tar first on PATH. The kit now calls Windows tar by full path.
+- Dry run 2 (work/h5-qual/dryrun-1796413929-pass), launched from PowerShell, completed every automated gate. The counts were 30, 2 and 12; the migration checks passed; the focused suites were 1, 39, 7, 7, 23 and 11, and the full suite 121; invariants were true; identity, manifest and primary status were unchanged; the run printed "H5-01 AUTOMATED QUALIFICATION COMPLETE". hashes.sha256 SHA-256 3f88f67af94c39f52195abd849bdcfcfa8f1fe1455475fbc4f67f024286f880b.
+- The physical step was not run.
+- The failure lister was checked on a synthetic failing report, because the dry run had no failures.
+
+Not run: the owner-launched kit, the physical step, the independent review. Nothing pushed or deployed.
