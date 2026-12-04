@@ -217,6 +217,11 @@ function Editor({ item, entry, token, onRevision }: {
   const [recovering, setRecovering] = useState(false);
   const [staleDrafts, setStaleDrafts] = useState<Checkpoint[]>([]);
   const [sentHead, setSentHead] = useState(false);
+  // One draft operation at a time in this tab: save, sync, queue or send, open, take over, continue.
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  // The view the editor shows now, for completions that captured an earlier one.
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const [showEarlier, setShowEarlier] = useState(false);
   const [reviewStatus, setReviewStatus] = useState('');
   const cartonsInput = useRef<HTMLInputElement>(null);
@@ -235,8 +240,10 @@ function Editor({ item, entry, token, onRevision }: {
   // Input typed since the last save or load. A review choice must never silently replace it.
   const unsaved = edit.current !== 0 && status !== 'Saved on this device';
   // D-02 also covers unsaved input begun before the row changed, with or without a saved draft.
-  const staleInput = unsaved && inputRevision.current < item.revision;
+  const hasInput = draft.cartons !== '' || draft.loose !== '';
+  const staleInput = !staleHead && hasInput && inputRevision.current < item.revision && (unsaved || !local);
   const stale = staleHead || staleInput;
+  const operating = saving || syncing || recovering || recordingBusy;
   const describeDraft = (d: Draft) => d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units';
   const editable = writable && !staleHead;
 
@@ -303,10 +310,15 @@ function Editor({ item, entry, token, onRevision }: {
     if (refreshed.id !== item.id || refreshed.scope !== item.scope ||
         refreshed.lease.issued !== item.lease.issued || refreshed.revision !== revision) return;
     await validateRecovery(refreshed);
-    const next = await advanceRecordedCheckpoint(key, view, token, command, revision);
-    if (next === view) return;
-    setView(next);
-    setLocal(next.head);
+    const current = viewRef.current;
+    const next = await advanceRecordedCheckpoint(key, current, token, command, revision);
+    // Adopt the advanced draft only if the editor still shows the draft it advanced.
+    if (next !== current && viewRef.current === current) {
+      setView(next);
+      setLocal(next.head);
+      // The only change since this input was viewed is the user's own confirmed recording.
+      if (inputRevision.current === command.baseRevision) inputRevision.current = revision;
+    }
     onRevision(refreshed);
   }
 
@@ -381,7 +393,8 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function sync() {
     if (!local || !token || !writable) return;
-    const revision = edit.current;
+    const epoch = inputEpoch.current;
+    const from = viewRef.current;
     setSyncing(true);
     setRemoteStatus('');
     try {
@@ -414,10 +427,10 @@ function Editor({ item, entry, token, onRevision }: {
       };
       for (const checkpoint of prerequisites.reverse()) await publish(checkpoint, true);
       await publish(local, false);
-      if (revision === edit.current) setRemoteStatus('Synced and available on other devices');
+      if (epoch === inputEpoch.current && viewRef.current === from) setRemoteStatus('Synced and available on other devices');
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);
-      if (revision === edit.current) setRemoteStatus('Could not sync this draft. It is saved on this device.');
+      if (epoch === inputEpoch.current && viewRef.current === from) setRemoteStatus('Could not sync this draft. It is saved on this device.');
     } finally {
       setSyncing(false);
     }
@@ -453,7 +466,8 @@ function Editor({ item, entry, token, onRevision }: {
     edit.current = 0;
     inputEpoch.current += 1;
     dirty.current = false;
-    inputRevision.current = item.revision;
+    // The shown input belongs to the revision its draft was saved at.
+    inputRevision.current = checkpoint?.itemVersion ?? item.revision;
     setStatus(savedOnDevice && checkpoint ? 'Saved on this device' : '');
     setRemoteStatus('');
     setChoices(undefined);
@@ -542,7 +556,7 @@ function Editor({ item, entry, token, onRevision }: {
     }
   }
 
-  const canOpen = writable && !saving && !syncing && !recovering && (edit.current === 0 || status === 'Saved on this device');
+  const canOpen = writable && !operating && (edit.current === 0 || status === 'Saved on this device');
 
   return (
     <main>
@@ -583,9 +597,14 @@ function Editor({ item, entry, token, onRevision }: {
             <p role="status">{stale || !local ? 'Changed since viewed. ' : ''}The official quantity is now {item.official_quantity ?? 'blank'} at
               revision {item.revision}. Compare before recording.</p>
             <ul aria-label="Earlier drafts">
+              {staleInput && !unsaved && <li>
+                The open draft from revision {inputRevision.current}: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
+                <button type="button" disabled={!writable || operating}
+                  onClick={() => continueReviewed(draft)}>Continue the open draft at revision {item.revision}</button>
+              </li>}
               {stale && unsaved && <li>
                 Your unsaved input: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
-                <button type="button" disabled={!writable || recovering || saving || syncing}
+                <button type="button" disabled={!writable || operating}
                   onClick={() => continueReviewed(draft)}>Continue my unsaved input at revision {item.revision}</button>
               </li>}
               {staleHead && sentHead && local && <li>Your recording from revision {local.itemVersion} was already sent.
@@ -593,12 +612,12 @@ function Editor({ item, entry, token, onRevision }: {
               {(staleHead && local ? (sentHead ? [] : [local]) : staleDrafts).map(stale => (
                 <li key={stale.source + stale.generation}>
                   Your draft from revision {stale.itemVersion}: {describeDraft(stale)} · preview {preview(stale.mode, stale.cartons, stale.loose, item.frozen_pack_size) ?? 'blank'}
-                  <button type="button" disabled={!writable || recovering || saving || syncing || unsaved}
+                  <button type="button" disabled={!writable || operating || unsaved}
                     onClick={() => continueReviewed(stale)}>Continue this draft at revision {item.revision}</button>
                 </li>
               ))}
             </ul>
-            {staleHead && <button type="button" disabled={!writable || recovering || saving || syncing || unsaved}
+            {staleHead && <button type="button" disabled={!writable || operating || unsaved}
               onClick={() => continueReviewed(null)}>Start from the current official quantity</button>}
             {unsaved && <p role="status" aria-label="Unsaved input">{staleHead
               ? 'Your unsaved input is kept. Continue it, or compare first; other choices stay disabled while it is unsaved.'
@@ -609,7 +628,9 @@ function Editor({ item, entry, token, onRevision }: {
         <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
           stale={stale} onChanged={refreshItem}
           parent={parent} onConfirmed={confirmRecording}
-          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => inputEpoch.current} onQueued={(next, epoch)=>{
+          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => inputEpoch.current} blocked={saving || syncing || recovering}
+          onBusy={setRecordingBusy} onQueued={(next, epoch, from)=>{
+            if (viewRef.current !== from) { setRecoveryStatus('Record Count was queued from the draft you had open before.'); return; }
             setView(next);
             setLocal(next.head);
             setParent(null);
@@ -622,19 +643,19 @@ function Editor({ item, entry, token, onRevision }: {
         {!writable && <p role="status">This draft is read-only in this tab.</p>}
         {!writable && token && (
           <div>
-            <button type="button" disabled={saving || recovering || (edit.current !== 0 && status !== 'Saved on this device')}
+            <button type="button" disabled={operating || (edit.current !== 0 && status !== 'Saved on this device')}
               onClick={takeOver}>Take ownership</button>
-            <button type="button" disabled={saving || recovering} onClick={() => save(true)}>Save as a separate draft</button>
+            <button type="button" disabled={operating} onClick={() => save(true)}>Save as a separate draft</button>
           </div>
         )}
-        <button type="button" disabled={!editable || saving || syncing || recovering}
+        <button type="button" disabled={!editable || operating}
           onClick={() => save()}>Save draft on this device</button>
         <p role="status" aria-label="Device save">{status}</p>
-        <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || syncing || saving || recovering} onClick={sync}>
+        <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || operating} onClick={sync}>
           Sync saved draft
         </button>
         <p role="status" aria-label="Device sync">{remoteStatus}</p>
-        <button type="button" disabled={recovering || saving || syncing} onClick={findDrafts}>Find drafts</button>
+        <button type="button" disabled={operating} onClick={findDrafts}>Find drafts</button>
         {choices && (
           <ul aria-label="Drafts">
             {choices.local.map(choice => (

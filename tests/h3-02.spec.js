@@ -1103,3 +1103,143 @@ test('H3-02 class E: a receipt lookup that finds nothing keeps a known expired s
   await context.close();
   await Promise.all([a.dispose(), other.dispose()]);
 });
+
+// ---- Adversarial pre-review audit of 6c36475: one draft operation at a time, and honest completions ----
+const commandsOf = async page => (await stored(page)).filter(e => e.value?.command).map(e => e.value);
+
+test('H3-02 audit F1/F6: no other draft operation can start while a recording is queueing or sending', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '5');
+  await saveDraft(page);
+  const revision = (await current(await client(playwright, 'a'))).revision;
+  const src = '71000000-0000-4000-8000-000000000071';
+  await putRecord(page, 'heads', [scopeKey, src], { schemaVersion: 1, itemId: item, itemVersion: revision, source: src, generation: 1,
+    parent: null, mode: 'units', cartons: '', loose: '8', focus: null });
+  await putRecord(page, 'claims', [scopeKey, src], { token: '0dead000-0000-4000-8000-000000000001', epoch: 1 });
+  const controls = ['Find drafts', 'Save draft on this device', 'Sync saved draft'];
+  // While the pre-queue comparison is pending.
+  let releaseFeed; const feed = new Promise(r => { releaseFeed = r; }); let feedReached = false;
+  await page.route('**/api/counts/*/changes*', async route => { feedReached = true; await feed; await route.continue(); }, { times: 1 });
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect.poll(() => feedReached).toBe(true);
+  for (const name of controls) await expect(page.getByRole('button', { name })).toBeDisabled();
+  releaseFeed();
+  await expect(status(page)).toHaveText('Record Count queued on this device.');
+  // While the recording is being sent.
+  let releaseSend; const send = new Promise(r => { releaseSend = r; }); let sendReached = false;
+  await page.route('**/api/recordings', async route => { sendReached = true; await send; await route.continue(); }, { times: 1 });
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect.poll(() => sendReached).toBe(true);
+  for (const name of controls) await expect(page.getByRole('button', { name })).toBeDisabled();
+  releaseSend();
+  await expect(status(page)).toHaveText('Server confirmed Record Count.');
+  // The editor kept the recorded draft; the sibling 8 was never written over it.
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('5');
+  const all = await heads(page);
+  expect(all.find(h => h.key === scopeKey)).toMatchObject({ loose: '5', itemVersion: revision + 1 });
+  expect(all.find(h => h.source === src)).toMatchObject({ loose: '8', itemVersion: revision });
+  await context.close();
+});
+
+test('H3-02 audit F2: an opened synced draft from an earlier revision gets the comparison', async ({ browser, playwright }) => {
+  const contextA = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const a = await contextA.newPage();
+  await a.goto('/');
+  await units(a, '5');
+  await saveDraft(a);
+  await a.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(a.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  await contextA.close();
+  const contextB = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const b = await contextB.newPage();
+  await b.goto('/');
+  await b.getByRole('button', { name: 'Find drafts' }).click();
+  await b.getByRole('button', { name: /Open synced draft/ }).first().click();
+  await expect(b.getByLabel('Loose units', { exact: true })).toHaveValue('5');
+  const revision = await advanceElsewhere(playwright, 9);
+  await b.getByRole('button', { name: 'Record Count', exact: true }).click();
+  const review = b.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText(`The open draft from revision ${revision - 1}: 5 units`);
+  await expect(b.getByRole('button', { name: 'Record Count', exact: true })).toBeDisabled();
+  expect(await commandsOf(b)).toEqual([]);
+  await review.getByRole('button', { name: `Continue the open draft at revision ${revision}` }).click();
+  await expect(b.getByRole('button', { name: 'Record Count', exact: true })).toBeEnabled();
+  await contextB.close();
+});
+
+test('H3-02 audit F3: ownership cannot change in this tab while a sync is in flight', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const tabA = await context.newPage();
+  await tabA.goto('/');
+  await units(tabA, '5');
+  await saveDraft(tabA);
+  await tabA.reload();
+  let release; const gate = new Promise(r => { release = r; }); let reached = false;
+  await tabA.route('**/api/checkpoints', async route => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    reached = true; await gate; await route.continue();
+  });
+  await tabA.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect.poll(() => reached).toBe(true);
+  const tabB = await context.newPage();
+  await tabB.goto('/');
+  await tabB.getByRole('button', { name: 'Take ownership' }).click();
+  await units(tabB, '6');
+  await saveDraft(tabB);
+  await tabB.close();
+  await tabA.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(tabA.getByRole('button', { name: 'Take ownership' })).toBeDisabled();
+  release();
+  // The sync acknowledgement, whatever it is, refers to the 5 that is still shown.
+  await expect(tabA.getByLabel('Loose units', { exact: true })).toHaveValue('5');
+  await expect(tabA.getByRole('button', { name: 'Take ownership' })).toBeEnabled();
+  await tabA.getByRole('button', { name: 'Take ownership' }).click();
+  await expect(tabA.getByLabel('Loose units', { exact: true })).toHaveValue('6');
+  await expect(tabA.getByRole('status', { name: 'Device sync' })).toHaveText('');
+  await context.close();
+});
+
+test('H3-02 audit F4: a refused resend never records a false denied over an unknown outcome', async ({ browser, playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 161));
+  await record(other, command(await grantFor(other), base, 162));
+  const open = await openConflict();
+  await delegate('fixture-reviewer');
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Inspect conflict for Training cones' }).click();
+  await page.route('**/api/conflicts/*/resolve', async route => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await page.getByRole('region', { name: 'Conflict', exact: true }).getByRole('button', { name: /Choose observation 162 / }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toContainText('Check its outcome');
+  await delegate('fixture-reviewer', false);
+  await page.getByRole('button', { name: 'Send resolution' }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toHaveText('You are not authorized to send this now. Its outcome is unchanged.');
+  const kept = (await stored(page)).filter(e => JSON.stringify(e.key).includes('"resolution"')).map(e => e.value.disposition);
+  expect(kept).toEqual(['unknown']);
+  const { rows: [decision] } = await db.query('SELECT resolved_at IS NOT NULL AS resolved FROM count_conflict WHERE id=$1', [open.id]);
+  expect(decision.resolved).toBe(true);
+  await delegate('fixture-reviewer');
+  await context.close();
+  await Promise.all([a.dispose(), other.dispose()]);
+});
+
+test('H3-02 audit F5: the user\'s own confirmed recording does not block the next one', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Refresh shared count' }).click();
+  await expect(page.getByText(/Shared official quantity/)).toBeVisible();
+  await units(page, '12');
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(page)).toHaveText('Server confirmed Record Count.');
+  await units(page, '13');
+  await expect(page.getByText('Changed since viewed. Review the current row before recording.')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Changed since viewed' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Record Count', exact: true })).toBeEnabled();
+  await context.close();
+});

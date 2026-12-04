@@ -390,6 +390,9 @@ export async function advanceRecordedCheckpoint(
     if (!previous || previous.operations?.length !== 1 ||
         previous.operations[0] !== command.operationId || previous.itemVersion !== command.baseRevision ||
         revision !== command.baseRevision + 1) return view;
+    // Only the draft whose values were recorded becomes the recorded draft.
+    if (previous.mode !== command.mode || previous.loose !== command.loose ||
+        (previous.mode === 'units' ? '' : previous.cartons) !== command.cartons) return view;
     const store = tx.objectStore(storeName);
     const archived = parentKey(key, previous);
     const existing = store.get(archived);

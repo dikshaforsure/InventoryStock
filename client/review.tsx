@@ -91,7 +91,12 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry.command) }));
     requireLease();
     if (response.status === 401) { lockWork(); return; }
-    let disposition = response.status === 403 ? 'denied' : 'unknown';
+    if (response.status === 403) {
+      // Refused before any receipt lookup: says nothing about whether it was resolved.
+      setMessage('You are not authorized to send this now. Its outcome is unchanged.');
+      return;
+    }
+    let disposition = 'unknown';
     if (response.ok || [409, 410].includes(response.status)) {
       const outcome = await response.json();
       if (outcome.operationId === entry.command.operationId)

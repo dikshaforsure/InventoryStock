@@ -15,7 +15,10 @@ type Props = {
   read:(path:string)=>Promise<any>;
   // The editor's input epoch; queue completion may acknowledge only the input it captured.
   inputEpoch:()=>number;
-  onQueued:(view:CheckpointView,epoch:number)=>void;
+  onQueued:(view:CheckpointView,epoch:number,from:CheckpointView)=>void;
+  // Another draft operation in this tab is running; one operation at a time.
+  blocked:boolean;
+  onBusy:(busy:boolean)=>void;
   parent:CheckpointRef|null;
   onConfirmed:(command:PendingRecord, revision:number)=>Promise<void>;
   // The official row changed without advancing this draft. Reload it so the editor can compare.
@@ -31,7 +34,7 @@ type Conflict = {id:string;version:number;itemId:string;revision:number;quantity
 const settled=['recorded','contested','closed'];
 const settledResolution=['resolved','stale-conflict','payload-mismatch','closed'];
 
-export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,inputEpoch,onQueued,parent,onConfirmed,onChanged}:Props) {
+export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,inputEpoch,onQueued,blocked,onBusy,parent,onConfirmed,onChanged}:Props) {
   const [grant,setGrant]=useState<RecordGrant>();
   const [entries,setEntries]=useState<Awaited<ReturnType<typeof listRecords>>>([]);
   const [resolutions,setResolutions]=useState<ResolutionEntry[]>([]);
@@ -56,10 +59,10 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
 
   async function perform(action:()=>Promise<void>) {
     if(active.current)return;
-    active.current=true;setBusy(true);
+    active.current=true;setBusy(true);onBusy(true);
     try {requireLease();await action();}
     catch {setMessage('Could not confirm the operation. Check its outcome before retrying.');}
-    finally {active.current=false;setBusy(false);}
+    finally {active.current=false;setBusy(false);onBusy(false);}
   }
   const quantity=preview(draft.mode,draft.cartons,draft.loose,item.frozen_pack_size);
   async function queue(){
@@ -78,7 +81,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     const command:PendingRecord={operationId:grant.signature+'.'+crypto.randomUUID(),grant,itemId:item.id,
       baseRevision:item.revision,mode:draft.mode,cartons:draft.mode==='units'?'':draft.cartons,loose:draft.loose,reason:null};
     const updated=await enqueueRecord(storageKey,view,token,command,draft,parent);
-    onQueued(updated,epoch);
+    onQueued(updated,epoch,view);
     setEntries(await listRecords(storageKey));
     setMessage('Record Count queued on this device.');
   }
@@ -116,7 +119,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
       const advanced=revision===command.baseRevision+1 && command.baseRevision===item.revision;
       await (advanced ? onConfirmed(command,revision) : onChanged())
         .catch(()=>setMessage('Server confirmed Record Count. Reopen the editor to refresh the row.'));
-      if(contested) await refresh().catch(()=>{});
+      await refresh().catch(()=>{});
     }
   }
   async function refresh(){
@@ -158,7 +161,11 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
         headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(entry.command)}));
     requireLease();
     if(response.status===401){lockWork();return;}
-    let disposition=response.status===403?'denied':'unknown';
+    if(response.status===403){
+      // Refused before any receipt lookup: says nothing about whether it was resolved.
+      setMessage('You are not authorized to send this now. Its outcome is unchanged.');return;
+    }
+    let disposition='unknown';
     if(response.ok || [409,410].includes(response.status)){
       const outcome=await response.json();
       if(outcome.operationId===entry.command.operationId)
@@ -200,18 +207,18 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   const describe=(o:Observation['observation'])=>o.mode==='units'?o.loose+' units':o.cartons+' cartons + '+o.loose+' units';
   return <section aria-label="Official recording">
     {latest && <p>Shared official quantity {latest.quantity ?? 'blank'} · revision {latest.revision}</p>}
-    {latest && latest.revision!==item.revision && <p role="status">Changed since viewed. Review the current row before recording.</p>}
+    {latest && latest.revision>item.revision && <p role="status">Changed since viewed. Review the current row before recording.</p>}
     {latest?.conflict && <p role="status" aria-label="Conflict status">Official quantity contested · conflict version {latest.conflict.version}
       <button type="button" disabled={busy} onClick={()=>void perform(()=>inspect(latest.conflict!.id))}>Inspect conflict</button></p>}
-    <button type="button" disabled={busy||!writable||stale||!grant||quantity===null||quantity>2147483647||
+    <button type="button" disabled={busy||blocked||!writable||stale||!grant||quantity===null||quantity>2147483647||
       entries.some(entry=>!settled.includes(entry.disposition))||
-      Boolean(latest && latest.revision!==item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
+      Boolean(latest && latest.revision>item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(async()=>{await refresh();})}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>
       {command.mode==='units'?command.loose:command.cartons+' cartons + '+command.loose} · {disposition}
       {!['recorded','contested'].includes(disposition) && <>
-        <button type="button" disabled={busy||!writable||disposition.startsWith('expired')||disposition==='closed'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
-        <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>deliver(command,true))}>Check outcome</button>
+        <button type="button" disabled={busy||blocked||!writable||disposition.startsWith('expired')||disposition==='closed'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
+        <button type="button" disabled={busy||blocked||!writable} onClick={()=>void perform(()=>deliver(command,true))}>Check outcome</button>
       </>}
     </li>)}</ul>
     {conflict && <section aria-label="Conflict">
