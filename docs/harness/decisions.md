@@ -153,3 +153,13 @@ The project owner replied "Approve as recommended" to the H5 plan in the H5 plan
 9. **Governance commits** only after checking the H4 follow-up chat's latest state.
 
 SPEC.md and PLAN.md remain byte-for-byte unchanged. No push, deployment, destructive database operation or spec change.
+
+### Correction to the H4 acceptance record (December 4, 2026)
+
+Item 2 above says the H2-B hang "came with H4 client code". That is wrong.
+
+The follow-up investigation found an environmental cause. After the test's forced Browser.crash, Edge sometimes restores the closed editor tab in the persistent test profile. The restored tab claims the draft, so the test's own tab correctly opens read-only, and the draft-picker clicks wait until the test times out.
+
+The base 3adb086 fails the same way, 3 times in 30. The earlier "10 of 10 at the base" was a small sample.
+
+No product defect is established. The H4 acceptance at 2ecf87e is unchanged.
