@@ -44,3 +44,14 @@ test('I1 a confirmed recording moves only the exact recorded input', () => {
   assert.equal(recordingConfirmed(state, units('8'), command, 2).revision, 1);
   assert.equal(recordingConfirmed({ ...state, revision: 0 }, units('5'), command, 2).revision, 0);
 });
+
+test('I1/I2 a recording confirms the visible input only if its variance reason was the one sent', () => {
+  const state = initialInput(1, true);
+  const command = { ...units('27'), baseRevision: 1, reason: 'Three cones damaged' };
+  assert.equal(recordingConfirmed(state, { ...units('27'), reason: ' Three cones damaged ' }, command, 2).revision, 2);
+  assert.equal(recordingConfirmed(state, { ...units('27'), reason: 'Two damaged' }, command, 2).revision, 1);
+  assert.equal(recordingConfirmed(state, { ...units('27'), reason: '' }, command, 2).revision, 1);
+  // A blank reason is sent as none.
+  assert.equal(recordingConfirmed(state, { ...units('27'), reason: '   ' }, { ...command, reason: null }, 2).revision, 2);
+  assert.equal(recordingConfirmed(state, units('27'), { ...command, reason: null }, 2).revision, 2);
+});

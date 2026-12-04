@@ -7,15 +7,19 @@ import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant }
 type Summary = { countId: string; name: string; status: string; revision: number; roles: string[]; lines: number; counted: number; mine: number };
 type Home = { scope: string; coordinator: boolean; counts: Summary[] };
 type CatalogEntry = { id: string; name: string; shelf: string | null; packSize: number; onHand: number };
-type Line = { itemId: string; item: string; shelf: string; expected: number; packSize: number; official: number | null; assignees?: string[] };
-type Detail = { countId: string; name: string; status: string; revision: number; lines: Line[] };
+type Line = { itemId: string; item: string; shelf: string; expected: number; packSize: number; official: number | null;
+  variance: number | null; reason: string | null; conflict: { id: string; version: number } | null; mine: boolean; assignees?: string[] };
+type Blocker = { itemId: string | null; item: string | null; kind: 'empty' | 'missing' | 'unexplained' | 'conflict' };
+type Detail = { countId: string; name: string; status: string; revision: number; lines: Line[]; blockers: Blocker[] };
 type Pending = { label: string; url: string; body: { operationId: string } & Record<string, unknown>; countId: string };
-type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string };
+type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string } | { view: 'sheet'; countId: string };
 
 export const isCountsRoute = (hash: string) => /^#\/(counts|setup)(\/|$)/.test(hash);
 function route(hash: string): Route {
   const assign = /^#\/setup\/(.+)$/.exec(hash);
   if (assign) return { view: 'assign', countId: decodeURIComponent(assign[1]) };
+  const sheet = /^#\/counts\/(.+)$/.exec(hash);
+  if (sheet) return { view: 'sheet', countId: decodeURIComponent(sheet[1]) };
   return hash.startsWith('#/setup') ? { view: 'setup' } : { view: 'home' };
 }
 const statusName: Record<string, string> = { open: 'Open', submitted: 'Submitted', returned: 'Returned', approved: 'Approved' };
@@ -149,6 +153,7 @@ export function CountsApp() {
       const countId = crypto.randomUUID();
       start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
     }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
+    {current.view === 'sheet' && <Sheet countId={current.countId} />}
     {current.view === 'assign' && <Assign countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
       assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
   </main></div>;
@@ -158,7 +163,8 @@ function MyCounts({ home }: { home: Home }) {
   return <section aria-labelledby="my-counts"><h1 id="my-counts">My Counts</h1>
     {home.counts.length ? <table><thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Your role</th></tr></thead>
       <tbody>{home.counts.map(count => <tr key={count.countId}>
-        <th scope="row">{home.coordinator ? <a href={'#/setup/' + encodeURIComponent(count.countId)}>{count.name}</a> : count.name}</th>
+        <th scope="row"><a href={'#/counts/' + encodeURIComponent(count.countId)}>{count.name}</a>
+          {home.coordinator && <> · <a href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>Assign</a></>}</th>
         <td>{statusName[count.status] ?? count.status}</td>
         <td>{count.roles.includes('counter') ? `${count.mine} lines assigned to you; ${count.counted} of ${count.lines} counted` : `${count.counted} of ${count.lines} counted`}</td>
         <td>{count.roles.join(', ')}</td></tr>)}</tbody></table>
@@ -209,5 +215,62 @@ function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: b
         <td>{line.assignees?.join(', ') || 'Nobody'}</td></tr>)}</tbody></table>
     <label>Counter<input value={counter} onChange={event => setCounter(event.target.value.trim())} /></label>
     <button disabled={busy || !valid} onClick={() => assign(chosen.map(itemId => ({ itemId, userId: counter })))}>Assign</button>
+  </section>;
+}
+
+// The count sheet. Readiness covers the whole count; a counter sees and counts its own lines.
+const blockerText: Record<Blocker['kind'], string> = {
+  empty: 'The count has no lines.', missing: 'not counted', unexplained: 'variance needs a reason', conflict: 'open conflict' };
+type Filter = 'all' | 'uncounted' | 'discrepancies' | 'conflicts';
+type Sort = 'shelf' | 'item' | 'variance';
+const filters: Record<Filter, (line: Line) => boolean> = {
+  all: () => true,
+  uncounted: line => line.official === null,
+  discrepancies: line => line.variance !== null && line.variance !== 0,
+  conflicts: line => line.conflict !== null,
+};
+const sorts: Record<Sort, (a: Line, b: Line) => number> = {
+  shelf: (a, b) => a.shelf.localeCompare(b.shelf) || a.item.localeCompare(b.item) || a.itemId.localeCompare(b.itemId),
+  item: (a, b) => a.item.localeCompare(b.item) || a.itemId.localeCompare(b.itemId),
+  variance: (a, b) => Math.abs(b.variance ?? -1) - Math.abs(a.variance ?? -1) || sorts.shelf(a, b),
+};
+const signed = (value: number) => value < 0 ? '−' + -value : value > 0 ? '+' + value : '0';
+function lineState(line: Line) {
+  if (line.conflict) return 'Open conflict';
+  if (line.official === null) return 'Not counted';
+  if (line.variance === 0) return 'Matches';
+  return line.reason?.trim() ? 'Variance explained' : 'Variance needs a reason';
+}
+
+function Sheet({ countId }: { countId: string }) {
+  const [detail, setDetail] = useState<Detail>();
+  const [failure, setFailure] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [sort, setSort] = useState<Sort>('shelf');
+  useEffect(() => {
+    readJson('/api/counts/' + encodeURIComponent(countId)).then(setDetail).catch(() => setFailure('This count is unavailable to you.'));
+  }, [countId]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!detail) return <p role="status">Loading count sheet…</p>;
+  const counting = detail.status === 'open' || detail.status === 'returned';
+  const shown = detail.lines.filter(filters[filter]).sort(sorts[sort]);
+  return <section aria-labelledby="sheet"><h1 id="sheet">{detail.name}</h1>
+    <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    <section aria-label="Submission readiness">{detail.blockers.length
+      ? <><p>Not ready to submit.</p><ul>{detail.blockers.map(blocker => <li key={blocker.kind + (blocker.itemId ?? '')}>
+          {blocker.item ? blocker.item + ': ' + blockerText[blocker.kind] : blockerText[blocker.kind]}</li>)}</ul></>
+      : <p>Ready to submit.</p>}</section>
+    <label>Show<select value={filter} onChange={event => setFilter(event.target.value as Filter)}>
+      <option value="all">All lines</option><option value="uncounted">Not counted</option>
+      <option value="discrepancies">Discrepancies</option><option value="conflicts">Open conflicts</option></select></label>
+    <label>Sort by<select value={sort} onChange={event => setSort(event.target.value as Sort)}>
+      <option value="shelf">Shelf</option><option value="item">Item</option><option value="variance">Largest variance</option></select></label>
+    <table><caption>{shown.length} of {detail.lines.length} lines</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Official</th>
+        <th scope="col">Variance</th><th scope="col">Reason</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
+      <tbody>{shown.map(line => <tr key={line.itemId}>
+        <th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.official ?? '—'}</td>
+        <td>{line.variance === null ? '—' : signed(line.variance)}</td><td>{line.reason ?? ''}</td><td>{lineState(line)}</td>
+        <td>{line.mine && counting && <a href={'/?item=' + encodeURIComponent(line.itemId)}>{'Count ' + line.item}</a>}</td></tr>)}</tbody></table>
   </section>;
 }

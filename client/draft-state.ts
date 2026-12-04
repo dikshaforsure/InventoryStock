@@ -15,7 +15,9 @@ export type InputState = {
   dirty: boolean;
 };
 export type RowFacts = { itemRevision: number; headRevision: number | undefined; hasInput: boolean };
-type Values = { mode: string; cartons: string; loose: string };
+type Values = { mode: string; cartons: string; loose: string; reason?: string | null };
+// A reason is compared as sent: trimmed, and blank means none.
+export const sentReason = (reason: string | null | undefined) => reason?.trim() || null;
 
 export function initialInput(itemRevision: number, hasHead: boolean): InputState {
   return { epoch: 0, revision: itemRevision, edited: false, saved: hasHead, dirty: false };
@@ -56,10 +58,11 @@ export function acknowledged(state: InputState, epoch: number, revision: number,
 }
 
 // The only change since this input was viewed is the user's own confirmed recording. Visible
-// input that differs from the command was not recorded, so it keeps its revision.
+// input that differs from the command, including its reason, was not recorded, so it keeps its revision.
 export function recordingConfirmed(state: InputState, visible: Values,
   command: Values & { baseRevision: number }, revision: number): InputState {
   const recorded = visible.mode === command.mode && visible.loose === command.loose &&
-    (visible.mode === 'units' || visible.cartons === command.cartons);
+    (visible.mode === 'units' || visible.cartons === command.cartons) &&
+    sentReason(visible.reason) === sentReason(command.reason);
   return recorded && state.revision === command.baseRevision ? { ...state, revision } : state;
 }

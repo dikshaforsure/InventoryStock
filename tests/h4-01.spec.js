@@ -178,3 +178,87 @@ test('H4-01 AC-08/AC-09: setup commands are authorized at commit, deduplicated a
   expect(await json(await counter.get('/api/count-commands/' + closed.operationId))).toEqual({ status: 404, body: { disposition: 'unknown' } });
   expect(await json(await coordinator.get('/api/count-commands/' + signature + '.' + randomUUID()))).toEqual({ status: 404, body: { disposition: 'unknown' } });
 });
+
+// Slice 3: count sheet, reasons, discrepancies and submission readiness.
+async function seededCount(playwright, assign) {
+  const coordinator = await api(playwright, 'coordinator');
+  const body = await createBody(coordinator, 'Sheet ' + randomUUID().slice(0, 8), Object.keys(assign));
+  expect((await post(coordinator, '/api/counts', body)).status).toBe(200);
+  const pairs = Object.entries(assign).map(([id, userId]) => ({ itemId: body.countId + '/' + id, userId }));
+  expect((await post(coordinator, `/api/counts/${body.countId}/assignments`, await assignBody(coordinator, body.countId, pairs))).status).toBe(200);
+  return body.countId;
+}
+const readiness = page => page.getByRole('region', { name: 'Submission readiness' });
+const recording = page => page.getByRole('status', { name: 'Recording status' });
+async function recordFromSheet(page, item, { cartons, loose, reason, preview }) {
+  await page.getByRole('link', { name: 'Count ' + item }).click();
+  await expect(page.getByRole('heading', { name: item })).toBeVisible();
+  if (cartons !== undefined) await page.getByLabel('Cartons', { exact: true }).fill(cartons);
+  await page.getByLabel('Loose units', { exact: true }).fill(loose);
+  if (preview !== undefined) await expect(page.getByLabel('Preview')).toHaveText(preview);
+  if (reason !== undefined) await page.getByLabel('Variance reason').fill(reason);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(recording(page)).toHaveText('Record Count queued on this device.');
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(recording(page)).toHaveText('Server confirmed Record Count.');
+  await page.getByRole('link', { name: 'Back to count sheet' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Sheet ');
+}
+
+test('H4-01 AC-02/AC-03: the count sheet shows variances, needs reasons and blocks submission until every line is ready', async ({ browser, playwright }) => {
+  const countId = await seededCount(playwright, { 'north-cones': 'h4-counter', 'north-bibs': 'h4-counter' });
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('h4counter') });
+  const page = await context.newPage();
+  await page.goto('/#/counts/' + countId);
+  await expect(readiness(page)).toContainText('Not ready to submit.');
+  await expect(readiness(page)).toContainText('Training cones: not counted');
+  await expect(readiness(page)).toContainText('Training bibs: not counted');
+
+  // AC-02: two cartons of 12 and three loose against 30, recorded without a reason.
+  await recordFromSheet(page, 'Training cones', { cartons: '2', loose: '3', preview: '27' });
+  const cones = page.getByRole('row', { name: /Training cones/ });
+  await expect(cones).toContainText('Training conesShelf A3027−3Variance needs a reason');
+  await expect(readiness(page)).toContainText('Training cones: variance needs a reason');
+
+  // The Discrepancies view lists only lines whose official quantity differs from the baseline.
+  await page.getByLabel('Show').selectOption('discrepancies');
+  await expect(page.getByRole('table')).toContainText('1 of 2 lines');
+  await expect(page.getByRole('row', { name: /Training bibs/ })).toHaveCount(0);
+  await page.getByLabel('Show').selectOption('all');
+
+  // Decision 5: the reason must be on the official observation, so the line is recorded again with one.
+  await recordFromSheet(page, 'Training cones', { cartons: '2', loose: '3', reason: 'Three cones damaged' });
+  await expect(cones).toContainText('−3Three cones damagedVariance explained');
+  await recordFromSheet(page, 'Training bibs', { cartons: '', loose: '10' });
+  await expect(page.getByRole('row', { name: /Training bibs/ })).toContainText('1010' + '0Matches');
+  await expect(readiness(page)).toHaveText('Ready to submit.');
+  await page.getByLabel('Sort by').selectOption('variance');
+  await expect(page.getByRole('row').nth(1)).toContainText('Training cones');
+
+  const { rows } = await db.query(`SELECT e.observation->>'reason' AS reason, r.quantity FROM shared_row r
+    JOIN record_event e ON e.id=r.official_event WHERE r.count_id=$1 ORDER BY r.item_id`, [countId]);
+  expect(rows).toEqual([{ reason: null, quantity: 10 }, { reason: 'Three cones damaged', quantity: 27 }]);
+  await context.close();
+});
+
+test('H4-01 AC-09: item selection never widens access, and readiness covers lines assigned to others', async ({ playwright }) => {
+  const countId = await seededCount(playwright, { 'north-cones': 'h4-counter', 'north-bibs': 'h4-counter-2' });
+  const counter = await api(playwright, 'h4counter');
+  const other = await api(playwright, 'h4other');
+  const cones = countId + '/north-cones';
+  expect((await json(await counter.get('/api/item?itemId=' + encodeURIComponent(cones)))).body.id).toBe(cones);
+  expect((await json(await other.get('/api/item?itemId=' + encodeURIComponent(cones)))).status).toBe(404);
+  expect((await json(await other.get('/api/record-grant?itemId=' + encodeURIComponent(cones)))).status).toBe(403);
+  expect((await json(await counter.get('/api/item?itemId='))).status).toBe(400);
+  const detail = (await json(await counter.get('/api/counts/' + countId))).body;
+  expect(detail.lines.map(line => line.itemId)).toEqual([cones]);
+  expect(detail.blockers).toEqual([
+    { itemId: cones, kind: 'missing', item: 'Training cones' },
+    { itemId: countId + '/north-bibs', kind: 'missing', item: 'Training bibs' }]);
+  // A reason longer than 512 characters is refused before any effect.
+  const { grant } = (await json(await counter.get('/api/record-grant?itemId=' + encodeURIComponent(cones)))).body;
+  const long = await json(await counter.post('/api/recordings', { data: { itemId: cones, baseRevision: 1, grant,
+    operationId: grant.signature + '.' + randomUUID(), mode: 'units', cartons: '', loose: '27', reason: 'x'.repeat(513) } }));
+  expect(long.status).toBe(400);
+  expect((await db.query('SELECT count(*)::int AS n FROM record_event WHERE item_id=$1', [cones])).rows).toEqual([{ n: 0 }]);
+});

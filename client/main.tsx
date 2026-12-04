@@ -16,6 +16,7 @@ import './style.css';
 import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
 import { CountsApp, isCountsRoute } from './counts';
+import { selectedItem, sheetLink, withSelection } from './selection';
 
 type Item = {
   id: string;
@@ -127,7 +128,7 @@ function App() {
     window.addEventListener('pageshow', check);
     document.addEventListener('visibilitychange', visibility);
     const timer = window.setInterval(check, 500);
-    fetch('/api/item', { cache: 'no-store' })
+    fetch(withSelection('/api/item'), { cache: 'no-store' })
       .catch(() => {
         if (!cancelled) setError(lockedMessage);
         return null;
@@ -140,6 +141,8 @@ function App() {
           const { recoveryKey: key, ...item }: Item & { recoveryKey?: string } = await exchanged.json();
           if (cancelled) return null;
           if (typeof key !== 'string' || !key) throw new Error(lockedMessage);
+          // Recovery restores one verified item; a different selected item stays closed here.
+          if (selectedItem && item.id !== selectedItem) throw new Error('Item unavailable');
           recoveryKey = key;
           return item;
         }
@@ -276,7 +279,7 @@ function Editor({ item, entry, token, onRevision }: {
   }, [key, item.id, item.revision, local]);
 
   async function refreshItem() {
-    const refreshed: Item = await receiveJson('/api/item');
+    const refreshed: Item = await receiveJson(withSelection('/api/item'));
     if (refreshed.id !== item.id || refreshed.scope !== item.scope || refreshed.lease.issued !== item.lease.issued) return;
     await validateRecovery(refreshed);
     onRevision(refreshed);
@@ -311,9 +314,9 @@ function Editor({ item, entry, token, onRevision }: {
     }
   }
 
-  async function confirmRecording(command: PendingRecord, revision: number) {
+  async function confirmRecording(command: PendingRecord, revision: number, reason: string | null) {
     if (!token || !writable || revision !== item.revision + 1) return;
-    const refreshed: Item = await receiveJson('/api/item');
+    const refreshed: Item = await receiveJson(withSelection('/api/item'));
     if (refreshed.id !== item.id || refreshed.scope !== item.scope ||
         refreshed.lease.issued !== item.lease.issued || refreshed.revision !== revision) return;
     await validateRecovery(refreshed);
@@ -323,7 +326,7 @@ function Editor({ item, entry, token, onRevision }: {
     if (next !== current && viewRef.current === current) {
       setView(next);
       setLocal(next.head);
-      applyInput(recordingConfirmed(input.current, draftRef.current, command, revision));
+      applyInput(recordingConfirmed(input.current, { ...draftRef.current, reason }, command, revision));
     }
     onRevision(refreshed);
   }
@@ -565,6 +568,7 @@ function Editor({ item, entry, token, onRevision }: {
 
   return (
     <main>
+      {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
       <h1>{item.stocktake}</h1>
       <p>{item.shelf}</p>
       <section aria-labelledby="item">

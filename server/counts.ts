@@ -6,7 +6,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { Principal } from './app.js';
 import { countFacts, permits, type CountAction } from './authorization.js';
 import { availableUntil, classify, countGrant, fingerprint, verifyCountGrant } from './commands.js';
-import { acceptsRecording } from './lifecycle.js';
+import { acceptsRecording, submissionBlockers } from './lifecycle.js';
 
 export type CommandKind = 'create' | 'assign' | 'submit' | 'return' | 'approve';
 type Current = (request: Request, principal: Principal) => Promise<boolean>;
@@ -119,16 +119,28 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       if (!count) { res.sendStatus(404); return; }
       // Counters see their own lines; Coordinators and Reviewers see every line and its assignees.
       const everything = facts.coordinator || facts.reviewer;
-      const { rows: lines } = await db.query(`SELECT i.id AS "itemId", i.item, i.shelf, i.expected_quantity AS expected,
+      // Every line, with the reason carried by its official observation and any open conflict.
+      const { rows: all } = await db.query(`SELECT i.id AS "itemId", i.item, i.shelf, i.expected_quantity AS expected,
           i.frozen_pack_size AS "packSize", r.quantity AS official, i.revision + r.version_offset AS revision,
+          e.observation->>'reason' AS reason,
+          CASE WHEN f.id IS NOT NULL THEN jsonb_build_object('id',f.id,'version',f.version) END AS conflict,
+          EXISTS (SELECT 1 FROM count_assignment a WHERE a.tenant_id=r.tenant_id AND a.item_id=r.item_id
+            AND a.user_id=$3 AND a.assignment_active AND a.can_count) AS mine,
           CASE WHEN $4 THEN coalesce((SELECT array_agg(a.user_id ORDER BY a.user_id) FROM count_assignment a
             WHERE a.tenant_id=r.tenant_id AND a.item_id=r.item_id AND a.assignment_active), '{}') END AS assignees
         FROM shared_row r JOIN stocktake_item i ON i.id=r.item_id
-        WHERE r.tenant_id=$1 AND r.count_id=$2 AND ($4 OR EXISTS (SELECT 1 FROM count_assignment a
-          WHERE a.tenant_id=r.tenant_id AND a.item_id=r.item_id AND a.user_id=$3 AND a.assignment_active AND a.can_count))
+        LEFT JOIN record_event e ON e.id=r.official_event
+        LEFT JOIN count_conflict f ON f.tenant_id=r.tenant_id AND f.item_id=r.item_id AND f.resolved_at IS NULL
+        WHERE r.tenant_id=$1 AND r.count_id=$2
         ORDER BY i.shelf, i.item, i.id`, [p.tenantId, countId, p.userId, everything]);
+      // Submission readiness covers the whole count (lifecycle.ts); a counter sees the details of its own lines.
+      const blockers = submissionBlockers(all.map(row => ({ itemId: row.itemId, expected: row.expected, official: row.official,
+        reason: row.reason, conflict: Boolean(row.conflict) })))
+        .map(blocker => ({ ...blocker, item: all.find(row => row.itemId === blocker.itemId)?.item ?? null }));
+      const lines = all.filter(row => everything || row.mine).map(({ assignees, mine, ...line }) => ({
+        ...line, mine, variance: line.official === null ? null : line.official - line.expected, ...(everything ? { assignees } : {}) }));
       if (!await current(req, p)) { res.sendStatus(403); return; }
-      res.json({ ...count, lines: lines.map(({ assignees, ...line }) => everything ? { ...line, assignees } : line) });
+      res.json({ ...count, lines, blockers });
     }, ' ISOLATION LEVEL REPEATABLE READ');
   });
 

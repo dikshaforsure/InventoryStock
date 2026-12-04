@@ -19,6 +19,13 @@ function withinRecoveryItem(principal: Principal, id: unknown, revision: unknown
   return !item || (item.id === id && item.revision === revision);
 }
 
+// undefined: malformed; null: no selection.
+function selection(request: Request): string | null | undefined {
+  const { itemId } = request.query;
+  if (itemId === undefined) return null;
+  return textField(itemId) && itemId ? itemId : undefined;
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
@@ -68,15 +75,17 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     return current !== null && current.tenantId === original.tenantId &&
       current.userId === original.userId && current.authenticatedAt === original.authenticatedAt;
   }
-  async function assignedRow(principal: Principal) {
+  // H4: an optional selected item narrows the default first-assigned item; eligibility is unchanged.
+  async function assignedRow(principal: Principal, selected: string | null = null) {
     const { rows } = await pool.query(`
       SELECT item.id, item.stocktake, item.shelf, item.item, item.expected_quantity,
              item.frozen_pack_size, item.official_quantity, item.revision
       ${assignedItem}
       AND ($3::text IS NULL OR (item.id = $3 AND item.revision = $4))
+      AND ($5::text IS NULL OR item.id = $5)
       ORDER BY item.id LIMIT 1
     `, [principal.tenantId, principal.userId, principal.recoveryItem?.id ?? null,
-      principal.recoveryItem?.revision ?? null]);
+      principal.recoveryItem?.revision ?? null, selected]);
     return rows[0];
   }
   function itemResponse(item: RecoveryItem, request: Request, principal: Principal) {
@@ -132,7 +141,9 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   });
   app.get('/api/record-grant', async (request, response) => {
     const p: Principal = response.locals.principal;
-    const item = await assignedRow(p);
+    const selected = selection(request);
+    if (selected === undefined) { response.sendStatus(400); return; }
+    const item = await assignedRow(p, selected);
     if (!item) { response.sendStatus(403); return; }
     const grant = await commandGrant(pool,p,item.id);
     if (!await current(request,p)) { response.sendStatus(403); return; }
@@ -182,7 +193,9 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
 
   app.get('/api/item', async (request, response) => {
     const principal: Principal = response.locals.principal;
-    const item = await assignedRow(principal);
+    const selected = selection(request);
+    if (selected === undefined) { response.sendStatus(400); return; }
+    const item = await assignedRow(principal, selected);
     if (!item) {
       response.sendStatus(404);
       return;
