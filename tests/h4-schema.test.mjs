@@ -74,6 +74,63 @@ test('I4 an approved count and its rows, observations and conflicts are immutabl
   });
 });
 
+test('I4 an approved count gains no line, keeps its names, observations and audit', async () => {
+  await inRollback(async db => {
+    const event = async op => (await db.query(`INSERT INTO record_event(tenant_id,actor,operation_id,item_id,observation,recorded_at)
+      VALUES ('north','counter',$1,'fixture-item','{"quantity":1}',now()) RETURNING id`, [op])).rows[0].id;
+    const [first, second] = [await event('a'), await event('b')];
+    const { rows: [conflict] } = await db.query(`INSERT INTO count_conflict(tenant_id,item_id,version) VALUES ('north','fixture-item',1) RETURNING id`);
+    await db.query('INSERT INTO conflict_observation VALUES ($1,$2)', [conflict.id, first]);
+    await db.query(`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision)
+      VALUES ('north','Equipment room','counter','submit-op','submit','open','submitted',2)`);
+    await db.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE ${count}`);
+    await db.query(`UPDATE shared_count SET status='approved',revision=3 WHERE ${count}`);
+    // The approval's own audit row, written after the status change as the Approve command does.
+    await db.query(`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision)
+      VALUES ('north','Equipment room','reviewer','approve-op','approve','submitted','approved',3)`);
+    // A line outside any count, which an approved count must not take in.
+    await db.query(`INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size)
+      VALUES ('loose-line','elsewhere','A','Loose',1,1)`);
+    for (const [sql, message] of [
+      [`INSERT INTO shared_row(tenant_id,count_id,item_id) VALUES ('north','Equipment room','loose-line')`, /immutable/],
+      [`INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size)
+        VALUES ('extra-line','Equipment room','A','Extra',1,1)`, /immutable/],
+      [`UPDATE stocktake_item SET item='Renamed' WHERE id='fixture-item'`, /immutable/],
+      [`UPDATE stocktake_item SET shelf='Z' WHERE id='fixture-item'`, /immutable/],
+      [`DELETE FROM shared_row WHERE tenant_id='north' AND item_id='fixture-item'`, /immutable/],
+      [`INSERT INTO conflict_observation VALUES ('${conflict.id}',${second})`, /immutable/],
+      [`DELETE FROM conflict_observation WHERE conflict_id='${conflict.id}'`, /immutable/],
+      [`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision)
+        VALUES ('north','Equipment room','reviewer','again-op','approve','submitted','approved',3)`, /immutable/],
+      [`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision,reason)
+        VALUES ('north','Equipment room','reviewer','return-op','return','approved','returned',4,'x')`, /immutable/],
+      [`UPDATE count_transition SET actor='someone' WHERE count_id='Equipment room'`, /append-only/],
+      [`DELETE FROM count_transition WHERE count_id='Equipment room'`, /append-only/],
+      ['TRUNCATE count_transition', /append-only/],
+    ]) {
+      await db.query('SAVEPOINT s');
+      await assert.rejects(db.query(sql), { message });
+      await db.query('ROLLBACK TO SAVEPOINT s');
+    }
+    const { rows } = await db.query(`SELECT kind,actor FROM count_transition WHERE count_id='Equipment room' ORDER BY id`);
+    assert.deepEqual(rows, [{ kind: 'submit', actor: 'counter' }, { kind: 'approve', actor: 'reviewer' }]);
+    // Another tenant's count still takes in lines.
+    await db.query(`INSERT INTO shared_row(tenant_id,count_id,item_id) VALUES ('south','Equipment room','loose-line')`);
+  });
+});
+
+test('I4 the count audit is append-only before approval too', async () => {
+  await inRollback(async db => {
+    await db.query(`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision)
+      VALUES ('north','Equipment room','counter','submit-op','submit','open','submitted',2)`);
+    for (const sql of [`UPDATE count_transition SET revision=5`, `DELETE FROM count_transition`]) {
+      await db.query('SAVEPOINT s');
+      await assert.rejects(db.query(sql), /append-only/);
+      await db.query('ROLLBACK TO SAVEPOINT s');
+    }
+  });
+});
+
 test('I3 one receipt and one audited transition per command ID', async () => {
   await inRollback(async db => {
     const receipt = `INSERT INTO count_command(tenant_id,actor,operation_id,kind,count_id,fingerprint,outcome,available_until)

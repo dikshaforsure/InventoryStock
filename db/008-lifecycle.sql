@@ -70,12 +70,71 @@ BEGIN
   END IF;
   RETURN OLD;
 END $$;
-CREATE OR REPLACE TRIGGER shared_row_approved BEFORE UPDATE OR DELETE ON shared_row
-  FOR EACH ROW EXECUTE FUNCTION refuse_approved_change();
 CREATE OR REPLACE TRIGGER record_event_approved BEFORE INSERT OR UPDATE OR DELETE ON record_event
   FOR EACH ROW EXECUTE FUNCTION refuse_approved_change();
 CREATE OR REPLACE TRIGGER count_conflict_approved BEFORE INSERT OR UPDATE OR DELETE ON count_conflict
   FOR EACH ROW EXECUTE FUNCTION refuse_approved_change();
+
+-- An approved count gains, loses and changes no line: checked by the count on both sides of the change.
+CREATE OR REPLACE FUNCTION approved_count(tenant text, count_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM shared_count WHERE tenant_id=tenant AND count_id=count_name AND status='approved')
+$$;
+CREATE OR REPLACE FUNCTION refuse_approved_line() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP IN ('UPDATE','DELETE') THEN
+    IF approved_count(OLD.tenant_id, OLD.count_id) THEN
+      RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF TG_OP IN ('INSERT','UPDATE') THEN
+    IF approved_count(NEW.tenant_id, NEW.count_id) THEN
+      RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  RETURN OLD;
+END $$;
+CREATE OR REPLACE TRIGGER shared_row_approved BEFORE INSERT OR UPDATE OR DELETE ON shared_row
+  FOR EACH ROW EXECUTE FUNCTION refuse_approved_line();
+
+-- Line names and shelves shown in the final report. Line IDs are global, so a line in an approved
+-- count of any tenant is frozen; a new line may not be filed under an approved count's ID.
+CREATE OR REPLACE FUNCTION refuse_approved_item() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP IN ('UPDATE','DELETE') THEN
+    IF EXISTS (SELECT 1 FROM shared_row WHERE item_id=OLD.id AND approved_count(tenant_id, count_id)) THEN
+      RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF TG_OP IN ('INSERT','UPDATE') THEN
+    IF EXISTS (SELECT 1 FROM shared_count WHERE count_id=NEW.stocktake AND status='approved') THEN
+      RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  RETURN OLD;
+END $$;
+CREATE OR REPLACE TRIGGER stocktake_item_approved BEFORE INSERT OR UPDATE OR DELETE ON stocktake_item
+  FOR EACH ROW EXECUTE FUNCTION refuse_approved_item();
+
+-- The observations behind a conflict of an approved count.
+CREATE OR REPLACE FUNCTION refuse_approved_observation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP IN ('UPDATE','DELETE') THEN
+    IF EXISTS (SELECT 1 FROM count_conflict f WHERE f.id=OLD.conflict_id AND approved_row(f.tenant_id, f.item_id)) THEN
+      RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF TG_OP IN ('INSERT','UPDATE') THEN
+    IF EXISTS (SELECT 1 FROM count_conflict f WHERE f.id=NEW.conflict_id AND approved_row(f.tenant_id, f.item_id)) THEN
+      RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  RETURN OLD;
+END $$;
+CREATE OR REPLACE TRIGGER conflict_observation_approved BEFORE INSERT OR UPDATE OR DELETE ON conflict_observation
+  FOR EACH ROW EXECUTE FUNCTION refuse_approved_observation();
 
 -- Roles (decision 4): fixture-seeded only. With no rows, every setup and review command fails closed.
 CREATE TABLE IF NOT EXISTS count_coordinator (
@@ -131,4 +190,20 @@ CREATE TABLE IF NOT EXISTS count_transition (
   UNIQUE (tenant_id,actor,operation_id),
   FOREIGN KEY (tenant_id,count_id) REFERENCES shared_count
 );
+-- The audit is append-only, and approval is its last entry for a count.
+CREATE OR REPLACE FUNCTION guard_count_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    RAISE EXCEPTION 'The count audit is append-only' USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM count_transition WHERE tenant_id=NEW.tenant_id AND count_id=NEW.count_id AND to_status='approved')
+     OR NEW.to_status <> 'approved' AND approved_count(NEW.tenant_id, NEW.count_id) THEN
+    RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER count_transition_audit BEFORE INSERT OR UPDATE OR DELETE ON count_transition
+  FOR EACH ROW EXECUTE FUNCTION guard_count_audit();
+CREATE OR REPLACE TRIGGER count_transition_truncate BEFORE TRUNCATE ON count_transition
+  FOR EACH STATEMENT EXECUTE FUNCTION guard_count_audit();
 COMMIT;
