@@ -648,6 +648,31 @@ test('H3-02 a Reviewer whose delegation is revoked sees no resolvable conflicts 
 });
 
 // ---- Draft lifecycle: durable, discoverable and recoverable across review, edits, reloads and restarts ----
+async function snapshot(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('spectov-checkpoints');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction(['heads', 'claims'], 'readonly');
+      const read = name => ({ keys: tx.objectStore(name).getAllKeys(), values: tx.objectStore(name).getAll() });
+      const heads = read('heads'), claims = read('claims');
+      tx.oncomplete = () => {
+        open.result.close();
+        const pairs = ({ keys, values }) => keys.result.map((key, i) => [JSON.stringify(key), JSON.stringify(values.result[i])]);
+        resolve({ heads: pairs(heads), claims: pairs(claims) });
+      };
+    };
+  }));
+}
+// Holds the next draft continuation after server validation, before its local write, and signals arrival.
+async function holdContinuation(page) {
+  await page.evaluate(() => {
+    const query = navigator.locks.query.bind(navigator.locks);
+    window.reached = false;
+    window.held = new Promise(resolve => { window.release = resolve; });
+    navigator.locks.query = async () => { const result = await query(); window.reached = true; await window.held; return result; };
+  });
+}
 async function heads(page) {
   return (await stored(page)).filter(entry => entry.value?.itemId === item && typeof entry.value.loose === 'string' && !entry.value.command)
     .map(entry => ({ key: entry.key, loose: entry.value.loose, itemVersion: entry.value.itemVersion, source: entry.value.source,
@@ -852,14 +877,11 @@ test('H3-02 drafts: a delayed continuation in another tab never overwrites a new
   await expect(picker.getByRole('button', { name: `Open local draft ${six.source.slice(0, 8)} · save ${six.generation}` })).toBeVisible();
   await expect(picker.getByRole('button', { name: new RegExp(openSibling.source.slice(0, 8)) })).toHaveCount(0);
   // Tab A starts another continuation and is held after server validation, before its local write.
-  await tabA.evaluate(() => {
-    const query = navigator.locks.query.bind(navigator.locks);
-    window.held = new Promise(resolve => { window.release = resolve; });
-    navigator.locks.query = async () => { const result = await query(); await window.held; return result; };
-  });
+  await holdContinuation(tabA);
   await tabA.getByRole('button', { name: /Show drafts from earlier revisions/ }).click();
   await tabA.getByRole('region', { name: 'Drafts from earlier revisions' })
     .getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  await tabA.waitForFunction(() => window.reached === true);
   // Tab B takes the revision slot, records it to a newer revision, saves 777 and closes.
   const tabB = await context.newPage();
   await tabB.goto('/');
@@ -872,9 +894,11 @@ test('H3-02 drafts: a delayed continuation in another tab never overwrites a new
   await saveDraft(tabB);
   const events = (await effects()).events;
   await tabB.close();
-  // Tab A resumes against its outdated revision: it writes nothing.
+  // Tab A resumes against its outdated revision: it writes nothing at all.
+  const before = await snapshot(tabA);
   await tabA.evaluate(() => window.release());
   await expect(tabA.getByRole('status', { name: 'Draft review' })).toContainText('reload to compare again');
+  expect(await snapshot(tabA)).toEqual(before);
   const stored777 = (await heads(tabA)).filter(h => h.loose === '777');
   expect(stored777).toHaveLength(1);
   expect(stored777[0].itemVersion).toBe(revision + 1);
@@ -886,4 +910,78 @@ test('H3-02 drafts: a delayed continuation in another tab never overwrites a new
   expect(all.some(h => h.loose === '5' && h.itemVersion === revision)).toBe(true);
   expect((await effects()).events).toBe(events);
   await context.close();
+});
+
+test('H3-02 drafts: a delayed continuation writes nothing when a newer draft is in a sibling slot', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const tabA = await context.newPage();
+  await tabA.goto('/');
+  await units(tabA, '5');
+  await saveDraft(tabA);
+  const revision = await advanceElsewhere(playwright, 9);
+  await tabA.reload();
+  await units(tabA, '6');
+  await saveDraft(tabA);
+  // Tab A starts continuing the earlier draft and is held after server validation.
+  await holdContinuation(tabA);
+  await tabA.getByRole('button', { name: /Show drafts from earlier revisions/ }).click();
+  await tabA.getByRole('region', { name: 'Drafts from earlier revisions' })
+    .getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  await tabA.waitForFunction(() => window.reached === true);
+  // Tab B cannot own A's draft, so it saves a separate sibling draft, records it and saves 777 there.
+  const tabB = await context.newPage();
+  await tabB.goto('/');
+  await expect(tabB.getByText('This draft is read-only in this tab.')).toBeVisible();
+  await tabB.getByRole('button', { name: 'Save as a separate draft' }).click();
+  await expect(tabB.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+  await tabB.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await tabB.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(tabB)).toHaveText('Server confirmed Record Count.');
+  await units(tabB, '777');
+  await saveDraft(tabB);
+  const newer = (await heads(tabB)).find(h => h.loose === '777');
+  expect(Array.isArray(newer.key)).toBe(true);
+  expect(newer.itemVersion).toBe(revision + 1);
+  const events = (await effects()).events;
+  await tabB.close();
+  // Tab A resumes: zero writes, and it says why.
+  const before = await snapshot(tabA);
+  await tabA.evaluate(() => window.release());
+  await expect(tabA.getByRole('status', { name: 'Draft review' })).toContainText('reload to compare again');
+  expect(await snapshot(tabA)).toEqual(before);
+  // After a reload the 777 sibling is offered by Find drafts and opens exactly.
+  await tabA.reload();
+  await tabA.getByRole('button', { name: 'Find drafts' }).click();
+  await tabA.getByRole('list', { name: 'Drafts' })
+    .getByRole('button', { name: `Open local draft ${newer.source.slice(0, 8)} · save ${newer.generation}` }).click();
+  await expect(tabA.getByLabel('Loose units', { exact: true })).toHaveValue('777');
+  expect((await effects()).events).toBe(events);
+  await context.close();
+});
+
+test('H3-02 N-g refreshing the review list clears a conflict that is no longer listed', async ({ browser, playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 141));
+  await record(other, command(await grantFor(other), base, 142));
+  const open = await openConflict();
+  await delegate('fixture-reviewer');
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Inspect conflict for Training cones' }).click();
+  await expect(page.getByRole('button', { name: /Choose observation 142 / })).toBeVisible();
+  // Another delegated reviewer settles it meanwhile, so the refreshed list no longer contains it.
+  await delegate('counter');
+  const resolver = await client(playwright, 'b');
+  expect((await resolve(resolver, open.id, await resolution(resolver, open.version, open.events[1], open.id))).status).toBe(403);
+  await delegate('counter', false);
+  const second = await client(playwright, 'reviewer');
+  expect((await resolve(second, open.id, await resolution(second, open.version, open.events[0], open.id))).body.disposition).toBe('resolved');
+  await page.getByRole('button', { name: 'Refresh conflicts' }).click();
+  await expect(page.getByText('No open conflicts.')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Conflict', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Choose observation/ })).toHaveCount(0);
+  await context.close();
+  await Promise.all([a.dispose(), other.dispose(), resolver.dispose(), second.dispose()]);
 });

@@ -514,14 +514,17 @@ export async function advanceReviewedDraft(
     // content stays unambiguous. Any other continuation is a sibling, listed by Find drafts.
     const prefix='['+JSON.stringify(key)+',';
     const named=heads.getAll(IDBKeyRange.bound(prefix,prefix+'\uffff')), base=heads.get(key);
+    // Sibling and archived drafts too: every array-keyed slot of this item.
+    const siblings=heads.getAll(IDBKeyRange.bound([key],[key,[]]));
     const existing=heads.get(target), owner=claims.get(target);
     owner.onsuccess=()=>{
       try {
         requireLease();
         const held=owner.result as Claim|undefined;
         const stored=[...named.result,base.result,existing.result];
-        // A draft newer than this tab's revision means its view is outdated: write nothing.
-        if(stored.some(value=>isRecord(value) && typeof value.itemVersion==='number' && value.itemVersion>item.revision)) {
+        // A draft newer than this tab's revision, in any slot, means its view is outdated: write nothing.
+        if([...stored,...siblings.result].some(value=>isRecord(value) && value.itemId===item.id &&
+            typeof value.itemVersion==='number' && value.itemVersion>item.revision)) {
           abortPending(tx); return;
         }
         // Never write over an occupied slot, whatever its revision or whether its editor is open.

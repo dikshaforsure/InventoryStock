@@ -58,6 +58,8 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
     const next: ReviewState & { scope: string } = await response.json();
     if (next.scope !== state.scope) { lockWork(); return; }
     setState(next);
+    // An inspected conflict that is no longer listed is no longer resolvable here.
+    setConflict(open => open && next.conflicts.some(entry => entry.id === open.id) ? open : undefined);
   }
   // Conflict detail without locking the session on a lost delegation: 404 means no longer available.
   async function detail(id: string): Promise<Conflict | undefined> {
