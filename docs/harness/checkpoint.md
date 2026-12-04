@@ -66,3 +66,7 @@ Frozen product candidate 4e457e7e215a412701dae8b2e71b6dc7a00e1e72 on h3-record-c
 ## Current H3 checkpoint after sibling guard remediation
 
 Frozen product candidate 647ee3a1db3c395e03e0ddded9a8fbb75c0e280f on h3-record-count (work/h3 clean). Next: RUN-H3-QUALIFICATION.cmd on AC power (expects 1, 23 and 57, then physical), then a freshly launched read-only review, then owner acceptance.
+
+## Current H3 checkpoint after defect-class remediation
+
+Frozen product candidate c787f7e0eddaca1580542def3971c75cedddf92b on h3-record-count (work/h3 clean). Next: RUN-H3-QUALIFICATION.cmd on AC power (expects 1, 33 and 67, then physical), then a freshly launched read-only review, then owner acceptance.
