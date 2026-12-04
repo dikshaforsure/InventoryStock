@@ -11,6 +11,8 @@ export type Facts = {
   counter: boolean;          // active assignment with counting rights in this count
   reviewer: boolean;         // enabled delegated Reviewer for this count
   recordedInCount: boolean;  // has any recording in this count
+  assignedInCount: boolean;  // H5 decision 1: holds or held any assignment to a line of this count
+  submittedCount: boolean;   // H5 decision 1: submitted this count at any revision
 };
 
 export function permits(action: CountAction, f: Facts): boolean {
@@ -19,22 +21,37 @@ export function permits(action: CountAction, f: Facts): boolean {
   switch (action) {
     case 'create': case 'assign': return f.coordinator;
     case 'submit': return f.counter;
-    // Decision 4: a delegated Reviewer who recorded nothing in this count.
-    case 'return': case 'approve': return f.reviewer && !f.recordedInCount;
+    // Decision 4 and H5 decision 1: a delegated Reviewer who recorded nothing in this count, was never
+    // assigned to it and never submitted it.
+    case 'return': case 'approve': return f.reviewer && !f.recordedInCount && !f.assignedInCount && !f.submittedCount;
     case 'read-count': return f.counter || f.coordinator || f.reviewer;
   }
 }
 
 type Principal = { tenantId: string; userId: string; recoveryItem?: unknown };
 
-export async function countFacts(db: PoolClient, p: Principal, countId: string, session: boolean): Promise<Facts> {
+// With lock, the role rows these facts rest on are locked FOR SHARE until the caller's transaction ends,
+// so a role change committing after the check waits for the command instead of passing unseen (H4 N6).
+// Commands lock; reads do not, so a role change never fails a concurrent repeatable-read view.
+export async function countFacts(db: PoolClient, p: Principal, countId: string, session: boolean,
+  { lock = false } = {}): Promise<Facts> {
+  if (lock) {
+    await db.query('SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 FOR SHARE', [p.tenantId, p.userId]);
+    await db.query('SELECT 1 FROM count_reviewer WHERE tenant_id=$1 AND count_id=$2 AND actor=$3 FOR SHARE', [p.tenantId, countId, p.userId]);
+    await db.query(`SELECT 1 FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
+      WHERE a.tenant_id=$1 AND a.user_id=$2 AND r.count_id=$3 FOR SHARE OF a`, [p.tenantId, p.userId, countId]);
+  }
   const { rows: [row] } = await db.query(`SELECT
       EXISTS (SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled) AS coordinator,
       EXISTS (SELECT 1 FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
         WHERE a.tenant_id=$1 AND a.user_id=$2 AND r.count_id=$3 AND a.assignment_active AND a.can_count) AS counter,
       EXISTS (SELECT 1 FROM count_reviewer WHERE tenant_id=$1 AND count_id=$3 AND actor=$2 AND enabled) AS reviewer,
       EXISTS (SELECT 1 FROM record_event e JOIN shared_row r ON r.tenant_id=e.tenant_id AND r.item_id=e.item_id
-        WHERE e.tenant_id=$1 AND e.actor=$2 AND r.count_id=$3) AS "recordedInCount"`, [p.tenantId, p.userId, countId]);
+        WHERE e.tenant_id=$1 AND e.actor=$2 AND r.count_id=$3) AS "recordedInCount",
+      EXISTS (SELECT 1 FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
+        WHERE a.tenant_id=$1 AND a.user_id=$2 AND r.count_id=$3) AS "assignedInCount",
+      EXISTS (SELECT 1 FROM count_transition t WHERE t.tenant_id=$1 AND t.count_id=$3 AND t.actor=$2
+        AND t.kind='submit') AS "submittedCount"`, [p.tenantId, p.userId, countId]);
   return { session, recovery: Boolean(p.recoveryItem), ...row };
 }
 

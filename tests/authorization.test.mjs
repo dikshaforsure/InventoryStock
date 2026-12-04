@@ -23,3 +23,10 @@ test('I6 a stale session or a recovery principal is refused every count action',
   assert.deepEqual(allowed({ ...everything, session: false }), []);
   assert.deepEqual(allowed({ ...everything, recovery: true }), []);
 });
+
+test('H5 decision 1: a Reviewer who is or was assigned in the count, or submitted it, may not return or approve', () => {
+  assert.deepEqual(allowed({ reviewer: true, assignedInCount: true }), ['read-count']);
+  assert.deepEqual(allowed({ reviewer: true, counter: true, assignedInCount: true }), ['read-count', 'submit']);
+  assert.deepEqual(allowed({ reviewer: true, submittedCount: true }), ['read-count']);
+  assert.deepEqual(allowed({ reviewer: true, assignedInCount: false, submittedCount: false }), ['read-count', 'return', 'approve']);
+});

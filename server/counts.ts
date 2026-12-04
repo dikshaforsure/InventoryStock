@@ -51,7 +51,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       // Concurrent duplicates of one ID wait here, then replay the first receipt.
       await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['count-command', p.tenantId, p.userId, operationId])]);
       await db.query('SELECT 1 FROM shared_count WHERE tenant_id=$1 AND count_id=$2 FOR UPDATE', [p.tenantId, countId]);
-      if (!permits(action[kind], await countFacts(db, p, countId, await current(req, p, db)))) { res.sendStatus(403); return; }
+      if (!permits(action[kind], await countFacts(db, p, countId, await current(req, p, db), { lock: true }))) { res.sendStatus(403); return; }
       const print = fingerprint([kind, countId, ...payload, grant.issued, grant.signature]);
       const { rows: [prior] } = await db.query(`SELECT fingerprint,outcome FROM count_command
         WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`, [p.tenantId, p.userId, operationId]);

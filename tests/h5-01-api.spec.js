@@ -458,3 +458,138 @@ test('H5-01 A14: cross-origin and non-JSON requests are refused before they can 
   const sameOrigin = await device.post('/api/session/sign-out', { headers: { origin, 'sec-fetch-site': 'same-origin' }, data: body });
   expect((await json(sameOrigin)).body.disposition).toBe('signed-out');
 });
+
+// ---- Slice 3: H4 carry-overs ---------------------------------------------------------------------
+// A count whose one line (Training bibs, expected 10) is assigned to the given users.
+async function sharedLine(playwright, users) {
+  const coordinator = await signIn(playwright, 'h5coordinator');
+  const countId = randomUUID();
+  let grant = await countGrant(coordinator, countId);
+  expect((await post(coordinator, '/api/counts', { countId, name: 'H5 S3 ' + countId.slice(0, 8), items: ['north-bibs'],
+    grant, operationId: operation(grant) })).status).toBe(200);
+  const itemId = countId + '/north-bibs';
+  grant = await countGrant(coordinator, countId);
+  expect((await post(coordinator, `/api/counts/${countId}/assignments`, { assignments: users.map(userId => ({ itemId, userId })),
+    grant, operationId: operation(grant) })).status).toBe(200);
+  return { coordinator, countId, itemId };
+}
+const delegateReviewer = (countId, actor) => db.query(`INSERT INTO count_reviewer(tenant_id,count_id,actor,delegated_by)
+  VALUES ('north',$1,$2,'h5-coordinator') ON CONFLICT DO NOTHING`, [countId, actor]);
+async function transition(c, countId, kind, revision, extra = {}) {
+  const grant = await countGrant(c, countId);
+  return post(c, `/api/counts/${countId}/${kind}`, { revision, ...extra, grant, operationId: operation(grant) });
+}
+const transitions = async countId => (await db.query(`SELECT kind, actor FROM count_transition WHERE count_id=$1 ORDER BY id`, [countId])).rows;
+
+test('H5-01 A6, decision 1: a submitter or anyone assigned in the count can neither return nor approve it', async ({ playwright }) => {
+  const { countId, itemId } = await sharedLine(playwright, ['h5-counter', 'h5-other']);
+  const counter = await signIn(playwright, 'h5counter');
+  const other = await signIn(playwright, 'h5other');
+  expect((await post(counter, '/api/recordings', { ...(await prepareRecording(counter, itemId, '10')) })).body.disposition).toBe('recorded');
+  // h5-other recorded nothing but is assigned; h5-counter recorded and submits; both hold a Reviewer delegation.
+  for (const actor of ['h5-other', 'h5-counter', 'h5-reviewer']) await delegateReviewer(countId, actor);
+  expect((await transition(counter, countId, 'submit', 1)).body.disposition).toBe('submitted');
+  for (const [label, c] of [['assigned, recorded nothing', other], ['submitter', counter]]) {
+    expect((await transition(c, countId, 'approve', 2)).status, label).toBe(403);
+    expect((await transition(c, countId, 'return', 2, { reason: 'no' })).status, label).toBe(403);
+    // Role permissions shown to the client omit review; a counter keeps submit.
+    expect((await get(c, `/api/counts/${countId}`)).body.actions, label).toEqual(['submit']);
+  }
+  // Withdrawing the assignment does not make a former assignee independent: no grant is issued, and a
+  // grant taken before the withdrawal is refused at commit.
+  const earlier = await countGrant(other, countId);
+  await db.query(`UPDATE count_assignment SET assignment_active=false WHERE item_id=$1 AND user_id='h5-other'`, [itemId]);
+  expect((await get(other, `/api/counts/${countId}/grant`)).status).toBe(403);
+  expect((await post(other, `/api/counts/${countId}/approve`, { revision: 2, grant: earlier, operationId: operation(earlier) })).status).toBe(403);
+  expect(await transitions(countId)).toEqual([{ kind: 'submit', actor: 'h5-counter' }]);
+  // An independent Reviewer approves.
+  const reviewer = await signIn(playwright, 'h5reviewer');
+  expect((await get(reviewer, `/api/counts/${countId}`)).body.actions).toEqual(['return', 'approve']);
+  expect((await transition(reviewer, countId, 'approve', 2)).body.disposition).toBe('approved');
+});
+
+test('H5-01 A8, H4 N6: a role withdrawn while a command is deciding takes effect before that command commits', async ({ playwright }) => {
+  const coordinator = await signIn(playwright, 'h5coordinator');
+  const countId = randomUUID();
+  const grant = await countGrant(coordinator, countId);
+  const holder = await db.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query(`UPDATE count_coordinator SET enabled=false WHERE tenant_id='north' AND actor='h5-coordinator'`);
+    let settled = false;
+    const pending = post(coordinator, '/api/counts', { countId, name: 'N6 race', items: ['north-bibs'], grant, operationId: operation(grant) })
+      .finally(() => { settled = true; });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(settled).toBe(false);
+    await holder.query('COMMIT');
+    expect((await pending).status).toBe(403);
+  } finally {
+    await db.query(`UPDATE count_coordinator SET enabled=true WHERE tenant_id='north' AND actor='h5-coordinator'`);
+    holder.release();
+  }
+  expect((await db.query('SELECT count(*)::int AS n FROM shared_count WHERE count_id=$1', [countId])).rows[0].n).toBe(0);
+});
+
+test('H5-01 H4 S4: an open conflict blocks Submit, and a resolved winner without a reason must be recorded again', async ({ playwright }) => {
+  const { countId, itemId, coordinator } = await sharedLine(playwright, ['h5-counter', 'h5-other']);
+  const counter = await signIn(playwright, 'h5counter');
+  const other = await signIn(playwright, 'h5other');
+  // Two explicit recordings against the same revision: the second is contested, and both survive.
+  const first = await prepareRecording(counter, itemId, '9');
+  const second = await prepareRecording(other, itemId, '8');
+  expect((await post(counter, '/api/recordings', first)).body.disposition).toBe('recorded');
+  expect((await post(other, '/api/recordings', second)).body.disposition).toBe('contested');
+  const blocked = await transition(counter, countId, 'submit', 1);
+  expect(blocked.status).toBe(409);
+  expect(blocked.body).toMatchObject({ disposition: 'blocked', status: 'open', revision: 1 });
+  expect(blocked.body.blockers).toContainEqual({ itemId, kind: 'conflict' });
+  // An independent delegated resolver chooses the observation that carries no reason.
+  await db.query(`INSERT INTO conflict_resolver(tenant_id,count_id,actor,delegated_by) VALUES ('north',$1,'h5-reviewer','h5-coordinator')
+    ON CONFLICT DO NOTHING`, [countId]);
+  const resolver = await signIn(playwright, 'h5reviewer');
+  const { conflict } = (await get(coordinator, `/api/counts/${countId}`)).body.lines[0];
+  const detail = (await get(resolver, `/api/conflicts/${conflict.id}`)).body;
+  expect(detail.canResolve).toBe(true);
+  const chosen = detail.observations.find(observation => observation.observation.quantity === 9);
+  const resolved = await post(resolver, `/api/conflicts/${conflict.id}/resolve`, { version: detail.version, selected: String(chosen.id),
+    grant: detail.grant, operationId: operation(detail.grant) });
+  expect(resolved.body.disposition).toBe('resolved');
+  const unexplained = await transition(counter, countId, 'submit', 1);
+  expect(unexplained.body.disposition).toBe('blocked');
+  expect(unexplained.body.blockers).toEqual([{ itemId, kind: 'unexplained' }]);
+  // Recording again with a reason explains the variance, and Submit proceeds.
+  expect((await post(counter, '/api/recordings', { ...(await prepareRecording(counter, itemId, '9')), reason: 'One bib torn and discarded' }))
+    .body.disposition).toBe('recorded');
+  expect((await transition(counter, countId, 'submit', 1)).body.disposition).toBe('submitted');
+  expect(await transitions(countId)).toEqual([{ kind: 'submit', actor: 'h5-counter' }]);
+});
+
+test('H5-01 A3, decision 6 evidence: approving a count in one tenant leaves another tenant free to work on a shared line', async ({ playwright }) => {
+  // Build a line shared by two tenants, as the legacy H1 fixture line is: a north count line also filed in a south count.
+  const { countId: northCount, itemId } = await sharedLine(playwright, ['h5-counter']);
+  const southCoordinator = await signIn(playwright, 'h5southCoordinator');
+  const southCount = randomUUID();
+  let grant = await countGrant(southCoordinator, southCount);
+  expect((await post(southCoordinator, '/api/counts', { countId: southCount, name: 'H5 shared ' + southCount.slice(0, 8),
+    items: ['south-mats'], grant, operationId: operation(grant) })).status).toBe(200);
+  await db.query(`INSERT INTO shared_row(tenant_id,count_id,item_id) VALUES ('south',$1,$2)`, [southCount, itemId]);
+  grant = await countGrant(southCoordinator, southCount);
+  expect((await post(southCoordinator, `/api/counts/${southCount}/assignments`, { assignments: [{ itemId, userId: 'h5-counter' }],
+    grant, operationId: operation(grant) })).status).toBe(200);
+  // North counts, submits and approves its count.
+  const north = await signIn(playwright, 'h5counter');
+  expect((await post(north, '/api/recordings', await prepareRecording(north, itemId, '10'))).body.disposition).toBe('recorded');
+  expect((await transition(north, northCount, 'submit', 1)).body.disposition).toBe('submitted');
+  await delegateReviewer(northCount, 'h5-reviewer');
+  expect((await transition(await signIn(playwright, 'h5reviewer'), northCount, 'approve', 2)).body.disposition).toBe('approved');
+  // South still reads, records and resolves its own state on the shared line.
+  const south = await signIn(playwright, 'h5south');
+  const southItem = await get(south, '/api/item?itemId=' + encodeURIComponent(itemId));
+  expect(southItem.status).toBe(200);
+  expect(southItem.body.official_quantity).toBeNull();
+  expect((await post(south, '/api/recordings', await prepareRecording(south, itemId, '7'))).body.disposition).toBe('recorded');
+  expect((await get(north, `/api/counts/${northCount}/report`)).body.lines.map(line => line.official)).toEqual([10]);
+  // The residual coupling: the shared line's name and shelf, which the north report shows, are frozen for both
+  // tenants. No application path writes them.
+  await expect(db.query(`UPDATE stocktake_item SET shelf='Shelf Z' WHERE id=$1`, [itemId])).rejects.toThrow(/immutable/);
+});
