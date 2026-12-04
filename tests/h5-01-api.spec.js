@@ -593,3 +593,98 @@ test('H5-01 A3, decision 6 evidence: approving a count in one tenant leaves anot
   // tenants. No application path writes them.
   await expect(db.query(`UPDATE stocktake_item SET shelf='Shelf Z' WHERE id=$1`, [itemId])).rejects.toThrow(/immutable/);
 });
+
+// ---- Decision 6: tenant-scoped, immutable approved-report snapshots ------------------------------------
+// As an owner with full database rights would: triggers off for one committed transaction.
+async function asOwner(statements) {
+  const owner = await db.connect();
+  try {
+    await owner.query('BEGIN');
+    await owner.query('SET LOCAL session_replication_role = replica');
+    for (const [sql, values] of statements) await owner.query(sql, values);
+    await owner.query('COMMIT');
+  } catch (error) { await owner.query('ROLLBACK'); throw error; } finally { owner.release(); }
+}
+
+test('H5-01 decision 6: an approved report is a tenant-scoped, write-once snapshot that shared changes never reach', async ({ playwright }) => {
+  const { countId, itemId, coordinator } = await sharedLine(playwright, ['h5-counter']);
+  const counter = await signIn(playwright, 'h5counter');
+  expect((await post(counter, '/api/recordings', { ...(await prepareRecording(counter, itemId, '9')), reason: 'One bib torn' }))
+    .body.disposition).toBe('recorded');
+  // Before approval there is no snapshot and no report.
+  expect((await get(coordinator, `/api/counts/${countId}/report`)).status).toBe(409);
+  expect((await db.query('SELECT count(*)::int AS n FROM approved_report WHERE count_id=$1', [countId])).rows[0].n).toBe(0);
+  expect((await transition(counter, countId, 'submit', 1)).body.disposition).toBe('submitted');
+  await delegateReviewer(countId, 'h5-reviewer');
+  const reviewer = await signIn(playwright, 'h5reviewer');
+  expect((await transition(reviewer, countId, 'approve', 2)).body.disposition).toBe('approved');
+
+  // The snapshot is written in the approving transaction and carries that audit row's actor and operation.
+  const { rows: [approval] } = await db.query(`SELECT actor, operation_id FROM count_transition
+    WHERE tenant_id='north' AND count_id=$1 AND to_status='approved'`, [countId]);
+  const { rows: [header] } = await db.query(`SELECT tenant_id, approved_by, approve_operation, line_count,
+    lines_digest = approved_lines_digest(tenant_id, count_id) AS intact FROM approved_report WHERE count_id=$1`, [countId]);
+  expect(header).toEqual({ tenant_id: 'north', approved_by: approval.actor, approve_operation: approval.operation_id,
+    line_count: 1, intact: true });
+  expect(approval.actor).toBe('h5-reviewer');
+  const report = (await get(coordinator, `/api/counts/${countId}/report`)).body;
+  expect(report.lines).toEqual([expect.objectContaining({ itemId, item: 'Training bibs', expected: 10, official: 9, variance: -1,
+    reason: 'One bib torn', recordedBy: 'h5-counter' })]);
+  expect(report.snapshot).toMatchObject({ approvedBy: 'h5-reviewer', lineCount: 1 });
+  expect(report.audit.map(row => row.kind)).toEqual(['submit', 'approve']);
+  // The assigned counter and the Reviewer read it under current authorization.
+  expect((await get(counter, `/api/counts/${countId}/report`)).body.lines.map(line => line.itemId)).toEqual([itemId]);
+  expect((await get(reviewer, `/api/counts/${countId}/report`)).body.snapshot.digest).toBe(report.snapshot.digest);
+
+  // Another tenant reaches none of it, whatever its role, including the same user IDs.
+  for (const actor of ['h5southCoordinator', 'h5south']) {
+    const other = await signIn(playwright, actor);
+    const refused = await get(other, `/api/counts/${countId}/report`);
+    expect([403, 404], actor).toContain(refused.status);
+    expect(JSON.stringify(refused.body), actor).not.toContain('Training bibs');
+  }
+  // A user without an assignment in the count, and a counter whose assignment is withdrawn, see no line.
+  const unassigned = await get(await signIn(playwright, 'h5other'), `/api/counts/${countId}/report`);
+  expect(unassigned.status === 403 || unassigned.body.lines.length === 0).toBe(true);
+  await db.query(`UPDATE count_assignment SET assignment_active=false WHERE item_id=$1 AND user_id='h5-counter'`, [itemId]);
+  const withdrawn = await get(counter, `/api/counts/${countId}/report`);
+  expect(withdrawn.status === 403 || withdrawn.body.lines.length === 0).toBe(true);
+
+  // Write-once: no direct write reaches a snapshot, including a forged seal.
+  const forged = async sql => {
+    const c = await db.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('spectov.snapshot_seal', $1, true)`, ['north/' + countId]);
+      await c.query(sql, [countId]);
+    } finally { await c.query('ROLLBACK').catch(() => {}); c.release(); }
+  };
+  for (const sql of [
+    `UPDATE approved_report SET name='Renamed' WHERE count_id=$1`,
+    `UPDATE approved_report SET lines_digest=repeat('0',64) WHERE count_id=$1`,
+    `UPDATE approved_report_line SET official=10 WHERE count_id=$1`,
+    `DELETE FROM approved_report_line WHERE count_id=$1`,
+    `DELETE FROM approved_report WHERE count_id=$1`,
+    `INSERT INTO approved_report_line(tenant_id,count_id,item_id,shelf,item,expected,pack_size,official)
+       VALUES ('north',$1,'extra','Shelf A','Extra',1,1,1)`,
+  ]) await expect(forged(sql), sql).rejects.toThrow(/immutable/);
+  await expect(db.query('TRUNCATE approved_report_line')).rejects.toThrow(/immutable/);
+  await expect(db.query('TRUNCATE approved_report CASCADE')).rejects.toThrow(/immutable/);
+  await expect(db.query(`SELECT snapshot_approved_report('north',$1,'h5-reviewer','again',now())`, [countId])).rejects.toThrow();
+  await expect(db.query(`SELECT snapshot_approved_report('north',$1,'x','x',now())`, [randomUUID()])).rejects.toThrow(/approved count/);
+
+  // A change to the shared inventory records, which no application path makes, never reaches the snapshot.
+  await asOwner([[`UPDATE stocktake_item SET item='Renamed bibs', shelf='Shelf Z', expected_quantity=99 WHERE id=$1`, [itemId]]]);
+  const after = (await get(coordinator, `/api/counts/${countId}/report`)).body;
+  expect(after.lines).toEqual(report.lines);
+  expect(after.snapshot).toEqual(report.snapshot);
+  // A snapshot altered outside the application is detected and never served, nor replaced by live data.
+  await asOwner([[`UPDATE approved_report_line SET official=10 WHERE tenant_id='north' AND count_id=$1`, [countId]]]);
+  const tampered = await get(coordinator, `/api/counts/${countId}/report`);
+  expect(tampered).toEqual({ status: 409, body: { disposition: 'report-unavailable' } });
+  // Put both direct changes back, so the database again holds only application-made state.
+  await asOwner([[`UPDATE stocktake_item SET item=$2, shelf=$3, expected_quantity=$4 WHERE id=$1`,
+    [itemId, report.lines[0].item, report.lines[0].shelf, report.lines[0].expected]],
+    [`UPDATE approved_report_line SET official=9 WHERE tenant_id='north' AND count_id=$1`, [countId]]]);
+  expect((await get(coordinator, `/api/counts/${countId}/report`)).body).toEqual(report);
+});

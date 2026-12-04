@@ -268,7 +268,8 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
     }, ' ISOLATION LEVEL REPEATABLE READ');
   });
 
-  // The immutable final report of an approved count (db/008 refuses every later change) with its audit.
+  // The immutable final report of an approved count with its audit. H5 decision 6: the lines come from the
+  // tenant's write-once snapshot taken at approval (db/010), never from shared line data read now.
   app.get('/api/counts/:countId/report', async (req, res) => {
     const p: Principal = res.locals.principal;
     const { countId } = req.params;
@@ -279,19 +280,25 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
         FROM shared_count WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
       if (!count) { res.sendStatus(404); return; }
       if (count.status !== 'approved') { res.status(409).json({ disposition: 'not-approved', status: count.status }); return; }
+      const { rows: [snapshot] } = await db.query(`SELECT name, revision, approved_by AS "approvedBy",
+          to_char(approved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "approvedAt", line_count AS "lineCount",
+          lines_digest AS digest, lines_digest = approved_lines_digest(tenant_id, count_id) AS intact
+        FROM approved_report WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
+      // A missing or altered snapshot is never replaced by live data: the report is unavailable.
+      if (!snapshot?.intact) { res.status(409).json({ disposition: 'report-unavailable' }); return; }
       const everything = facts.coordinator || facts.reviewer;
-      const { rows: lines } = await db.query(`SELECT i.id AS "itemId", i.item, i.shelf, i.expected_quantity AS expected,
-          i.frozen_pack_size AS "packSize", r.quantity AS official, r.quantity - i.expected_quantity AS variance,
-          e.observation->>'reason' AS reason, e.actor AS "recordedBy"
-        FROM shared_row r JOIN stocktake_item i ON i.id=r.item_id LEFT JOIN record_event e ON e.id=r.official_event
-        WHERE r.tenant_id=$1 AND r.count_id=$2 AND ($4 OR EXISTS (SELECT 1 FROM count_assignment a WHERE a.tenant_id=r.tenant_id
-          AND a.item_id=r.item_id AND a.user_id=$3 AND a.assignment_active AND a.can_count))
-        ORDER BY i.shelf, i.item, i.id`, [p.tenantId, countId, p.userId, everything]);
+      const { rows: lines } = await db.query(`SELECT s.item_id AS "itemId", s.item, s.shelf, s.expected, s.pack_size AS "packSize",
+          s.official, s.official - s.expected AS variance, s.reason, s.recorded_by AS "recordedBy"
+        FROM approved_report_line s
+        WHERE s.tenant_id=$1 AND s.count_id=$2 AND ($4 OR EXISTS (SELECT 1 FROM count_assignment a WHERE a.tenant_id=s.tenant_id
+          AND a.item_id=s.item_id AND a.user_id=$3 AND a.assignment_active AND a.can_count))
+        ORDER BY s.shelf, s.item, s.item_id`, [p.tenantId, countId, p.userId, everything]);
       const { rows: audit } = await db.query(`SELECT kind, actor, from_status AS "from", to_status AS "to", revision, reason,
           to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
         FROM count_transition WHERE tenant_id=$1 AND count_id=$2 ORDER BY id`, [p.tenantId, countId]);
       if (!await current(req, p, db)) { res.sendStatus(403); return; }
-      res.json({ ...count, lines, audit });
+      const { intact: _, ...sealed } = snapshot;
+      res.json({ ...count, name: snapshot.name, revision: snapshot.revision, lines, audit, snapshot: sealed });
     }, ' ISOLATION LEVEL REPEATABLE READ');
   });
 

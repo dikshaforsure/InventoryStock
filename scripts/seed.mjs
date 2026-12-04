@@ -42,6 +42,7 @@ try {
   await pool.query(await readFile(new URL('../db/007-conflicts.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/008-lifecycle.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/009-sessions.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../db/010-report-snapshots.sql', import.meta.url), 'utf8'));
   // H4 fixture roles (decision 4) and tenant catalog. Separate users keep the H1-H3 fixture rows untouched.
   await pool.query(`INSERT INTO count_coordinator(tenant_id,actor) VALUES ('north','h4-coordinator'),('south','h4-coordinator')
     ON CONFLICT DO NOTHING`);
