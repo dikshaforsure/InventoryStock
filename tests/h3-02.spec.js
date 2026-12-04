@@ -1266,6 +1266,8 @@ test('H3-02 audit F5: the user\'s own confirmed recording does not block the nex
   await page.getByRole('button', { name: 'Record Count', exact: true }).click();
   await page.getByRole('button', { name: 'Send recording' }).click();
   await expect(status(page)).toHaveText('Server confirmed Record Count.');
+  // The confirmation message precedes the row refresh; type only after the new row is shown.
+  await expect(page.getByLabel('Official quantity')).toHaveText('12');
   await units(page, '13');
   await expect(page.getByText('Changed since viewed. Review the current row before recording.')).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Changed since viewed' })).toHaveCount(0);
@@ -1334,4 +1336,26 @@ test('H3-02 review d87deef: a resend from an older Reviewer list keeps a known e
   expect(kept.map(e => e.value.disposition)).toEqual(['expired-unconfirmed']);
   await context.close();
   await Promise.all([a.dispose(), other.dispose()]);
+});
+
+test('H3-02 review 71fb14d: sending a queued recording does not rebase separately edited input', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '5');
+  const record = page.getByRole('button', { name: 'Record Count', exact: true });
+  await record.click();
+  await expect(status(page)).toHaveText('Record Count queued on this device.');
+  await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+  await page.getByLabel('Loose units', { exact: true }).fill('8');
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(page)).toHaveText('Server confirmed Record Count.');
+  const review = page.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText('Your unsaved input: 8 units');
+  await expect(record).toBeDisabled();
+  expect((await commandsOf(page)).map(entry => entry.command.loose)).toEqual(['5']);
+  await review.getByRole('button', { name: /Continue my unsaved input/ }).click();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('8');
+  await expect(record).toBeEnabled();
+  await context.close();
 });

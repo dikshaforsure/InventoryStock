@@ -234,6 +234,9 @@ function Editor({ item, entry, token, onRevision }: {
   // The official revision at which the current unsaved input was started.
   const inputRevision = useRef(item.revision);
   const dirty = useRef(false);
+  // The input on screen now, for completions that began before later edits.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   // D-02: the visible draft was saved against an earlier official revision.
   const staleHead = Boolean(local && local.itemVersion < item.revision);
@@ -316,8 +319,12 @@ function Editor({ item, entry, token, onRevision }: {
     if (next !== current && viewRef.current === current) {
       setView(next);
       setLocal(next.head);
-      // The only change since this input was viewed is the user's own confirmed recording.
-      if (inputRevision.current === command.baseRevision) inputRevision.current = revision;
+      // The only change since this input was viewed is the user's own confirmed recording. Visible
+      // input that differs from the command was not recorded, so it keeps its revision (D-02).
+      const shown = draftRef.current;
+      const recorded = shown.mode === command.mode && shown.loose === command.loose &&
+        (shown.mode === 'units' || shown.cartons === command.cartons);
+      if (recorded && inputRevision.current === command.baseRevision) inputRevision.current = revision;
     }
     onRevision(refreshed);
   }
