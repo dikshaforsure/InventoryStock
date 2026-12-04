@@ -1020,3 +1020,11 @@ Not done: owner acceptance of the follow-up, and the owner's decision on SF-1. h
 **Base.** The owner accepted the H4 follow-up at 1bbecad (bb0aab6). h5 is still based on 2ecf87e and does not contain it yet.
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed.
+
+### H5: merge of the accepted H4 follow-up, 5b2f4e4
+
+On the owner's instruction of December 5, 2026 ("Merge 1bbecad"), the accepted H4 follow-up 1bbecad (S-1 b140646 and the H2-B test-launch fix) was merged into h5 with a merge commit (5b2f4e4, parents eb35efb and 1bbecad). The merge applied without conflict. Every h5 commit recorded earlier keeps its ID. SPEC.md and PLAN.md are unchanged.
+
+**Evidence on fresh databases.** Build 0; unit 30/30; routes 2/2; db 12/12 (9 plus the 3 follow-up tests); full Edge suite 121/121 (work/h5-dev/merge-full.log); H4 invariants 14/14 true.
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed.

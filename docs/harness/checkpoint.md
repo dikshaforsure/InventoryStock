@@ -128,3 +128,5 @@ H4 follow-up candidate 1bbecad is qualified (automated run-1796409944; physical 
 H4 follow-up accepted by the owner at 1bbecad (December 5, 2026). SF-1 is deferred as a direct-SQL database-hardening issue. h4 is fast-forwarded locally to 1bbecad, and the tags h4-accepted-2ecf87e and h4-followup-accepted-1bbecad mark both accepted points. h5 is still based on 2ecf87e. Next: H5 and the hackathon demonstration. No push or deployment.
 
 H5-01 slice 6 committed at eb35efb (browser suite B1 to B10 and the retried sign-out; tests only; full 121/121; H4 invariants true). h5 does not yet contain the accepted follow-up 1bbecad. Next: bring 1bbecad into h5, then slice 7 (self-audit, kit, preflight).
+
+h5 merged the accepted H4 follow-up 1bbecad at 5b2f4e4 (no conflicts; db 12/12, full 121/121; H4 invariants true). Next: slice 7 (self-audit, kit, preflight).
