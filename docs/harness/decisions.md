@@ -169,3 +169,15 @@ No product defect is established. The H4 acceptance at 2ecf87e is unchanged.
 Decision 6 as first approved ("scoping the approved-count guards by tenant") could not be done without per-tenant line data, and went back to the owner (build log, slice 3). The owner replied in the H5 chat: "I approve Decision 6: snapshot approved reports per tenant. Implement tenant-scoped, immutable approved-report snapshots while preserving the authoritative shared inventory records." The owner required that one tenant cannot access another tenant's snapshots, that approval and report history stay independently auditable, that an approved snapshot cannot silently change when shared data changes, that current authorization and tenant checks apply to report access, and that H4 workflows and H3 behaviour stay intact.
 
 Decision 6 now reads: **an approved report is a write-once snapshot per tenant**, taken in the transaction that approves the count. The shared inventory records and every H4 guard on them, including the freeze of the shared line's name and shelf, are unchanged. Implemented at 836c40c (build log).
+
+## H4 follow-up owner decisions (December 4, 2026)
+
+In the H4 follow-up chat the project owner decided:
+
+1. **H2-B test fix authorized and closed at 1bbecad8ece67d1a5cb1f223829f61593b89313c** (branch h4-s1-followup). It changes how tests/h2-b.spec.js launches Edge, and nothing else: no assertion and no product code. Before the first launch, empty files stand in place of the profile's `Sessions` and `Sessions_Encrypted` folders, so Edge records no tabs to restore after the test's forced crash.
+2. **The 30-second test limit stays.** The kit runs on a quiet machine: other Edge test sessions stopped, and ports 4173 and 4174 free.
+3. **H2-E:45 is a known intermittent browser and environment limitation that predates H4.** It is not investigated further and not modified for now.
+4. **Reporting rule for the kit.** Preserve any H2-E failure evidence. If H2-E fails only while the browser is closing, after all of its assertions have passed, report it separately as this known limitation, and do not report a complete qualification PASS. If a product assertion or any other mandatory check fails, report the actual blocker.
+5. **After the kit, a separately launched read-only independent review.** No push or deployment. The owner's priority is completing H4's actual functionality.
+
+H4 stays accepted at 2ecf87e on branch h4. The follow-up candidate (S-1 and the H2-B test fix) needs qualification, review and owner acceptance.

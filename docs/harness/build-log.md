@@ -901,3 +901,33 @@ An earlier full run had the known H2-B:47 hang as its only failure.
 **Shared port.** Both writers' Playwright configurations serve on 127.0.0.1:4173, which is fixed in the tests. Twice during this slice the other worktree's server held it, and the run refused to start rather than reuse it. H5 runs now wait for the port to be free for 10 seconds. A kit run started while the other chat is testing would fail to start, not mix results.
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed.
+
+### H4 follow-up candidate 1bbecad: H2-B root cause and fix, and H2-E:45
+
+Candidate **1bbecad8ece67d1a5cb1f223829f61593b89313c** on h4-s1-followup. Its commits on top of the accepted 2ecf87e are b140646 (S-1, see above) and 1bbecad (the H2-B test fix). h4 is unchanged at 2ecf87e.
+
+**H2-B root cause** (tests/h2-b.spec.js, the crash test).
+- After the test's forced `Browser.crash`, Edge sometimes restores the crashed session's tabs on relaunch. This includes the editor tab the test had closed, when that close had not yet been saved.
+- The restored editor is a live second tab. It claims the draft first (claimCheckpoint finds the owner's editor lock held). The test's own tab therefore correctly opens read-only, and "Open local draft" stays disabled until the 30-second timeout.
+- This is environmental. Isolated repeats: base 3adb086 failed 3 of 30; H4 client code failed 10 of 105. Every failure had the restored editor tab and a draft claim held by a different live token. The earlier "10 of 10 at the base" was a small sample.
+- The product's one-writer rule is correct and unchanged.
+
+**Fix, authorized by the owner:** test-launch only (decisions above). On a quiet machine, 25 of 25 isolated repeats passed, in 7 to 19 seconds.
+- Development runs with a parallel suite on the machine (CPU 56 to 77%) had runs past 30 seconds, with every step 3 to 7 times slower. A step-timed scratch copy showed these were not hangs.
+- A first variant, which deleted the restore list after the crash, was dropped: Windows still had the files locked (EBUSY).
+
+**Developmental gates at 1bbecad** (Windows, Edge, one worker, retries 0, a fresh disposable cluster on port 55481, each suite on its own freshly seeded database):
+- build exit 0, unit 28 of 28, test:db 12 of 12;
+- focused 1, 39, 7 and 7;
+- full Edge 87 of 87, with 0 skipped, unexpected or flaky;
+- invariants 14 of 14 true, both after focused H4-02 and after the full run.
+
+**H2-E:45** (tests/h2-e.spec.js, "restores the second offline generation"), passed to this follow-up by the H5 chat.
+- Every failure is a browser close that stalls after the checks have passed: `context.close()` of a persistent Edge context took 4 to 28 seconds or more, instead of 1 to 2.
+- No tab is restored, so it is not the H2-B mechanism.
+- A step-timed scratch copy, each run on a freshly seeded database: H4 code (the 1bbecad build) 4 of 30, the first four in a row; base 3adb086 1 of 30, with the same signature.
+- It is not attributable to H4 product code. Recorded as a known limitation that predates H4, per the owner's decision. Not investigated further.
+
+**Kit.** work/h4-qual/RUN-H4-QUALIFICATION.cmd now targets 1bbecad. preflight-h4.ps1 passed 27 of 27 (work/h4-qual/preflight-1bbecad.log). The review brief is work/h4-qual/INDEPENDENT-REVIEW-BRIEF-H4-1bbecad.md.
+
+Scratch diagnostics were never committed and are deleted from work/h3. Not done: the owner's kit run, independent review, owner acceptance. Nothing pushed or deployed.

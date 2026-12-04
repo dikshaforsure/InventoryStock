@@ -118,3 +118,5 @@ H5-01 slice 3 committed at 251941b (decision 1, N6 lock, S4 tests; full 105/105)
 H5 decision 6 revised by the owner (per-tenant approved-report snapshots) and implemented at 836c40c (migration 010; full 106/106; H4 invariants true). H2-E:45 intermittent timeout, also present at 2ecf87e, passed to the H4 follow-up. Next: slice 4 (delegation management).
 
 H5-01 slice 4 committed at fb16623 (delegation management, migration 011; full 110/110; H4 invariants true). Next: slice 5 (client handling of sign-out, switching and revocation; D-05 discard).
+
+H4 follow-up candidate 1bbecad (h4-s1-followup: S-1 and the H2-B test fix) passed its developmental gates. The kit is retargeted and its preflight passed. H2-E:45 is recorded as a known environmental limitation that predates H4. Next: the owner runs RUN-H4-QUALIFICATION.cmd on a quiet machine, then a separately launched read-only review, then owner acceptance. h4 stays at the accepted 2ecf87e.
