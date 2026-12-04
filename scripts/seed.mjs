@@ -45,9 +45,6 @@ try {
   // H4 fixture roles (decision 4) and tenant catalog. Separate users keep the H1-H3 fixture rows untouched.
   await pool.query(`INSERT INTO count_coordinator(tenant_id,actor) VALUES ('north','h4-coordinator'),('south','h4-coordinator')
     ON CONFLICT DO NOTHING`);
-  // H5-01 fixture Coordinators, used only by H5 tests (sign-out, revocation, downgrade).
-  await pool.query(`INSERT INTO count_coordinator(tenant_id,actor) VALUES ('north','h5-coordinator'),('south','h5-coordinator')
-    ON CONFLICT DO NOTHING`);
   await pool.query(`INSERT INTO catalog_item(id,pack_size,tenant_id,name,shelf,on_hand) VALUES
     ('north-cones',12,'north','Training cones','Shelf A',30),('north-bibs',1,'north','Training bibs','Shelf B',10),
     ('north-balls',6,'north','Match balls','Shelf C',24),('south-mats',4,'south','Floor mats','Shelf A',8)

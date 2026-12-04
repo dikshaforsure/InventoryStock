@@ -111,6 +111,25 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         qualified: qualifiedProfile(request, principal) } };
   }
   app.disable('x-powered-by');
+  // H5-01 AC-14 cross-origin controls, before authentication: the service answers only its own origin.
+  // A browser marks a cross-site request with Sec-Fetch-Site or Origin; a request body must be JSON, so a
+  // plain cross-site form can never deliver a command. No CORS header is ever sent.
+  app.use('/api', (request, response, next) => {
+    response.set('Cache-Control', 'no-store');
+    const site = request.get('sec-fetch-site');
+    const origin = request.get('origin');
+    if (site !== undefined && site !== 'same-origin' && site !== 'none' ||
+        origin !== undefined && origin !== `${request.protocol}://${request.get('host')}`) {
+      response.sendStatus(403);
+      return;
+    }
+    const hasBody = Number(request.get('content-length') ?? 0) > 0 || request.get('transfer-encoding') !== undefined;
+    if (hasBody && !request.is('application/json')) {
+      response.sendStatus(415);
+      return;
+    }
+    next();
+  });
   app.use('/api', async (request, response, next) => {
     response.set('Cache-Control', 'no-store');
     const principal = authenticate(request);

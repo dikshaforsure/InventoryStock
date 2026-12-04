@@ -7,7 +7,13 @@ import { fixtureControlHeaders, fixtureHeaders } from './fixture-auth.mjs';
 // Only H5 fixture users are signed out, revoked or downgraded here, so no H1-H4 session changes.
 const origin = 'http://127.0.0.1:4173';
 let db;
-test.beforeAll(() => { db = new pg.Pool({ connectionString: process.env.DATABASE_URL }); });
+// The H5 Coordinators are fixture roles this file creates, as H4-02 delegates its Reviewers, so the seeded
+// role set that H4 asserts stays unchanged.
+test.beforeAll(async () => {
+  db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  await db.query(`INSERT INTO count_coordinator(tenant_id,actor) VALUES ('north','h5-coordinator'),('south','h5-coordinator')
+    ON CONFLICT DO NOTHING`);
+});
 test.afterAll(async () => { await db.end(); });
 
 async function json(response) {
@@ -208,4 +214,247 @@ test('H5-01 I-H5-2: sign-out waits for a write that already holds its commit-tim
   } finally {
     writer.release();
   }
+});
+
+// ---- Slice 2: the role and tenant matrix over a fixture world -------------------------------------
+// A north count with two lines: Training bibs for h5-counter, Training cones for h5-other (a co-counter).
+// h5-counter records its line, then saves a private draft of the current revision carrying a unique reason.
+const marker = 'h5-private-draft-' + randomUUID();
+async function world(playwright) {
+  const coordinator = await signIn(playwright, 'h5coordinator');
+  const countId = randomUUID();
+  let grant = await countGrant(coordinator, countId);
+  const create = { countId, name: 'H5 matrix ' + countId.slice(0, 8), items: ['north-bibs', 'north-cones'], grant, operationId: operation(grant) };
+  expect((await post(coordinator, '/api/counts', create)).status).toBe(200);
+  const bibs = countId + '/north-bibs';
+  const cones = countId + '/north-cones';
+  grant = await countGrant(coordinator, countId);
+  expect((await post(coordinator, `/api/counts/${countId}/assignments`, { assignments: [{ itemId: bibs, userId: 'h5-counter' },
+    { itemId: cones, userId: 'h5-other' }], grant, operationId: operation(grant) })).status).toBe(200);
+  const counter = await signIn(playwright, 'h5counter');
+  const recording = await prepareRecording(counter, bibs, '9');
+  expect((await post(counter, '/api/recordings', recording)).body.disposition).toBe('recorded');
+  const item = await get(counter, '/api/item?itemId=' + encodeURIComponent(bibs));
+  expect(item.status).toBe(200);
+  const { receipt } = (await post(counter, '/api/item-ack', { itemId: bibs, itemVersion: item.body.revision })).body;
+  const source = randomUUID();
+  const checkpoint = { schemaVersion: 4, itemId: bibs, itemVersion: item.body.revision, source, generation: 1, mode: 'units',
+    cartons: '', loose: '8', focus: null, parent: null, reason: marker };
+  const saved = await json(await counter.put('/api/checkpoints', { data: { checkpoint, receipt } }));
+  expect(saved).toEqual({ status: 200, body: { source, generation: 1 } });
+  return { coordinator, counter, countId, bibs, cones, source, receipt, checkpoint, recording, createOperation: create.operationId };
+}
+// Every private resource of h5-counter, as another principal would ask for it directly. The create
+// receipt belongs to the Coordinator, so only other principals are refused it.
+function directReads(w, { coordinator = false } = {}) {
+  const bibs = encodeURIComponent(w.bibs);
+  return {
+    [`/api/checkpoints/${w.source}/1`]: [404],
+    [`/api/item?itemId=${bibs}`]: [404],
+    [`/api/record-grant?itemId=${bibs}`]: [403],
+    [`/api/paused?itemId=${bibs}`]: [404],
+    [`/api/operations/${w.recording.operationId}`]: [404],
+    ...(coordinator ? {} : { [`/api/count-commands/${w.createOperation}`]: [404] }),
+  };
+}
+async function expectNoLeak(c, w, label, options) {
+  for (const [url, statuses] of Object.entries(directReads(w, options))) {
+    const result = await get(c, url);
+    expect(statuses, `${label} ${url} gave ${result.status}`).toContain(result.status);
+    expect(JSON.stringify(result.body), `${label} ${url}`).not.toContain(marker);
+  }
+  const list = await get(c, '/api/checkpoints');
+  expect(list.status).toBe(200);
+  expect(JSON.stringify(list.body)).not.toContain(w.source);
+}
+async function expectNoWrite(c, w, label) {
+  const before = await effects(w.bibs);
+  expect((await post(c, '/api/recordings', w.recording)).status, label).toBe(403);
+  expect((await post(c, '/api/item-ack', { itemId: w.bibs, itemVersion: w.checkpoint.itemVersion })).status, label).toBe(409);
+  const forged = { ...w.checkpoint, source: randomUUID(), loose: '1' };
+  expect((await json(await c.put('/api/checkpoints', { data: { checkpoint: forged, receipt: w.receipt } }))).status, label).toBe(409);
+  expect(await effects(w.bibs)).toBe(before);
+  const { rows } = await db.query(`SELECT count(*)::int AS n FROM checkpoint_generation WHERE source=$1`, [forged.source]);
+  expect(rows[0].n).toBe(0);
+}
+
+test('H5-01 A2, A12: another user in the same tenant reads and writes none of a counter’s private work', async ({ playwright }) => {
+  const w = await world(playwright);
+  // The original actor reads its own receipt and draft.
+  expect((await get(w.counter, `/api/operations/${w.recording.operationId}`)).status).toBe(200);
+  expect((await get(w.counter, `/api/checkpoints/${w.source}/1`)).body.reason).toBe(marker);
+  // A co-counter of the same count, and a user with no role in it.
+  const coCounter = await signIn(playwright, 'h5other');
+  const stranger = await signIn(playwright, 'h5reviewer');
+  for (const [label, c] of [['co-counter', coCounter], ['stranger', stranger]]) {
+    await expectNoLeak(c, w, label);
+    await expectNoWrite(c, w, label);
+  }
+  // The co-counter sees the count but only its own line; the stranger sees no count.
+  const sheet = await get(coCounter, `/api/counts/${w.countId}`);
+  expect(sheet.body.lines.map(line => line.itemId)).toEqual([w.cones]);
+  expect((await get(stranger, `/api/counts/${w.countId}`)).status).toBe(403);
+  expect((await get(stranger, `/api/counts/${w.countId}/changes`)).status).toBe(403);
+  const changes = await get(coCounter, `/api/counts/${w.countId}/changes`);
+  expect(changes.body.rows.map(row => row.itemId)).toEqual([w.cones]);
+  expect((await get(coCounter, `/api/counts/${w.countId}/report`)).status).toBe(409);
+});
+
+test('H5-01 A3: the same user ID in another tenant reaches nothing in this tenant', async ({ playwright }) => {
+  const w = await world(playwright);
+  const south = await signIn(playwright, 'h5south');
+  await expectNoLeak(south, w, 'south');
+  await expectNoWrite(south, w, 'south');
+  for (const url of [`/api/counts/${w.countId}`, `/api/counts/${w.countId}/changes`, `/api/counts/${w.countId}/report`,
+    `/api/counts/${w.countId}/grant`]) {
+    expect((await get(south, url)).status, url).toBe(403);
+  }
+  expect(JSON.stringify((await get(south, '/api/counts')).body)).not.toContain(w.countId);
+  // A north grant cannot be replayed in the south tenant.
+  const grant = await countGrant(w.counter, w.countId);
+  expect((await post(south, `/api/counts/${w.countId}/submit`, { revision: 1, grant, operationId: operation(grant) })).status).toBe(403);
+  // A south Coordinator's commands against the north count have no effect.
+  const southCoordinator = await signIn(playwright, 'h5southCoordinator');
+  // Refused as unknown in its own tenant; nothing about the north count is revealed.
+  expect([403, 404]).toContain((await get(southCoordinator, `/api/counts/${w.countId}`)).status);
+  const southGrant = await countGrant(southCoordinator, w.countId);
+  expect((await post(southCoordinator, `/api/counts/${w.countId}/assignments`, { assignments: [{ itemId: w.bibs, userId: 'h5-counter' }],
+    grant: southGrant, operationId: operation(southGrant) })).status).toBe(404);
+  const { rows } = await db.query(`SELECT count(*)::int AS n FROM count_assignment WHERE tenant_id='south' AND item_id=ANY($1)`, [[w.bibs, w.cones]]);
+  expect(rows[0].n).toBe(0);
+});
+
+test('H5-01 A4: a Coordinator manages the count but never reads a counter’s private draft or receipt', async ({ playwright }) => {
+  const w = await world(playwright);
+  await expectNoLeak(w.coordinator, w, 'coordinator', { coordinator: true });
+  await expectNoWrite(w.coordinator, w, 'coordinator');
+  // The Coordinator sees every official line and its assignees, without draft content.
+  const sheet = await get(w.coordinator, `/api/counts/${w.countId}`);
+  expect(sheet.body.lines.map(line => line.itemId).sort()).toEqual([w.bibs, w.cones].sort());
+  expect(JSON.stringify(sheet.body)).not.toContain(marker);
+  // The Coordinator's own create receipt stays readable to the Coordinator.
+  expect((await get(w.coordinator, `/api/count-commands/${w.createOperation}`)).body.disposition).toBe('created');
+});
+
+test('H5-01 A5, I-H5-6: withdrawing an assignment denies the line at once and keeps the draft', async ({ playwright }) => {
+  const w = await world(playwright);
+  const pending = await prepareRecording(w.counter, w.bibs, '6');
+  const submitGrant = await countGrant(w.counter, w.countId);
+  const withdraw = active => db.query(`UPDATE count_assignment SET assignment_active=$3 WHERE tenant_id='north' AND user_id=$1 AND item_id=$2`,
+    ['h5-counter', w.bibs, active]);
+  await withdraw(false);
+  try {
+    const before = await effects(w.bibs);
+    expect((await post(w.counter, '/api/recordings', pending)).status).toBe(403);
+    expect((await post(w.counter, `/api/counts/${w.countId}/submit`, { revision: 1, grant: submitGrant, operationId: operation(submitGrant) })).status).toBe(403);
+    expect(await effects(w.bibs)).toBe(before);
+    // The previously valid checkpoint and receipt grant no current access.
+    for (const [url, status] of [[`/api/checkpoints/${w.source}/1`, 404], [`/api/item?itemId=${encodeURIComponent(w.bibs)}`, 404],
+      [`/api/record-grant?itemId=${encodeURIComponent(w.bibs)}`, 403], [`/api/paused?itemId=${encodeURIComponent(w.bibs)}`, 404],
+      [`/api/counts/${w.countId}`, 403], [`/api/operations/${w.recording.operationId}`, 404]]) {
+      expect((await get(w.counter, url)).status, url).toBe(status);
+    }
+    expect((await json(await w.counter.put('/api/checkpoints', { data: { checkpoint: { ...w.checkpoint, generation: 2 }, receipt: w.receipt } }))).status).toBe(409);
+    // Nothing is deleted: the draft is retained for when access returns.
+    const { rows } = await db.query(`SELECT state->>'reason' AS reason FROM private_checkpoint WHERE source=$1`, [w.source]);
+    expect(rows).toEqual([{ reason: marker }]);
+  } finally {
+    await withdraw(true);
+  }
+  expect((await get(w.counter, `/api/checkpoints/${w.source}/1`)).body.reason).toBe(marker);
+});
+
+test('H5-01 A8: a disabled Coordinator role refuses setup, assignment and revocation, even with an earlier grant', async ({ playwright }) => {
+  const coordinator = await signIn(playwright, 'h5coordinator');
+  const countId = randomUUID();
+  const grant = await countGrant(coordinator, countId);
+  const sessionGrantBefore = await sessionGrant(coordinator);
+  const role = enabled => db.query(`UPDATE count_coordinator SET enabled=$1 WHERE tenant_id='north' AND actor='h5-coordinator'`, [enabled]);
+  await role(false);
+  try {
+    expect((await post(coordinator, '/api/counts', { countId, name: 'Downgraded', items: ['north-bibs'], grant, operationId: operation(grant) })).status).toBe(403);
+    expect((await get(coordinator, '/api/setup')).status).toBe(403);
+    expect((await get(coordinator, `/api/counts/${randomUUID()}/grant`)).status).toBe(403);
+    expect((await post(coordinator, '/api/sessions/revoke', { userId: 'h5-other', grant: sessionGrantBefore,
+      operationId: operation(sessionGrantBefore) })).status).toBe(403);
+    expect((await db.query('SELECT count(*)::int AS n FROM shared_count WHERE count_id=$1', [countId])).rows[0].n).toBe(0);
+  } finally {
+    await role(true);
+  }
+});
+
+test('H5-01 A9: a recovery principal reaches only its one item, never sessions, counts or other lines', async ({ playwright }) => {
+  const { createApp } = await import('../dist/server/app.js');
+  const { physicalRecovery } = await import('./physical-fixture.mjs');
+  const { once } = await import('node:events');
+  const w = await world(playwright);
+  const principal = { tenantId: 'north', userId: 'h5-counter', authenticatedAt: Date.now() };
+  const authenticate = request => request.get('x-enrolled-fixture') === 'h5' ? principal : null;
+  const recovery = physicalRecovery(request => request.get('x-recovery-fixture') === 'fresh' ? principal : null);
+  const server = createApp(db, authenticate, () => true, recovery.reauthenticate, recovery.beginRecovery, async () => true).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const base = 'http://127.0.0.1:' + server.address().port;
+    const enrolled = { 'x-enrolled-fixture': 'h5', 'x-recovery-fixture': 'fresh' };
+    const exchanged = await fetch(base + '/api/recovery-exchange?itemId=' + encodeURIComponent(w.bibs), { method: 'POST', headers: enrolled });
+    expect(exchanged.status).toBe(200);
+    const { recoveryKey } = await exchanged.json();
+    const headers = { ...enrolled, 'x-spectov-recovery-key': recoveryKey, 'content-type': 'application/json' };
+    const call = async (method, path, body) => (await fetch(base + path, { method, headers, body: body && JSON.stringify(body) })).status;
+    expect(await call('GET', '/api/item?itemId=' + encodeURIComponent(w.bibs))).toBe(200);
+    expect(await call('GET', '/api/session/grant')).toBe(403);
+    const grant = { issued: principal.authenticatedAt, signature: '0'.repeat(64) };
+    expect(await call('POST', '/api/session/sign-out', { grant, operationId: operation(grant) })).toBe(403);
+    expect(await call('POST', '/api/sessions/revoke', { userId: 'h5-other', grant, operationId: operation(grant) })).toBe(403);
+    for (const path of ['/api/counts', '/api/review', `/api/counts/${w.countId}`, `/api/counts/${w.countId}/grant`]) {
+      expect(await call('GET', path), path).toBe(403);
+    }
+    expect(await call('GET', '/api/item?itemId=' + encodeURIComponent(w.cones))).toBe(404);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('H5-01 A13: a session past its 24-hour lease is refused on every route', async ({ playwright }) => {
+  const control = await playwright.request.newContext({ baseURL: origin });
+  const expired = await control.post('/__fixture/recovery-session', { headers: fixtureControlHeaders(), data: { state: 'expired' } });
+  expect(expired.status()).toBe(200);
+  try {
+    const c = await client(playwright, await expired.json());
+    for (const url of ['/api/item', '/api/record-grant', '/api/checkpoints', '/api/counts', '/api/session/grant']) {
+      expect((await get(c, url)).status, url).toBe(401);
+    }
+  } finally {
+    expect((await control.post('/__fixture/recovery-session', { headers: fixtureControlHeaders(), data: { state: 'valid' } })).status()).toBe(200);
+  }
+});
+
+test('H5-01 A14: cross-origin and non-JSON requests are refused before they can act, and no CORS is granted', async ({ playwright }) => {
+  const device = await signIn(playwright, 'h5counter');
+  const grant = await sessionGrant(device);
+  const body = { grant, operationId: operation(grant) };
+  const attempts = [
+    [{ origin: 'http://evil.example' }, 403],
+    [{ origin: 'http://localhost:4173' }, 403],
+    [{ 'sec-fetch-site': 'cross-site' }, 403],
+    [{ 'sec-fetch-site': 'same-site' }, 403],
+  ];
+  for (const [headers, status] of attempts) {
+    const response = await device.post('/api/session/sign-out', { headers, data: body });
+    expect(response.status(), JSON.stringify(headers)).toBe(status);
+    expect(response.headers()['access-control-allow-origin']).toBeUndefined();
+  }
+  // A simple cross-site form body is never parsed as a command.
+  const form = await device.post('/api/session/sign-out', { headers: { 'content-type': 'text/plain' }, data: JSON.stringify(body) });
+  expect(form.status()).toBe(415);
+  const urlencoded = await device.post('/api/session/sign-out', { form: { operationId: body.operationId } });
+  expect(urlencoded.status()).toBe(415);
+  // A preflight is never granted.
+  const preflight = await device.fetch('/api/session/sign-out', { method: 'OPTIONS', headers: { origin: 'http://evil.example',
+    'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } });
+  expect(preflight.headers()['access-control-allow-origin']).toBeUndefined();
+  // None of the refused requests had an effect; the same-origin command still works.
+  expect((await get(device, '/api/counts')).status).toBe(200);
+  const sameOrigin = await device.post('/api/session/sign-out', { headers: { origin, 'sec-fetch-site': 'same-origin' }, data: body });
+  expect((await json(sameOrigin)).body.disposition).toBe('signed-out');
 });
