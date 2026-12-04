@@ -137,3 +137,19 @@ Logged for an independent follow-up, not resolved by this acceptance:
 3. The other open H4 items: S2 (a submitter can also approve the same count, decision 4 as written), S3 (focus in the reason field not restored), S4 (conflict blockers tested only at unit level), and the review NOTEs.
 
 H3 remains accepted by owner exception, LATER CHECK REQUIRED. H5 may start from 2ecf87e. Nothing has been pushed or deployed.
+
+## H5 owner decisions (December 4, 2026)
+
+The project owner replied "Approve as recommended" to the H5 plan in the H5 planning chat, then authorized implementation after H4 acceptance ("lets start the implementation"). Approved:
+
+1. **Separation of duties (H4 S2).** Approve and Return are refused to the submitter, to anyone with an assignment in that count, and to anyone who recorded in it. Enforced in `permits()` at commit.
+2. **Delegation management.** Coordinator-only delegate and withdraw commands in the Coordinator's own tenant, for both `conflict_resolver` (deferred from H3) and `count_reviewer`, with receipts and append-only provenance (existing rows backfilled as "seed"). Self-delegation is allowed; the commit-time rules still apply. Delegation changes are refused on approved counts, which also guards `count_assignment`, `count_reviewer` and `count_change` on approved counts. Production stays fail-closed.
+3. **D-05 for H5.** (a) Sign-out and revocation lock the account's local work and keep it, recoverable only after the same account signs in again and passes current checks. (b) The user may deliberately discard their own local pending work after a confirmation stating that it is the only copy and that discarding cannot be undone. (c) No server-side deletion in H5; a retention deadline is written down as policy only, and any deletion job needs separate authorization.
+4. **Session registry.** Migration 009 adds a fixture-backed server session table, with sign-out and revocation as receipted commands. Production keeps no authenticator and fails closed.
+5. **Old-worker fencing** covers both stale tabs or owners from a previous scope and stale service worker versions.
+6. **Cross-tenant global line IDs** are a tenant-isolation defect, fixed in H5-01 by scoping the approved-count guards by tenant.
+7. **H4 carry-overs in H5-01:** S4 API tests and the N6 role-fact lock. S3 (reason-field focus and caret) stays logged for H6. Refusals without receipts stay as they are.
+8. **Authorization model.** Claude is the sole H5 writer, with local commits on branch `h5` in worktree `work/h5`, created from accepted H4 `2ecf87e62001e1ef0b5d2ff83123936b110a0169`. Dev PostgreSQL on port 55471. H5-01 is qualified and independently reviewed before H5-02 starts. A new `work/h5-qual` kit asserts unit and test:db counts, hashes its own scripts into the evidence, and compares the primary repository status before and after the run.
+9. **Governance commits** only after checking the H4 follow-up chat's latest state.
+
+SPEC.md and PLAN.md remain byte-for-byte unchanged. No push, deployment, destructive database operation or spec change.

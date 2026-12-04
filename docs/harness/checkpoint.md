@@ -106,3 +106,7 @@ S1 fixed at 188c642 (008 immutability triggers; developmental: test:db 8/8, full
 2ecf87e qualified (run-1796384346, physical-1796384922) and its review PASS; one SHOULD-FIX S-1 (unlocked existing-row pass-through, concurrent direct SQL only) and N-1 (uncommitted edits on main in E:/SpectoV, not by this writer). Next: owner decides on S-1, then acceptance.
 
 H4 ACCEPTED by owner at 2ecf87e (see decisions). Follow-up (independent chat): S-1 fix on h4-s1-followup b140646 needs qualification and review; H2-B intermittent hang with H4 client code needs root cause. H5 may start from 2ecf87e in a new worktree.
+
+## Current H5 checkpoint
+
+H5 decisions 1 to 9 approved (see decisions). Writer: Claude. Branch h5 in work/h5 from accepted H4 2ecf87e. Slices 0 and 1 committed at ae619ca and cca5a83 (developmental: full 93/93). Next: H5-01 slice 2 (API matrix). No push or deployment.

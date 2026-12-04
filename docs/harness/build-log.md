@@ -755,3 +755,21 @@ Work after the 2ecf87e review, before the owner accepted H4:
   - Conclusion: the hang comes with H4 client code, not with the database triggers. The cause is not found. An instrumented diagnostic copy of the test was being run when the owner accepted H4. It is a scratch file, not committed.
 
 The owner accepted H4 at 2ecf87e with both items to be solved independently; see decisions.md. The follow-up brief is work/H4-followup-handoff.md.
+
+## H5-01 start (December 4, 2026)
+
+Writer: Claude. Branch `h5` in `work/h5`, created from accepted H4 2ecf87e. SPEC.md and PLAN.md committed blobs and working files match 4bb67873 and 268ee124 (the two files were re-checked out without CRLF conversion; product files keep the machine's autocrlf, as in work/h3). Dev PostgreSQL 17.5 disposable cluster `work/pg-h5` on 127.0.0.1:55471.
+
+**Baseline at 2ecf87e (no change):** build 0, unit 28/28, test:db 9/9. The first full Edge run gave 83 passed and 4 failed (h2-b:47, h2-d:190, h3-02:793 twice), and the four failed again in isolation. Cause: Playwright's default `test-results` path under this worktree puts persistent-profile IndexedDB files at 252 to 255 characters, past the Windows path limit ("Internal error opening backing store for indexedDB.open"). The kit avoids this with `subst` and `--output`. With `--output=C:/Users/wwway/h5pw` all four passed. Not a product defect. Developmental runs now always use the short output path.
+
+**Slice 0, ae619ca.** `tests/h5-matrix.mjs` maps every /api route to the matrix rows A1 to A15. `tests/route-inventory.test.mjs` (`npm run test:routes`) fails if the route inventory and the matrix differ, and checks A1 on every route: no session, a forged token or client-supplied tenant and user IDs give 401 and no-store before any database access. No product change.
+
+**Slice 1, cca5a83.** Decision 4.
+- `db/009-sessions.sql`: session registry keyed by a hash of the session identifier, per-user revocation watermark, session command receipts. Ended sessions are final; DELETE and TRUNCATE are refused.
+- `server/sessions.ts`: each authenticated request is admitted only for a live session. Every commit-time check holds a shared per-user lock until COMMIT; sign-out and revocation take it exclusively, so a write commits before the session ends or is refused.
+- Routes: session grant, sign-out (own session) and revoke (enabled Coordinator, own tenant, all sessions of a user up to now), with D-06 receipts.
+- H5-only fixture users and fresh sign-in by actor, so no H1 to H4 session is affected.
+
+Developmental evidence on Windows (Edge 158, one worker, retries 0): build 0; unit 28/28; test:db 9/9; test:routes 2/2; full browser 93/93 (87 existing plus 6 new), 0 skipped, unexpected or flaky; H4 invariants 14/14 true. Mutation check: with the commit-time session check disabled, the in-flight revocation test fails (200 instead of 403).
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed. Next: slice 2, the API matrix.
