@@ -655,3 +655,26 @@ The reviewer also logged 13 NOTEs. Among them:
 H3 remains accepted by owner exception, LATER CHECK REQUIRED. The physical recovery lock after a successful exchange is not resolved.
 
 Not done: owner acceptance of H4. Nothing pushed or deployed.
+
+### S1 fix: approved-count immutability in the database (188c642d8763521eae8098a056adaef80b9361cb)
+
+The owner chose "Fix S1 first" on December 4, 2026. Only db/008-lifecycle.sql and tests/h4-schema.test.mjs changed. For an approved count, 008 now also refuses the following:
+- any shared_row insert, update or delete, checked by the count on both sides of the change;
+- any change to stocktake_item for a line in an approved count. Line IDs are global, so this applies whichever tenant's count is approved;
+- a new stocktake_item filed under the ID of an approved count;
+- any conflict_observation insert, update or delete.
+
+count_transition is now append-only, with no update, delete or truncate, and approval must be its last entry for a count. The Approve command's own audit insert, which runs after the status change, is still accepted. The existing guards are unchanged, and no application code changed.
+
+Developmental evidence on Windows, from the same dev cluster on 127.0.0.1:55461 with fresh seeded databases (Edge 158, one worker, retries 0):
+- Build: exit 0.
+- Unit tests: 28 of 28 passed.
+- test:db: 8 of 8 passed (previously 6).
+- The two new database tests failed on the 35dec4c trigger set. They were run against a database with 35dec4c's 008 applied and the new triggers dropped, and both reported "Missing expected rejection".
+- Full Edge suite: 87 of 87 passed, with 0 skipped, unexpected or flaky.
+- H3 invariants: 9 of 9 true. H4 invariants: 14 of 14 true.
+- SPEC and PLAN hashes are unchanged.
+
+The kit launcher now targets 188c642. The kit asserts no test:db count, so no count change was needed.
+
+Not run: the qualification kit at 188c642, the physical step, and a fresh independent review. 35dec4c's qualification and review do not cover 188c642. S2 to S4 and the NOTEs remain logged. Nothing pushed or deployed.

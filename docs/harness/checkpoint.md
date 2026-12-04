@@ -98,3 +98,5 @@ Kits re-anchored (owner approved) to tree-verified rewritten anchors afa3fde, 83
 H4 at 35dec4c: automated qualification COMPLETE (run-1796379438, full 87/87) and physical COMPLETE (physical-1796380368, after restoring display brightness to the accepted 70%). Next: fresh read-only independent review, then owner acceptance.
 
 Independent review of 35dec4c: PASS (work/h4-qual/INDEPENDENT-REVIEW-35dec4c.md), no BLOCKING; 4 SHOULD-FIX and 13 NOTEs logged. S1 (database immutability of approved counts is partial) may be read as BLOCKING by the owner. Next: owner acceptance.
+
+S1 fixed at 188c642 (008 immutability triggers; developmental: test:db 8/8, full 87/87, invariants true). Kit launcher retargeted to 188c642. Next: owner runs RUN-H4-QUALIFICATION.cmd on AC power, then a fresh independent review of 188c642, then owner acceptance.
