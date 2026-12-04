@@ -9,6 +9,7 @@
     "db:seed": "node scripts/seed.mjs",
     "test:unit": "node --experimental-strip-types --experimental-test-isolation=none --test tests/preview.test.mjs tests/lease.test.mjs tests/draft-state.test.mjs tests/outcome-state.test.mjs tests/physical-fixture.test.mjs tests/lifecycle.test.mjs tests/authorization.test.mjs tests/commands.test.mjs tests/checkpoint-schema.test.mjs tests/navigation.test.mjs",
     "test:db": "node --test tests/h4-schema.test.mjs",
+    "test:routes": "node --test tests/route-inventory.test.mjs",
     "test:browser": "playwright test"
   },
   "dependencies": {
