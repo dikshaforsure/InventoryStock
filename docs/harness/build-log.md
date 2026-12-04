@@ -714,3 +714,28 @@ The kit launcher now targets 2ecf87e.
 Still writable on an approved count, as logged in the review NOTEs: count_assignment, count_reviewer and count_change. A line shared across tenants freezes for every tenant once one tenant approves its count.
 
 Not run at 2ecf87e: the kit, the physical step and a fresh independent review. Nothing pushed or deployed.
+
+### Qualification and independent review of 2ecf87e
+
+The owner ran the kit at 2ecf87e. Both runs completed, and this writer checked the evidence.
+
+- **Automated run** work/h4-qual/run-1796384346:
+  - Every gate exited 0, except the two migration refusals that are expected to fail.
+  - Playwright 1, 39, 7, 7 and 87, with 0 skipped, unexpected or flaky.
+  - test:db 9 of 9.
+  - Invariants 9 and 14 true.
+  - 74 of 74 proof hashes OK.
+- **Physical run** work/h302-qual/physical-1796384922: complete. The log is bound to 2ecf87e and matches physical.sha256 (51CF30FA...).
+
+A fresh read-only reviewer then reviewed 2ecf87e: work/h4-qual/INDEPENDENT-REVIEW-2ecf87e.md (SHA-256 2aaac232e4cf2367ac32967d6234ea6129838672de5f281301769cf61544f245). Disposition: PASS, with no BLOCKING finding. S-A and S-B are closed.
+
+SHOULD-FIX S-1, introduced by the S-B fix:
+- The existing-row insert pass-through (db/008-lifecycle.sql:89-91, and the same pattern for stocktake_item) checks the row without locking it.
+- Two concurrent direct-SQL sessions can still add a line to an approved count. Session B deletes the line from an open count without committing. Session A then inserts it into the approved count and passes the trigger. When B commits, A's insert succeeds.
+- No application path can do this.
+
+The reviewer logged 7 NOTEs.
+
+N-1: during this run, the working tree of main in E:/SpectoV changed. .gitignore, README.md and docs/harness/build-log.md have real uncommitted edits (136 insertions), with file times 17:10 to 17:15 IST. The untracked spectov-file-tree.txt is from 12:04. This writer made none of these changes and left them untouched. The candidate is unaffected: identity and manifests matched before and after the run. The kit records the primary status before and after the run, but does not compare them.
+
+Not done: owner decision on S-1, and owner acceptance. Nothing pushed or deployed.
