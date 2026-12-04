@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { fixtureControlHeaders } from './fixture-auth.mjs';
 
@@ -220,5 +221,215 @@ test('H5-01 D-05 b: the owner deliberately discards one line\'s local work after
   expect(keys.some(key => key.includes(cones))).toBe(true);
   await page.goto('/?item=' + encodeURIComponent(cones));
   await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('3');
+  await context.close();
+});
+
+// ---- Slice 6: the H5 browser suite (B1 to B10) and the retried sign-out ---------------------------------
+// B2 is the A10 test above, B5 the account-switch test, B7 the sign-out test. B4 covers a withdrawn
+// assignment; a withdrawn delegation is H3-02 "a Reviewer whose delegation is revoked". The old service
+// worker version (B8) is H2-A "a failed or mismatched update".
+const loose = page => page.getByLabel('Loose units', { exact: true });
+const recordingStatus = page => page.getByRole('status', { name: 'Recording status' });
+const events = async (tenantId, itemId) => Number((await db.query(`SELECT count(*) FROM record_event
+  WHERE tenant_id=$1 AND actor='h5-counter' AND item_id=$2`, [tenantId, itemId])).rows[0].count);
+const checkpointKept = async ({ source, generation }) => (await db.query(
+  'SELECT 1 FROM private_checkpoint WHERE source=$1 AND generation=$2', [source, generation])).rowCount === 1;
+async function syncDraft(page, context, itemId) {
+  await page.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(page.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  const [head] = (await (await context.request.get('/api/checkpoints')).json()).filter(head => head.itemId === itemId);
+  expect(head).toBeTruthy();
+  return head;
+}
+const workerReady = page => page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+const signOutKeys = page => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('spectov-h5-sign-out:')));
+
+test('H5-01 B1: a lease that expires while editing locks the editor, and an offline reopen restores nothing until a fresh sign-in', async ({ browser, playwright }) => {
+  const { itemIds: [itemId] } = await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  const itemRoute = url => url.pathname === '/api/item';
+  // The server grants a short lease; nothing on the device can extend it.
+  await page.route(itemRoute, async route => {
+    const response = await route.fetch();
+    if (!response.ok()) { await route.fulfill({ response }); return; }
+    const item = await response.json();
+    item.lease.expires = item.lease.serverNow + 8000;
+    await route.fulfill({ response, json: item });
+  });
+  await saveDraft(page, itemId, '8');
+  await workerReady(page);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveText(locked, { timeout: 15000 });
+  await expect(loose(page)).toHaveCount(0);
+  await page.unroute(itemRoute);
+  // Reopened offline, the shell loads and the work stays locked on the device.
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByRole('alert')).toHaveText(locked);
+  await expect(loose(page)).toHaveCount(0);
+  expect((await localKeys(page)).some(key => key.includes(itemId))).toBe(true);
+  await context.setOffline(false);
+  await context.setExtraHTTPHeaders(await signInHeaders(playwright, 'h5counter'));
+  await page.goto('/?item=' + encodeURIComponent(itemId));
+  await expect(loose(page)).toHaveValue('8');
+  await context.close();
+});
+
+test('H5-01 B3, B9: a session revoked while offline stays unaware until reconnect, then locks, uploads nothing and keeps pending work', async ({ browser, playwright }) => {
+  const { itemIds: [itemId], coordinator } = await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  await saveDraft(page, itemId, '9');
+  const head = await syncDraft(page, context, itemId);
+  await workerReady(page);
+  await context.setOffline(true);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(recordingStatus(page)).toHaveText('Record Count queued on this device.');
+  const { grant } = await (await coordinator.get('/api/session/grant')).json();
+  expect((await coordinator.post('/api/sessions/revoke', { data: { userId: 'h5-counter', grant,
+    operationId: grant.signature + '.' + randomUUID() } })).status()).toBe(200);
+  // Offline, the device cannot know yet.
+  await expect(loose(page)).toHaveValue('9');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  await context.setOffline(false);
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(page.getByRole('alert')).toHaveText(locked);
+  await expect(loose(page)).toHaveCount(0);
+  expect(await events('north', itemId)).toBe(0);
+  // B9: the revoked session cannot restore the synced checkpoint; the server keeps it.
+  expect((await context.request.get(`/api/checkpoints/${head.source}/${head.generation}`)).status()).toBe(401);
+  expect(await checkpointKept(head)).toBe(true);
+  // Reopening with the revoked session opens nothing (the refused load, as in H2-E without reauthentication).
+  await page.reload();
+  await expect(page.getByRole('alert')).toHaveText('Could not load the count sheet or recover its draft.');
+  await expect(loose(page)).toHaveCount(0);
+  expect((await localKeys(page)).some(key => key.includes(itemId))).toBe(true);
+  // A fresh sign-in restores the draft and the queued recording, which is not sent on its own.
+  await context.setExtraHTTPHeaders(await signInHeaders(playwright, 'h5counter'));
+  await page.goto('/?item=' + encodeURIComponent(itemId));
+  await expect(loose(page)).toHaveValue('9');
+  await expect(page.getByText(/^9 · /)).toHaveCount(1);
+  expect(await events('north', itemId)).toBe(0);
+  await context.close();
+});
+
+test('H5-01 B4, B9: a withdrawn assignment makes the line unavailable, keeps the draft locked and delivers no pending recording', async ({ browser, playwright }) => {
+  const { itemIds: [itemId] } = await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  await saveDraft(page, itemId, '11');
+  const head = await syncDraft(page, context, itemId);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(recordingStatus(page)).toHaveText('Record Count queued on this device.');
+  await db.query(`UPDATE count_assignment SET assignment_active=false WHERE tenant_id='north' AND user_id='h5-counter' AND item_id=$1`, [itemId]);
+  try {
+    await page.getByRole('button', { name: 'Send recording' }).click();
+    await expect(page.getByRole('alert')).toHaveText(locked);
+    await expect(loose(page)).toHaveCount(0);
+    expect(await events('north', itemId)).toBe(0);
+    // B9: the current session cannot restore the line's checkpoint any more; the server keeps it.
+    const list = await (await context.request.get('/api/checkpoints')).json();
+    expect(list.filter(found => found.itemId === itemId)).toEqual([]);
+    expect([403, 404]).toContain((await context.request.get(`/api/checkpoints/${head.source}/${head.generation}`)).status());
+    expect(await checkpointKept(head)).toBe(true);
+    // Reopened, the line is unavailable and shows none of the draft, which stays on the device.
+    await page.goto('/?item=' + encodeURIComponent(itemId));
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(loose(page)).toHaveCount(0);
+    expect((await localKeys(page)).some(key => key.includes(itemId))).toBe(true);
+    expect(await events('north', itemId)).toBe(0);
+  } finally {
+    await db.query(`UPDATE count_assignment SET assignment_active=true WHERE tenant_id='north' AND user_id='h5-counter' AND item_id=$1`, [itemId]);
+  }
+  await context.close();
+});
+
+test('H5-01 B6, B8: after a tenant switch an old tab of the previous tenant cannot record or publish, and the new tenant sees none of its work', async ({ browser, playwright }) => {
+  const { itemIds: [itemId] } = await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const stale = await context.newPage();
+  await saveDraft(stale, itemId, '12');
+  await stale.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(recordingStatus(stale)).toHaveText('Record Count queued on this device.');
+  // The same user ID now signs in to the south tenant in this browser.
+  await context.setExtraHTTPHeaders(await signInHeaders(playwright, 'h5south'));
+  await stale.getByRole('button', { name: 'Send recording' }).click();
+  await expect(stale.getByRole('alert')).toHaveText(locked);
+  await expect(loose(stale)).toHaveCount(0);
+  expect(await events('north', itemId)).toBe(0);
+  expect(await events('south', itemId)).toBe(0);
+  const south = await (await context.request.get('/api/checkpoints')).json();
+  expect(south.filter(head => head.itemId === itemId)).toEqual([]);
+  // A south page cannot open the north line and shows none of its draft.
+  const fresh = await context.newPage();
+  await fresh.goto('/?item=' + encodeURIComponent(itemId));
+  await expect(fresh.getByRole('alert')).toBeVisible();
+  await expect(loose(fresh)).toHaveCount(0);
+  await expect(fresh.getByText('Training bibs')).toHaveCount(0);
+  // The north work stays on the device under the north scope only.
+  const keys = (await localKeys(fresh)).filter(key => key.includes(itemId));
+  expect(keys.length).toBeGreaterThan(0);
+  expect(keys.some(key => key.includes('south'))).toBe(false);
+  await context.close();
+});
+
+test('H5-01 B10: after the whole workflow and sign-out, Cache Storage holds only the static shell', async ({ browser, playwright }) => {
+  const worker = await readFile(new URL('../dist/client/shell-worker.js', import.meta.url), 'utf8');
+  const shell = new Set(JSON.parse(worker.split('\n')[1].slice('const manifest = '.length, -1)).map(([path]) => path));
+  const { itemIds: [itemId], countId } = await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  await saveDraft(page, itemId, '13');
+  await workerReady(page);
+  await syncDraft(page, context, itemId);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await page.getByRole('button', { name: 'Send recording' }).click();
+  await expect(recordingStatus(page)).toHaveText('Server confirmed Record Count.');
+  await page.goto('/#/counts/' + encodeURIComponent(countId));
+  await expect(page.getByRole('heading', { name: /H5 S5/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
+  const stored = await page.evaluate(async () => Promise.all((await caches.keys()).map(async name => ({
+    name, paths: (await (await caches.open(name)).keys()).map(request => {
+      const url = new URL(request.url);
+      return url.origin === location.origin ? url.pathname + url.search : request.url;
+    }),
+  }))));
+  expect(stored.map(cache => cache.name)).toEqual([expect.stringMatching(/^spectov-shell-[a-f0-9]{64}$/)]);
+  expect(stored[0].paths.filter(path => !shell.has(path))).toEqual([]);
+  await context.close();
+});
+
+test('H5-01 D-05 a: an unconfirmed sign-out is sent again with the same command ID until the server confirms it, once', async ({ browser, playwright }) => {
+  await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  await page.goto('/#/counts');
+  const before = await endedSessions('h5-counter', 'sign-out');
+  const attempts = [];
+  // The first attempt never reaches the server; the second reaches it but its reply is lost.
+  await page.route('**/api/session/sign-out', async route => {
+    attempts.push(route.request().postDataJSON().operationId);
+    if (attempts.length === 1) { await route.abort(); return; }
+    if (attempts.length === 2) { await route.fetch(); await route.abort(); return; }
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
+  const unconfirmed = page.getByRole('status').filter({ hasText: 'The server has not confirmed the sign-out yet.' });
+  await expect(unconfirmed).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(await signOutKeys(page)).toHaveLength(1);
+  expect(await endedSessions('h5-counter', 'sign-out')).toBe(before + 1);
+  // Opened again while connected, the page sends it once more and the reply settles it.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
+  await expect.poll(() => signOutKeys(page)).toEqual([]);
+  await expect(unconfirmed).toHaveCount(0);
+  expect(attempts).toHaveLength(3);
+  expect(new Set(attempts).size).toBe(1);
+  expect(await endedSessions('h5-counter', 'sign-out')).toBe(before + 1);
   await context.close();
 });
