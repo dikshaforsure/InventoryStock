@@ -5,7 +5,7 @@ import { acknowledged, edited, initialInput, isStaleHead, isStaleInput, isUnsave
   saveBase, shown, unconfirmed, type InputState } from './draft-state';
 import { createRoot } from 'react-dom/client';
 import {
-  activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, getEditorToken,
+  activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, discardLocalWork, getEditorToken,
   IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
   isRecoverable, listRecords, readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type DraftChoice, type Focus, type Mode, type PendingRecord,
@@ -18,6 +18,7 @@ import { Review, type ReviewState } from './review';
 import { CountsApp, isCountsRoute } from './counts';
 import { selectedItem, sheetLink, withSelection } from './selection';
 import { Paused, type PausedState } from './paused';
+import { adoptScope, isSignedOutPage, SignedOut, SignOutButton } from './session';
 
 type Item = {
   id: string;
@@ -158,6 +159,7 @@ function App() {
             const { lease, ...next }: PausedState & { lease: Grant } = await state.json();
             if (!cancelled) {
               beginLease(start, lease, locked);
+              if (!adoptScope(next.scope)) return null;
               active = true;
               visibility();
               setPaused(next);
@@ -173,6 +175,7 @@ function App() {
           const { lease, ...state }: ReviewState & { lease: Grant } = await delegated.json();
           if (!cancelled) {
             beginLease(start, lease, locked);
+            if (!adoptScope(state.scope)) return null;
             active = true;
             visibility();
             setReview(state);
@@ -187,6 +190,7 @@ function App() {
       .then(async item => {
         if (!item || cancelled) return;
         beginLease(start, item.lease, locked);
+        if (!adoptScope(item.scope)) return;
         active = true;
         visibility();
         let view = await readRecoveryCheckpoint(localKey(item), item);
@@ -212,11 +216,12 @@ function App() {
   }, []);
 
   if (error) return <main role="alert">{error}</main>;
-  if (paused) return <div className="protected-editor"><Paused state={paused} /></div>;
-  if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /></div>;
+  // The session controls follow the page's own controls, so the existing document order is unchanged.
+  if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;
+  if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /><SignOutButton /></div>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
   return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token}
-    onRevision={item=>setLoaded(previous=>previous && {...previous,item})} /></div>;
+    onRevision={item=>setLoaded(previous=>previous && {...previous,item})} /><SignOutButton /></div>;
 }
 
 function Editor({ item, entry, token, onRevision }: {
@@ -250,6 +255,7 @@ function Editor({ item, entry, token, onRevision }: {
   const viewRef = useRef(view);
   viewRef.current = view;
   const [showEarlier, setShowEarlier] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [reviewStatus, setReviewStatus] = useState('');
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
@@ -589,6 +595,23 @@ function Editor({ item, entry, token, onRevision }: {
 
   const canOpen = writable && !operating && !unsaved;
 
+  // D-05 (b): discarding is deliberate, confirmed, and needs a current session of this account, so only the
+  // owner of the work can do it. The page then reloads from what remains.
+  async function discard() {
+    if (!token || !writable) return;
+    setRecovering(true);
+    setRecoveryStatus('');
+    try {
+      await validateRecovery(item);
+      await verifyCheckpoint(view, token);
+      await discardLocalWork(key, view, token);
+      location.reload();
+    } catch {
+      setRecoveryStatus('Could not discard. Your work is still saved on this device.');
+      setRecovering(false);
+    }
+  }
+
   return (
     <main>
       {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
@@ -716,13 +739,22 @@ function Editor({ item, entry, token, onRevision }: {
         {choices?.incompatible && <p role="status">Some drafts need a compatible version or could not be read. They are still saved on this device.</p>}
         {choices && !canOpen && !recovering && <p>Save your current draft before opening another.</p>}
         {recoveryStatus && <p role="status" aria-label="Draft recovery">{recoveryStatus}</p>}
+        {writable && token && !confirmDiscard && <button type="button" disabled={operating}
+          onClick={() => setConfirmDiscard(true)}>Discard work saved on this device</button>}
+        {writable && token && confirmDiscard && <section role="alertdialog" aria-labelledby="discard-title" aria-describedby="discard-text">
+          <h3 id="discard-title">Discard work saved on this device?</h3>
+          <p id="discard-text">This device holds the only copy of your drafts for {item.item} that were not synced and of
+            recordings that were not sent. Discarding them cannot be undone. Work already synced or recorded stays on the server.</p>
+          <button type="button" disabled={operating} onClick={() => void discard()}>Discard permanently</button>
+          <button type="button" disabled={operating} onClick={() => setConfirmDiscard(false)}>Keep my work</button>
+        </section>}
       </section>
     </main>
   );
 }
 
 // H4 My Counts and Setup live on their own routes; the item editor stays the default.
-createRoot(document.getElementById('root')!).render(isCountsRoute(location.hash) ? <CountsApp /> : <App />);
+createRoot(document.getElementById('root')!).render(isSignedOutPage() ? <SignedOut /> : isCountsRoute(location.hash) ? <CountsApp /> : <App />);
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' })

@@ -846,3 +846,20 @@ test('H5-01 decision 2, I-H5-4: an approved count\'s delegations, assignments an
   expect((await events(open.countId)).map(e => [e.actor, e.source, e.changed_by])).toEqual([['h5-reviewer', 'direct', 'h5-coordinator']]);
   expect(await events(countId)).toEqual(before);
 });
+
+test('H5-01 I-H5-3: a request naming another account scope is refused before it can act', async ({ playwright }) => {
+  const counter = await signIn(playwright, 'h5counter');
+  const scope = (await get(counter, '/api/counts')).body.scope;
+  expect(scope).toBe(JSON.stringify(['north', 'h5-counter']));
+  expect((await json(await counter.get('/api/counts', { headers: { 'x-spectov-scope': scope } }))).status).toBe(200);
+  for (const other of [JSON.stringify(['north', 'h5-other']), JSON.stringify(['south', 'h5-counter']), '', 'north']) {
+    const refused = await counter.get('/api/counts', { headers: { 'x-spectov-scope': other } });
+    expect(refused.status(), other).toBe(401);
+    expect(refused.headers()['cache-control']).toBe('no-store');
+    const grant = await sessionGrant(counter);
+    expect((await counter.post('/api/session/sign-out', { headers: { 'x-spectov-scope': other },
+      data: { grant, operationId: operation(grant) } })).status(), other).toBe(401);
+  }
+  // The refused sign-outs had no effect: the session is still live.
+  expect((await get(counter, '/api/counts')).status).toBe(200);
+});

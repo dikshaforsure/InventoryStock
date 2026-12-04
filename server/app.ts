@@ -144,6 +144,14 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       return;
     }
     response.locals.principal = exchange ? principal : fresh;
+    // H5-01 I-H5-3: a page names the account scope it was loaded for. A page left over from another
+    // account or tenant (after a switch in the same browser) reaches nothing under the new identity.
+    const claimed = request.get('x-spectov-scope');
+    const { tenantId, userId } = response.locals.principal as Principal;
+    if (claimed !== undefined && claimed !== JSON.stringify([tenantId, userId])) {
+      response.sendStatus(401);
+      return;
+    }
     // H5-01: a signed-out or revoked session is refused on every route (I-H5-2).
     if (!await admit(pool, response.locals.principal)) {
       response.sendStatus(401);

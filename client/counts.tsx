@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
+import { adoptScope, SignOutButton } from './session';
 
 // H4 My Counts and Setup. Setup commands need connectivity. A command whose reply was lost stays
 // recorded on this device under its original ID until its outcome is known, and no other setup
@@ -73,6 +74,10 @@ export function CountsApp() {
     let live = true;
     const locked = () => { if (live) { setHome(undefined); setError(lockedMessage); } };
     const changed = () => setHash(location.hash);
+    // H5-01: leaving the page (including into the back-forward cache) locks it, as the editor does.
+    const end = () => { live = false; lockWork(); setHome(undefined); setError(lockedMessage); };
+    window.addEventListener('pagehide', end);
+    document.addEventListener('freeze', end);
     window.addEventListener('hashchange', changed);
     const timer = window.setInterval(() => { try { requireLease(); } catch { /* locked */ } }, 500);
     fetch('/api/counts', { cache: 'no-store' }).then(async response => {
@@ -81,10 +86,14 @@ export function CountsApp() {
       if (!response.ok) { setError('My Counts is unavailable.'); return; }
       const { lease, ...next }: Home & { lease: Grant } = await response.json();
       beginLease(start, lease, locked);
+      if (!adoptScope(next.scope)) return;
       setHome(next);
       setPending(readPending(next.scope));
     }).catch(() => { if (live) setError('My Counts needs a connection.'); });
-    return () => { live = false; clearInterval(timer); window.removeEventListener('hashchange', changed); };
+    return () => {
+      live = false; clearInterval(timer); window.removeEventListener('hashchange', changed);
+      window.removeEventListener('pagehide', end); document.removeEventListener('freeze', end);
+    };
   }, []);
 
   async function refresh() {
@@ -188,6 +197,7 @@ export function CountsApp() {
       busy={busy || Boolean(pending)} reloadKey={message} change={(role, userId, enabled) => start(
         `${enabled ? 'Delegate' : 'Withdraw'} ${roleName[role].toLowerCase()} ${userId}`, current.countId,
         `/api/counts/${encodeURIComponent(current.countId)}/delegations`, { role, userId, enabled })} />}
+    <SignOutButton />
   </main></div>;
 }
 

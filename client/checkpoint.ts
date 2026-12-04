@@ -313,6 +313,24 @@ export async function verifyCheckpoint(view: CheckpointView, token: string) {
   return readSlot(view.slot, 'readonly', (head, claim) => assertOwner(view, token, head, claim));
 }
 
+// H5 D-05 (b): the signed-in user deliberately discards this account's local work for one line: every
+// draft slot, archive, fork parent, queued command, resolution and cached state under its key, with their
+// claims. Only the tab that owns the open draft may do it, in one transaction, so no other write of this
+// line lands half-way. Server records are untouched.
+export async function discardLocalWork(key: string, view: CheckpointView, token: string) {
+  const prefix = '[' + JSON.stringify(key) + ',';
+  const revisionSlots = IDBKeyRange.bound(prefix, prefix + '\uffff');
+  return readSlot(view.slot, 'readwrite', (head, claim, transaction) => {
+    assertOwner(view, token, head, claim);
+    for (const name of [storeName, claimStore]) {
+      const store = transaction.objectStore(name);
+      store.delete(key);
+      store.delete(revisionSlots);
+      store.delete(itemArrayRange(key));
+    }
+  });
+}
+
 export type RecordGrant = { issued: number; signature: string };
 export type PendingRecord = {
   operationId: string; grant: RecordGrant; itemId: string; baseRevision: number;
