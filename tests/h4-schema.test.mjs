@@ -119,6 +119,43 @@ test('I4 an approved count gains no line, keeps its names, observations and audi
   });
 });
 
+test('I4 re-running the migration and seed writes is a no-op on an approved count, and TRUNCATE is refused', async () => {
+  // The backfills that re-run with 006 and 007, taken from the migration files themselves.
+  const m006 = await readFile(new URL('../db/006-recordings.sql', import.meta.url), 'utf8');
+  const m007 = await readFile(new URL('../db/007-conflicts.sql', import.meta.url), 'utf8');
+  const backfills = [
+    m006.match(/INSERT INTO shared_count\(tenant_id,count_id\)[\s\S]*?ON CONFLICT DO NOTHING;/)[0],
+    m006.match(/INSERT INTO shared_row\(tenant_id,count_id,item_id,quantity\)[\s\S]*?ON CONFLICT DO NOTHING;/)[0],
+    m007.match(/UPDATE shared_row r SET official_event=latest\.id[\s\S]*?;/)[0],
+    // scripts/seed.mjs line upserts.
+    `INSERT INTO stocktake_item (id, stocktake, shelf, item, expected_quantity, frozen_pack_size, catalog_item_id)
+      SELECT 'fixture-item', 'Equipment room', 'Shelf A', 'Training cones', 30, pack_size, id
+      FROM catalog_item WHERE id = 'training-cones'
+      ON CONFLICT (id) DO UPDATE SET catalog_item_id = EXCLUDED.catalog_item_id WHERE stocktake_item.catalog_item_id IS NULL`,
+    `INSERT INTO stocktake_item (id,stocktake,shelf,item,expected_quantity,frozen_pack_size)
+      VALUES ('fixture-second','Equipment room','Shelf B','Training bibs',10,1) ON CONFLICT DO NOTHING`,
+    // Updates that change nothing.
+    `UPDATE stocktake_item SET item=item WHERE id='fixture-item'`,
+    `UPDATE shared_row SET quantity=quantity WHERE tenant_id='north' AND item_id='fixture-item'`,
+  ];
+  await inRollback(async db => {
+    await db.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE ${count}`);
+    await db.query(`UPDATE shared_count SET status='approved',revision=3 WHERE ${count}`);
+    const snapshot = () => db.query(`SELECT md5(string_agg(t::text, ',' ORDER BY t::text)) AS h FROM (
+      SELECT row_to_json(r)::text AS t FROM shared_row r UNION ALL SELECT row_to_json(i)::text FROM stocktake_item i
+      UNION ALL SELECT row_to_json(c)::text FROM shared_count c) x`).then(r => r.rows[0].h);
+    const before = await snapshot();
+    for (const sql of backfills) await db.query(sql);
+    assert.equal(await snapshot(), before);
+    for (const table of ['stocktake_item', 'shared_row', 'shared_count', 'record_event', 'count_conflict', 'conflict_observation']) {
+      await db.query('SAVEPOINT s');
+      // CASCADE from shared_count also reaches the audit, whose own guard may answer first.
+      await assert.rejects(db.query(`TRUNCATE ${table} CASCADE`), /immutable|append-only/);
+      await db.query('ROLLBACK TO SAVEPOINT s');
+    }
+  });
+});
+
 test('I4 the count audit is append-only before approval too', async () => {
   await inRollback(async db => {
     await db.query(`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision)

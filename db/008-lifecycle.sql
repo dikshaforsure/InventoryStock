@@ -57,6 +57,9 @@ CREATE OR REPLACE FUNCTION approved_row(tenant text, item text) RETURNS boolean 
 $$;
 CREATE OR REPLACE FUNCTION refuse_approved_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN
+    RETURN NEW;
+  END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
     IF approved_row(OLD.tenant_id, OLD.item_id) THEN
       RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
@@ -76,11 +79,17 @@ CREATE OR REPLACE TRIGGER count_conflict_approved BEFORE INSERT OR UPDATE OR DEL
   FOR EACH ROW EXECUTE FUNCTION refuse_approved_change();
 
 -- An approved count gains, loses and changes no line: checked by the count on both sides of the change.
+-- Row triggers fire before ON CONFLICT is decided, so an insert of a row that already exists and an update
+-- that changes nothing are let through: the migration and seed re-runs stay no-ops on an approved count.
 CREATE OR REPLACE FUNCTION approved_count(tenant text, count_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT EXISTS (SELECT 1 FROM shared_count WHERE tenant_id=tenant AND count_id=count_name AND status='approved')
 $$;
 CREATE OR REPLACE FUNCTION refuse_approved_line() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD
+     OR TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM shared_row WHERE tenant_id=NEW.tenant_id AND item_id=NEW.item_id) THEN
+    RETURN NEW;
+  END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
     IF approved_count(OLD.tenant_id, OLD.count_id) THEN
       RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
@@ -101,6 +110,10 @@ CREATE OR REPLACE TRIGGER shared_row_approved BEFORE INSERT OR UPDATE OR DELETE 
 -- count of any tenant is frozen; a new line may not be filed under an approved count's ID.
 CREATE OR REPLACE FUNCTION refuse_approved_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD
+     OR TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM stocktake_item WHERE id=NEW.id) THEN
+    RETURN NEW;
+  END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
     IF EXISTS (SELECT 1 FROM shared_row WHERE item_id=OLD.id AND approved_count(tenant_id, count_id)) THEN
       RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
@@ -120,6 +133,10 @@ CREATE OR REPLACE TRIGGER stocktake_item_approved BEFORE INSERT OR UPDATE OR DEL
 -- The observations behind a conflict of an approved count.
 CREATE OR REPLACE FUNCTION refuse_approved_observation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD
+     OR TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM conflict_observation WHERE conflict_id=NEW.conflict_id AND event_id=NEW.event_id) THEN
+    RETURN NEW;
+  END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
     IF EXISTS (SELECT 1 FROM count_conflict f WHERE f.id=OLD.conflict_id AND approved_row(f.tenant_id, f.item_id)) THEN
       RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
@@ -135,6 +152,28 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER conflict_observation_approved BEFORE INSERT OR UPDATE OR DELETE ON conflict_observation
   FOR EACH ROW EXECUTE FUNCTION refuse_approved_observation();
+
+-- TRUNCATE skips row triggers, including through CASCADE: refuse it on every table an approved count reads
+-- while any approved count exists.
+CREATE OR REPLACE FUNCTION refuse_approved_truncate() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM shared_count WHERE status='approved') THEN
+    RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER shared_count_truncate BEFORE TRUNCATE ON shared_count
+  FOR EACH STATEMENT EXECUTE FUNCTION refuse_approved_truncate();
+CREATE OR REPLACE TRIGGER shared_row_truncate BEFORE TRUNCATE ON shared_row
+  FOR EACH STATEMENT EXECUTE FUNCTION refuse_approved_truncate();
+CREATE OR REPLACE TRIGGER stocktake_item_truncate BEFORE TRUNCATE ON stocktake_item
+  FOR EACH STATEMENT EXECUTE FUNCTION refuse_approved_truncate();
+CREATE OR REPLACE TRIGGER record_event_truncate BEFORE TRUNCATE ON record_event
+  FOR EACH STATEMENT EXECUTE FUNCTION refuse_approved_truncate();
+CREATE OR REPLACE TRIGGER count_conflict_truncate BEFORE TRUNCATE ON count_conflict
+  FOR EACH STATEMENT EXECUTE FUNCTION refuse_approved_truncate();
+CREATE OR REPLACE TRIGGER conflict_observation_truncate BEFORE TRUNCATE ON conflict_observation
+  FOR EACH STATEMENT EXECUTE FUNCTION refuse_approved_truncate();
 
 -- Roles (decision 4): fixture-seeded only. With no rows, every setup and review command fails closed.
 CREATE TABLE IF NOT EXISTS count_coordinator (
