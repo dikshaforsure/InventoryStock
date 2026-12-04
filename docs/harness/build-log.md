@@ -908,7 +908,7 @@ Candidate **1bbecad8ece67d1a5cb1f223829f61593b89313c** on h4-s1-followup. Its co
 
 **H2-B root cause** (tests/h2-b.spec.js, the crash test).
 - After the test's forced `Browser.crash`, Edge sometimes restores the crashed session's tabs on relaunch. This includes the editor tab the test had closed, when that close had not yet been saved.
-- The restored editor is a live second tab. It claims the draft first (claimCheckpoint finds the owner's editor lock held). The test's own tab therefore correctly opens read-only, and "Open local draft" stays disabled until the 30-second timeout.
+- The restored editor is a live second tab. It claims the draft first, because the earlier owner's editor lock died with the crashed browser. The test's own tab then finds the restored tab's lock held (claimCheckpoint), so it correctly opens read-only, and "Open local draft" stays disabled until the 30-second timeout.
 - This is environmental. Isolated repeats: base 3adb086 failed 3 of 30; H4 client code failed 10 of 105. Every failure had the restored editor tab and a draft claim held by a different live token. The earlier "10 of 10 at the base" was a small sample.
 - The product's one-writer rule is correct and unchanged.
 
@@ -961,3 +961,41 @@ Scratch diagnostics were never committed and are deleted from work/h3. Not done:
 The H4 follow-up decisions recorded above (H2-B test-launch fix, the 30-second limit, H2-E:45 as a known limitation, the kit reporting rule) apply to the H5 kit as well. h5 does not yet contain 1bbecad; it is rebased onto the follow-up once the owner accepts it.
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed.
+
+### Qualification and independent review of the follow-up candidate 1bbecad
+
+The owner ran work/h4-qual/RUN-H4-QUALIFICATION.cmd at 1bbecad on a quiet machine.
+
+- **Automated run** work/h4-qual/run-1796409944 (H4 AUTOMATED QUALIFICATION COMPLETE):
+  - 83 gates exited 0; the two migration refusals exited 3, as expected.
+  - Playwright 1, 39, 7, 7 and 87, with 0 skipped, unexpected or flaky. H2-B and H2-E:45 both passed.
+  - unit 28 of 28, test:db 12 of 12.
+  - invariants 14 of 14 true, after focused H4-02 and after the full suite.
+- **First physical attempt** work/h302-qual/physical-1796410248 failed before the scenario, at the physical-target fingerprint check (physical-h3.mjs:26).
+  - The only differing input was the Windows power mode overlay for plugged-in use. It was 00000000-… (Balanced); the accepted envelope has 961cc777-2547-4f9d-8174-7d86181b8a7a.
+  - This writer first named the wrong mode ("Best performance", ded574b5-…); the mismatch was then corrected.
+  - The owner set "Best power efficiency" while plugged in. A comparison with E:/SpectoV/.local/e-a-162835/h2-02/physical-target-inputs.json then matched every input.
+  - The fingerprint check was not changed.
+- **Physical rerun** work/h302-qual/physical-1796410875 (PHYSICAL QUALIFICATION COMPLETE):
+  - all 12 lines are bound to 1bbecad, ending with delivered-once;
+  - physical.log SHA-256 is CDDBF33D2FEB76AEE96E0ACEFF9AF31C3214C155BB8E9D65F9A88BD4F9A2151D, matching physical.sha256.
+
+**Independent review.** A separately launched read-only session reviewed 1bbecad: work/h4-qual/INDEPENDENT-REVIEW-1bbecad.md (SHA-256 39b9b111612198bbcb7a517de70fd1cbb81233a2948956091ad94d3051b8c304). Disposition: **PASS**, with no BLOCKING finding.
+- S-1 is closed, and the earlier jsonb NOTE (N-2 of 2ecf87e) is closed.
+- The H2-B change is test-launch only, weakens no assertion and changes no product code.
+- SPEC.md and PLAN.md are unchanged. The evidence is complete and bound to the candidate.
+
+**SF-1, SHOULD-FIX, for the owner to decide.** It predates this candidate: migration 008 has had it since it was introduced.
+- The approved-count guards in db/008-lifecycle.sql (shared_row, stocktake_item, conflict_observation, and record_event and count_conflict via approved_row) read the count's status without locking the shared_count row.
+- A direct-SQL insert that races the count's approval can therefore still land in the approved count.
+- No application path can do this: the application serializes through the count row lock.
+- Suggested fix: lock the count row FOR SHARE before reading its status, and add a two-session test.
+
+**NOTEs.**
+- N-1: the new row lock can make a re-run of the seed or a migration deadlock with a live recording. There is no data effect.
+- N-2: the H2-B fix relies on the profile layout, and the restored-tab case is no longer exercised. Optional: assert that no app page is restored.
+- N-3: the text comparison is lossless only for the current column types.
+- N-4: the governance record lagged behind the evidence, and its wording about which tab finds the held lock was wrong. Both are corrected here.
+- N-5: the kit asserts no test:db count; there is no re-seed gate; there is no conflict_observation race test.
+
+Not done: owner acceptance of the follow-up, and the owner's decision on SF-1. h4 stays at the accepted 2ecf87e. Nothing pushed or deployed.

@@ -122,3 +122,5 @@ H5-01 slice 4 committed at fb16623 (delegation management, migration 011; full 1
 H4 follow-up candidate 1bbecad (h4-s1-followup: S-1 and the H2-B test fix) passed its developmental gates. The kit is retargeted and its preflight passed. H2-E:45 is recorded as a known environmental limitation that predates H4. Next: the owner runs RUN-H4-QUALIFICATION.cmd on a quiet machine, then a separately launched read-only review, then owner acceptance. h4 stays at the accepted 2ecf87e.
 
 H5-01 slice 5 committed at 893dbdc (sign-out, account and tenant switching with a server scope fence, D-05 discard; full 115/115; H4 invariants true). Next: slice 6 (the H5 browser suite B1 to B10).
+
+H4 follow-up candidate 1bbecad is qualified (automated run-1796409944; physical rerun physical-1796410875) and independently reviewed (INDEPENDENT-REVIEW-1bbecad.md: PASS). Next: owner acceptance of the follow-up, and the owner's decision on SF-1 (an approval race that predates this candidate). h4 stays at 2ecf87e.
