@@ -15,6 +15,7 @@ import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant }
 import './style.css';
 import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
+import { CountsApp, isCountsRoute } from './counts';
 
 type Item = {
   id: string;
@@ -685,7 +686,8 @@ function Editor({ item, entry, token, onRevision }: {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+// H4 My Counts and Setup live on their own routes; the item editor stays the default.
+createRoot(document.getElementById('root')!).render(isCountsRoute(location.hash) ? <CountsApp /> : <App />);
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' })

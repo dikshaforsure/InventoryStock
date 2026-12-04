@@ -116,15 +116,17 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     }
     ({disposition}=await markRecord(storageKey,view,token,command,disposition));
     setEntries(await listRecords(storageKey));
-    setMessage(disposition==='recorded'?'Server confirmed Record Count.':
+    const announced=disposition==='recorded'?'Server confirmed Record Count.':
       disposition==='contested'?'Server kept this as a competing observation. The official quantity is contested.':
-      'Recording outcome: '+disposition);
+      'Recording outcome: '+disposition;
     if((disposition==='recorded' || disposition==='contested') && revision!==undefined) {
+      // Announce only once the local draft reflects the confirmed recording, so the visible
+      // status never describes a state that has not been written yet.
       const advanced=revision===command.baseRevision+1 && command.baseRevision===item.revision;
-      await (advanced ? onConfirmed(command,revision) : onChanged())
-        .catch(()=>setMessage('Server confirmed Record Count. Reopen the editor to refresh the row.'));
+      const settled=await (advanced ? onConfirmed(command,revision) : onChanged()).then(()=>true,()=>false);
+      setMessage(settled?announced:'Server confirmed Record Count. Reopen the editor to refresh the row.');
       await refresh().catch(()=>{});
-    }
+    } else setMessage(announced);
   }
   async function refresh(){
     const old=await cachedCount(countKey);
@@ -188,12 +190,12 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     }
     ({disposition}=await markResolution(storageKey,view,token,entry,disposition));
     setResolutions(await listResolutions(storageKey));
-    setMessage(disposition==='resolved'?'Server confirmed the resolution.':'Resolution outcome: '+disposition);
     if(disposition==='resolved'){
       setConflict(undefined);
       await refresh().catch(()=>{});
-      await onChanged().catch(()=>setMessage('Server confirmed the resolution. Reopen the editor to refresh the row.'));
-    }
+      const settled=await onChanged().then(()=>true,()=>false);
+      setMessage(settled?'Server confirmed the resolution.':'Server confirmed the resolution. Reopen the editor to refresh the row.');
+    } else setMessage('Resolution outcome: '+disposition);
   }
   async function resolve(selected:Observation){
     if(!token || !writable || !conflict?.canResolve)return;

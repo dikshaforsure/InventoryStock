@@ -89,7 +89,9 @@ test('I3 one receipt and one audited transition per command ID', async () => {
   });
 });
 
-test('Decision 4: with no seeded roles every setup and review role is absent', async () => {
-  const { rows } = await pool.query('SELECT (SELECT count(*) FROM count_coordinator)::int AS c,(SELECT count(*) FROM count_reviewer)::int AS r');
-  assert.deepEqual(rows, [{ c: 0, r: 0 }]);
+test('Decision 4: roles exist only as seeded fixtures', async () => {
+  const { rows } = await pool.query(`SELECT 'coordinator' AS role,tenant_id,actor FROM count_coordinator
+    UNION ALL SELECT 'reviewer',tenant_id,actor FROM count_reviewer ORDER BY 1,2,3`);
+  assert.deepEqual(rows, [{ role: 'coordinator', tenant_id: 'north', actor: 'h4-coordinator' },
+    { role: 'coordinator', tenant_id: 'south', actor: 'h4-coordinator' }]);
 });

@@ -9,6 +9,11 @@ const principals = {
   otherTenant: { tenantId: 'south', userId: 'counter' },
   // H3-02: a delegated reviewer with no item assignment.
   reviewer: { tenantId: 'north', userId: 'fixture-reviewer' },
+  // H4: Coordinators in two tenants and counters with no H1-H3 assignments.
+  coordinator: { tenantId: 'north', userId: 'h4-coordinator' },
+  southCoordinator: { tenantId: 'south', userId: 'h4-coordinator' },
+  h4counter: { tenantId: 'north', userId: 'h4-counter' },
+  h4other: { tenantId: 'north', userId: 'h4-counter-2' },
 };
 
 export function initializeSessions(randomUUID) {

@@ -8,7 +8,8 @@ ALTER TABLE shared_count
   ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'open',
   ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1,
   ADD COLUMN IF NOT EXISTS return_reason text,
-  ADD COLUMN IF NOT EXISTS created_by text;
+  ADD COLUMN IF NOT EXISTS created_by text,
+  ADD COLUMN IF NOT EXISTS name text CHECK (name IS NULL OR btrim(name) <> '' AND length(name) <= 80);
 ALTER TABLE shared_count DROP CONSTRAINT IF EXISTS shared_count_h4_status;
 ALTER TABLE shared_count ADD CONSTRAINT shared_count_h4_status CHECK (
   status IN ('open','submitted','returned','approved') AND revision > 0
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS count_reviewer (
 ALTER TABLE catalog_item
   ADD COLUMN IF NOT EXISTS tenant_id text,
   ADD COLUMN IF NOT EXISTS name text,
+  ADD COLUMN IF NOT EXISTS shelf text,
   ADD COLUMN IF NOT EXISTS on_hand integer CHECK (on_hand >= 0);
 
 -- I3: one receipt per count command ID, kept through the 30-day window plus 30 days.

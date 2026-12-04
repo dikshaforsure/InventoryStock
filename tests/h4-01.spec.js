@@ -1,0 +1,180 @@
+import { expect, test } from '@playwright/test';
+import { createHmac, randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { fixtureHeaders } from './fixture-auth.mjs';
+
+// H4-01 · FR-01, FR-09 · AC-01, AC-08, AC-09. Setup, assignment and My Counts. Each case creates its own
+// count with H4-only fixture users, so the H1-H3 fixture rows are never touched.
+const origin = 'http://127.0.0.1:4173';
+let db;
+test.beforeAll(() => { db = new pg.Pool({ connectionString: process.env.DATABASE_URL }); });
+test.afterAll(async () => { await db.end(); });
+
+async function api(playwright, actor) {
+  return playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders(actor) });
+}
+async function json(response) {
+  const text = await response.text();
+  return { status: response.status(), body: text && /json/.test(response.headers()['content-type'] ?? '') ? JSON.parse(text) : text };
+}
+async function grant(client, countId) { return json(await client.get(`/api/counts/${countId}/grant`)); }
+async function createBody(client, name, items = ['north-cones', 'north-bibs']) {
+  const countId = randomUUID();
+  const { body } = await grant(client, countId);
+  return { countId, name, items, grant: body.grant, operationId: body.grant.signature + '.' + randomUUID() };
+}
+async function assignBody(client, countId, assignments) {
+  const { body } = await grant(client, countId);
+  return { assignments, grant: body.grant, operationId: body.grant.signature + '.' + randomUUID() };
+}
+const post = async (client, url, data) => json(await client.post(url, { data }));
+async function effects(countId) {
+  const { rows: [row] } = await db.query(`SELECT
+    (SELECT count(*)::int FROM shared_count WHERE count_id=$1) AS counts,
+    (SELECT count(*)::int FROM shared_row WHERE count_id=$1) AS rows,
+    (SELECT count(*)::int FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id WHERE r.count_id=$1) AS assignments,
+    (SELECT count(*)::int FROM count_command WHERE count_id=$1) AS receipts`, [countId]);
+  return row;
+}
+const status = page => page.getByRole('status', { name: 'Setup status' });
+
+test('H4-01 AC-01: a Coordinator creates and assigns a count whose baseline and pack size stay frozen', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('coordinator') });
+  const page = await context.newPage();
+  const name = 'Kit room ' + randomUUID().slice(0, 8);
+  await page.goto('/#/setup');
+  await page.getByLabel('Count name').fill(name);
+  await page.getByLabel('Training cones (pack 12, on hand 30)').check();
+  await page.getByLabel('Training bibs (pack 1, on hand 10)').check();
+  await page.getByRole('button', { name: 'Create count' }).click();
+  await expect(status(page)).toHaveText('Create count: done.');
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  const countId = decodeURIComponent(new URL(page.url()).hash.slice('#/setup/'.length));
+
+  await page.getByRole('checkbox', { name: 'Assign Training cones' }).check();
+  await page.getByRole('checkbox', { name: 'Assign Training bibs' }).check();
+  await page.getByLabel('Counter').fill('h4-counter');
+  await page.getByRole('button', { name: 'Assign' }).click();
+  await expect(status(page)).toHaveText('Assign counters: done.');
+  const cones = page.getByRole('row', { name: /Training cones/ });
+  await expect(cones).toContainText('h4-counter');
+  expect(await effects(countId)).toEqual({ counts: 1, rows: 2, assignments: 2, receipts: 2 });
+
+  // The catalog changes after setup; the count keeps the values it froze.
+  await db.query(`UPDATE catalog_item SET pack_size=24, on_hand=99 WHERE id='north-cones'`);
+  try {
+    await expect(db.query(`UPDATE stocktake_item SET frozen_pack_size=24 WHERE id=$1`, [countId + '/north-cones'])).rejects.toThrow(/frozen/);
+    await page.reload();
+    await expect(cones).toContainText('Shelf A' + '30' + '12');
+    const { rows } = await db.query(`SELECT expected_quantity,frozen_pack_size FROM stocktake_item WHERE id=$1`, [countId + '/north-cones']);
+    expect(rows).toEqual([{ expected_quantity: 30, frozen_pack_size: 12 }]);
+  } finally {
+    await db.query(`UPDATE catalog_item SET pack_size=12, on_hand=30 WHERE id='north-cones'`);
+  }
+
+  // The assigned counter sees it in My Counts; an unassigned counter neither sees nor reads it.
+  const counter = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('h4counter') });
+  const mine = await counter.newPage();
+  await mine.goto('/#/counts');
+  await expect(mine.getByRole('row', { name: new RegExp(name) })).toContainText('Open2 lines assigned to you; 0 of 2 counted');
+  await expect(mine.getByRole('link', { name: 'Set up a count' })).toHaveCount(0);
+  const other = await api(playwright, 'h4other');
+  expect((await json(await other.get('/api/counts'))).body.counts.map(c => c.countId)).not.toContain(countId);
+  expect((await json(await other.get(`/api/counts/${countId}`))).status).toBe(403);
+  expect((await grant(other, countId)).status).toBe(403);
+  await context.close();
+  await counter.close();
+});
+
+test('H4-01 AC-08: a lost Create reply is recovered under its original ID with one effect', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('coordinator') });
+  const page = await context.newPage();
+  const name = 'Lost reply ' + randomUUID().slice(0, 8);
+  let sent;
+  await page.route('**/api/counts', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    sent = route.request().postDataJSON();
+    await route.fetch();           // the server commits the command
+    await route.abort('connectionreset'); // and the reply never arrives
+  });
+  await page.goto('/#/setup');
+  await page.getByLabel('Count name').fill(name);
+  await page.getByLabel('Match balls (pack 6, on hand 24)').check();
+  await page.getByRole('button', { name: 'Create count' }).click();
+  await expect(status(page)).toHaveText('Create count: the outcome is unknown. Check its outcome before retrying.');
+  // No second setup command can start while this one is unknown.
+  await expect(page.getByRole('button', { name: 'Create count' })).toBeDisabled();
+  await page.unroute('**/api/counts');
+
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'Unconfirmed command' })).toContainText('Create count has not been confirmed.');
+  await page.getByRole('button', { name: 'Check outcome' }).click();
+  await expect(status(page)).toHaveText('Create count: done.');
+  await expect(page.getByRole('region', { name: 'Unconfirmed command' })).toHaveCount(0);
+  expect(await effects(sent.countId)).toEqual({ counts: 1, rows: 1, assignments: 0, receipts: 1 });
+
+  // An identical retry returns the original outcome; a changed payload under the ID is refused.
+  const coordinator = await api(playwright, 'coordinator');
+  const again = await post(coordinator, '/api/counts', sent);
+  expect(again).toEqual({ status: 200, body: expect.objectContaining({ disposition: 'created', operationId: sent.operationId, countId: sent.countId }) });
+  expect((await post(coordinator, '/api/counts', { ...sent, name: name + ' changed' })).body.disposition).toBe('payload-mismatch');
+  expect(await effects(sent.countId)).toEqual({ counts: 1, rows: 1, assignments: 0, receipts: 1 });
+  await context.close();
+});
+
+test('H4-01 AC-08/AC-09: setup commands are authorized at commit, deduplicated and never run late', async ({ playwright }) => {
+  const coordinator = await api(playwright, 'coordinator');
+  const counter = await api(playwright, 'h4counter');
+  const south = await api(playwright, 'southCoordinator');
+
+  // Only a Coordinator receives a grant; a borrowed grant is bound to its actor.
+  const body = await createBody(coordinator, 'Authorized ' + randomUUID().slice(0, 8));
+  expect((await grant(counter, randomUUID())).status).toBe(403);
+  expect((await post(counter, '/api/counts', body)).status).toBe(403);
+  // Catalog entries of another tenant are not available.
+  expect((await post(coordinator, '/api/counts', await createBody(coordinator, 'Foreign', ['south-mats']))).status).toBe(422);
+
+  // A role revoked after the grant was issued is enforced at commit.
+  await db.query(`UPDATE count_coordinator SET enabled=false WHERE tenant_id='north' AND actor='h4-coordinator'`);
+  try {
+    expect((await post(coordinator, '/api/counts', body)).status).toBe(403);
+  } finally {
+    await db.query(`UPDATE count_coordinator SET enabled=true WHERE tenant_id='north' AND actor='h4-coordinator'`);
+  }
+  expect(await effects(body.countId)).toEqual({ counts: 0, rows: 0, assignments: 0, receipts: 0 });
+
+  // Concurrent identical commands give one effect and the same outcome.
+  const [first, second] = await Promise.all([post(coordinator, '/api/counts', body), post(coordinator, '/api/counts', body)]);
+  expect(first).toEqual(second);
+  expect(first.body.disposition).toBe('created');
+  expect(await effects(body.countId)).toEqual({ counts: 1, rows: 2, assignments: 0, receipts: 1 });
+
+  // Another tenant's Coordinator cannot assign in this tenant's count.
+  const line = body.countId + '/north-cones';
+  const foreign = await assignBody(south, body.countId, [{ itemId: line, userId: 'h4-counter' }]);
+  expect((await post(south, `/api/counts/${body.countId}/assignments`, foreign)).status).toBe(404);
+  // Lines outside the count are refused without effect.
+  const outside = await assignBody(coordinator, body.countId, [{ itemId: 'fixture-item', userId: 'h4-counter' }]);
+  expect((await post(coordinator, `/api/counts/${body.countId}/assignments`, outside)).status).toBe(422);
+  expect(await effects(body.countId)).toEqual({ counts: 1, rows: 2, assignments: 0, receipts: 1 });
+
+  // A command first presented after its 30-day window never runs.
+  const { rows: [{ secret }] } = await db.query('SELECT secret FROM command_authority WHERE singleton');
+  const issued = Date.now() - 31 * 86_400_000;
+  const signature = createHmac('sha256', secret).update(JSON.stringify(['north', 'h4-coordinator', 'count', body.countId, issued])).digest('hex');
+  const late = { assignments: [{ itemId: line, userId: 'h4-counter' }], grant: { issued, signature }, operationId: signature + '.' + randomUUID() };
+  expect(await post(coordinator, `/api/counts/${body.countId}/assignments`, late)).toEqual({ status: 410, body: { disposition: 'expired', operationId: late.operationId } });
+  expect(await effects(body.countId)).toEqual({ counts: 1, rows: 2, assignments: 0, receipts: 1 });
+
+  // Once the count is submitted, assignment is refused with a durable receipt that replays.
+  await db.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE tenant_id='north' AND count_id=$1`, [body.countId]);
+  const closed = await assignBody(coordinator, body.countId, [{ itemId: line, userId: 'h4-counter' }]);
+  const refused = await post(coordinator, `/api/counts/${body.countId}/assignments`, closed);
+  expect(refused).toEqual({ status: 409, body: expect.objectContaining({ disposition: 'closed', operationId: closed.operationId }) });
+  expect(await post(coordinator, `/api/counts/${body.countId}/assignments`, closed)).toEqual(refused);
+  expect((await json(await coordinator.get('/api/count-commands/' + closed.operationId))).body).toEqual(refused.body);
+  expect(await effects(body.countId)).toEqual({ counts: 1, rows: 2, assignments: 0, receipts: 2 });
+  // Another actor cannot read the receipt; an unknown ID is reported as unknown.
+  expect(await json(await counter.get('/api/count-commands/' + closed.operationId))).toEqual({ status: 404, body: { disposition: 'unknown' } });
+  expect(await json(await coordinator.get('/api/count-commands/' + signature + '.' + randomUUID()))).toEqual({ status: 404, body: { disposition: 'unknown' } });
+});

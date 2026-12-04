@@ -1,0 +1,213 @@
+import { useEffect, useState } from 'react';
+import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
+
+// H4 My Counts and Setup. Setup commands need connectivity. A command whose reply was lost stays
+// recorded on this device under its original ID until its outcome is known, and no other setup
+// command starts meanwhile, so a retry can never create a second effect.
+type Summary = { countId: string; name: string; status: string; revision: number; roles: string[]; lines: number; counted: number; mine: number };
+type Home = { scope: string; coordinator: boolean; counts: Summary[] };
+type CatalogEntry = { id: string; name: string; shelf: string | null; packSize: number; onHand: number };
+type Line = { itemId: string; item: string; shelf: string; expected: number; packSize: number; official: number | null; assignees?: string[] };
+type Detail = { countId: string; name: string; status: string; revision: number; lines: Line[] };
+type Pending = { label: string; url: string; body: { operationId: string } & Record<string, unknown>; countId: string };
+type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string };
+
+export const isCountsRoute = (hash: string) => /^#\/(counts|setup)(\/|$)/.test(hash);
+function route(hash: string): Route {
+  const assign = /^#\/setup\/(.+)$/.exec(hash);
+  if (assign) return { view: 'assign', countId: decodeURIComponent(assign[1]) };
+  return hash.startsWith('#/setup') ? { view: 'setup' } : { view: 'home' };
+}
+const statusName: Record<string, string> = { open: 'Open', submitted: 'Submitted', returned: 'Returned', approved: 'Approved' };
+const pendingKey = (scope: string) => 'spectov-h4-pending:' + scope;
+const readPending = (scope: string): Pending | undefined => {
+  const value = localStorage.getItem(pendingKey(scope));
+  return value ? JSON.parse(value) : undefined;
+};
+const unknownMessage = (label: string) => `${label}: the outcome is unknown. Check its outcome before retrying.`;
+
+async function readJson(url: string) {
+  const response = await fetch(url, { cache: 'no-store' });
+  requireLease();
+  if (response.status === 401) { lockWork(); throw new Error(lockedMessage); }
+  if (!response.ok) throw Object.assign(new Error('Unavailable'), { status: response.status });
+  return response.json();
+}
+
+export function CountsApp() {
+  const [hash, setHash] = useState(location.hash);
+  const [home, setHome] = useState<Home>();
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [pending, setPending] = useState<Pending>();
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const start = sample();
+    let live = true;
+    const locked = () => { if (live) { setHome(undefined); setError(lockedMessage); } };
+    const changed = () => setHash(location.hash);
+    window.addEventListener('hashchange', changed);
+    const timer = window.setInterval(() => { try { requireLease(); } catch { /* locked */ } }, 500);
+    fetch('/api/counts', { cache: 'no-store' }).then(async response => {
+      if (!live) return;
+      if (response.status === 401) { setError(lockedMessage); return; }
+      if (!response.ok) { setError('My Counts is unavailable.'); return; }
+      const { lease, ...next }: Home & { lease: Grant } = await response.json();
+      beginLease(start, lease, locked);
+      setHome(next);
+      setPending(readPending(next.scope));
+    }).catch(() => { if (live) setError('My Counts needs a connection.'); });
+    return () => { live = false; clearInterval(timer); window.removeEventListener('hashchange', changed); };
+  }, []);
+
+  async function refresh() {
+    const { lease: _lease, ...next } = await readJson('/api/counts');
+    if (home && next.scope !== home.scope) { lockWork(); return; }
+    setHome(next);
+  }
+
+  // Apply a command reply. Only a reply that proves the outcome clears the stored command.
+  async function settle(command: Pending, status: number, outcome: any): Promise<boolean> {
+    requireLease();
+    const done = () => { localStorage.removeItem(pendingKey(home!.scope)); setPending(undefined); };
+    if (status === 200) { done(); setMessage(`${command.label}: done.`); await refresh().catch(() => undefined); return true; }
+    if (status === 401) { lockWork(); return false; }
+    if (status === 403) { setMessage(`${command.label}: not authorized now. Its earlier outcome, if any, is unknown.`); return false; }
+    if (status === 404 && outcome?.disposition === 'unknown') {
+      setMessage(`No receipt was found. ${unknownMessage(command.label)}`); return false;
+    }
+    if (status === 410) { done(); setMessage(`${command.label}: the command expired and was not carried out.`); return false; }
+    if (status === 409 && outcome?.disposition === 'payload-mismatch') {
+      done(); setMessage(`${command.label}: refused because this command ID was already used for different details.`); return false;
+    }
+    if (status === 409 && outcome?.disposition === 'closed') {
+      done(); setMessage(`${command.label}: refused because the count is no longer open.`); return false;
+    }
+    if (status === 409 || status === 400 || status === 404 || status === 422) {
+      done(); setMessage(`${command.label}: refused. Nothing was changed.`); return false;
+    }
+    setMessage(unknownMessage(command.label));
+    return false;
+  }
+
+  async function dispatch(command: Pending) {
+    requireLease();
+    let response: Response;
+    try {
+      response = await fetch(command.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command.body) });
+    } catch { requireLease(); setMessage(unknownMessage(command.label)); return false; }
+    return settle(command, response.status, await response.json().catch(() => undefined));
+  }
+
+  async function perform(work: () => Promise<void>) {
+    if (busy || !home) return;
+    setBusy(true);
+    try { await navigator.locks.request('spectov-setup-' + home.scope, work); }
+    catch (cause) { setMessage((cause as Error).message === lockedMessage ? lockedMessage : 'The action could not be completed.'); }
+    finally { setBusy(false); }
+  }
+
+  // Start a new command only when no earlier command on this device is still unknown.
+  function start(label: string, countId: string, url: string, details: Record<string, unknown>, after?: () => void) {
+    void perform(async () => {
+      const waiting = readPending(home!.scope);
+      if (waiting) { setPending(waiting); setMessage(unknownMessage(waiting.label)); return; }
+      const { grant } = await readJson(`/api/counts/${encodeURIComponent(countId)}/grant`);
+      const command: Pending = { label, url, countId, body: { ...details, grant, operationId: grant.signature + '.' + crypto.randomUUID() } };
+      requireLease();
+      localStorage.setItem(pendingKey(home!.scope), JSON.stringify(command));
+      setPending(command);
+      if (await dispatch(command)) after?.();
+    });
+  }
+  const retry = () => void perform(async () => {
+    const waiting = readPending(home!.scope);
+    if (waiting) await dispatch(waiting); else setPending(undefined);
+  });
+  const check = () => void perform(async () => {
+    const waiting = readPending(home!.scope);
+    if (!waiting) { setPending(undefined); return; }
+    const response = await fetch('/api/count-commands/' + encodeURIComponent(waiting.body.operationId), { cache: 'no-store' });
+    const outcome = await response.json().catch(() => undefined);
+    const succeeded = response.ok && ['created', 'assigned', 'submitted', 'returned', 'approved'].includes(outcome?.disposition);
+    await settle(waiting, response.ok ? (succeeded ? 200 : 409) : response.status, outcome);
+  });
+
+  if (error) return <main role="alert">{error}</main>;
+  if (!home) return <main role="status">Loading My Counts…</main>;
+  const current = route(hash);
+  return <div className="protected-editor"><main>
+    <nav aria-label="Counts"><a href="#/counts">My Counts</a>{home.coordinator && <> · <a href="#/setup">Set up a count</a></>}</nav>
+    <p role="status" aria-label="Setup status">{message}</p>
+    {pending && <section aria-label="Unconfirmed command">
+      <p>{pending.label} has not been confirmed.</p>
+      <button disabled={busy} onClick={check}>Check outcome</button> <button disabled={busy} onClick={retry}>Retry with the same command</button>
+    </section>}
+    {current.view === 'home' && <MyCounts home={home} />}
+    {current.view === 'setup' && (home.coordinator ? <Setup busy={busy || Boolean(pending)} create={(name, items) => {
+      const countId = crypto.randomUUID();
+      start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
+    }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
+    {current.view === 'assign' && <Assign countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
+      assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
+  </main></div>;
+}
+
+function MyCounts({ home }: { home: Home }) {
+  return <section aria-labelledby="my-counts"><h1 id="my-counts">My Counts</h1>
+    {home.counts.length ? <table><thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Your role</th></tr></thead>
+      <tbody>{home.counts.map(count => <tr key={count.countId}>
+        <th scope="row">{home.coordinator ? <a href={'#/setup/' + encodeURIComponent(count.countId)}>{count.name}</a> : count.name}</th>
+        <td>{statusName[count.status] ?? count.status}</td>
+        <td>{count.roles.includes('counter') ? `${count.mine} lines assigned to you; ${count.counted} of ${count.lines} counted` : `${count.counted} of ${count.lines} counted`}</td>
+        <td>{count.roles.join(', ')}</td></tr>)}</tbody></table>
+      : <p>No counts are assigned to you.</p>}
+  </section>;
+}
+
+function Setup({ busy, create }: { busy: boolean; create: (name: string, items: string[]) => void }) {
+  const [catalog, setCatalog] = useState<CatalogEntry[]>();
+  const [name, setName] = useState('');
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [failure, setFailure] = useState('');
+  useEffect(() => { readJson('/api/setup').then(value => setCatalog(value.catalog)).catch(() => setFailure('The catalog is unavailable.')); }, []);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!catalog) return <p role="status">Loading catalog…</p>;
+  const valid = name.trim() !== '' && chosen.length > 0;
+  return <section aria-labelledby="setup"><h1 id="setup">Set up a count</h1>
+    <label>Count name<input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
+    <fieldset><legend>Catalog items</legend>{catalog.map(entry => <label key={entry.id}>
+      <input type="checkbox" checked={chosen.includes(entry.id)} onChange={event =>
+        setChosen(previous => event.target.checked ? [...previous, entry.id] : previous.filter(id => id !== entry.id))} />
+      {`${entry.name} (pack ${entry.packSize}, on hand ${entry.onHand})`}</label>)}</fieldset>
+    <button disabled={busy || !valid} onClick={() => create(name, chosen)}>Create count</button>
+  </section>;
+}
+
+function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: boolean; reloadKey: string;
+  assign: (pairs: { itemId: string; userId: string }[]) => void }) {
+  const [detail, setDetail] = useState<Detail>();
+  const [failure, setFailure] = useState('');
+  const [counter, setCounter] = useState('');
+  const [chosen, setChosen] = useState<string[]>([]);
+  // Reload after every settled command so the table shows what the server committed.
+  useEffect(() => {
+    readJson('/api/counts/' + encodeURIComponent(countId)).then(setDetail).catch(() => setFailure('This count is unavailable to you.'));
+  }, [countId, reloadKey]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!detail) return <p role="status">Loading count…</p>;
+  const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(counter) && chosen.length > 0;
+  return <section aria-labelledby="assign"><h1 id="assign">{detail.name}</h1>
+    <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    <table><caption>Frozen baseline</caption>
+      <thead><tr><th scope="col">Assign</th><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Pack size</th><th scope="col">Assigned to</th></tr></thead>
+      <tbody>{detail.lines.map(line => <tr key={line.itemId}>
+        <td><input type="checkbox" aria-label={'Assign ' + line.item} checked={chosen.includes(line.itemId)} onChange={event =>
+          setChosen(previous => event.target.checked ? [...previous, line.itemId] : previous.filter(id => id !== line.itemId))} /></td>
+        <th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.packSize}</td>
+        <td>{line.assignees?.join(', ') || 'Nobody'}</td></tr>)}</tbody></table>
+    <label>Counter<input value={counter} onChange={event => setCounter(event.target.value.trim())} /></label>
+    <button disabled={busy || !valid} onClick={() => assign(chosen.map(itemId => ({ itemId, userId: counter })))}>Assign</button>
+  </section>;
+}

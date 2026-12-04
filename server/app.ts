@@ -2,6 +2,7 @@ import express, { type Request } from 'express';
 import type { Pool } from 'pg';
 import { fileURLToPath } from 'node:url';
 import { commandGrant, registerRecordings } from './recordings.js';
+import { registerCounts } from './counts.js';
 
 type RecoveryItem = { id: string; revision: number };
 export type Principal = { tenantId: string; userId: string; authenticatedAt: number; recoveryItem?: RecoveryItem };
@@ -105,6 +106,8 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   const current = async (request: Request, principal: Principal) =>
     qualifiedProfile(request, principal) && await verifyTarget(request) && sameSession(principal, reauthenticate(request));
   registerRecordings(app, pool, current);
+  registerCounts(app, pool, current, (request, p) => ({ issued: p.authenticatedAt, serverNow: Date.now(),
+    expires: p.authenticatedAt + 86_400_000, qualified: qualifiedProfile(request, p) }));
   // N-g: a delegated Reviewer without an item assignment sees only the open conflicts in the
   // counts it may resolve. Online only; resolution itself is authorized again per request.
   app.get('/api/review', async (request, response) => {

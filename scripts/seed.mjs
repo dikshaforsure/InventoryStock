@@ -41,6 +41,13 @@ try {
   await pool.query(await readFile(new URL('../db/006-recordings.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/007-conflicts.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/008-lifecycle.sql', import.meta.url), 'utf8'));
+  // H4 fixture roles (decision 4) and tenant catalog. Separate users keep the H1-H3 fixture rows untouched.
+  await pool.query(`INSERT INTO count_coordinator(tenant_id,actor) VALUES ('north','h4-coordinator'),('south','h4-coordinator')
+    ON CONFLICT DO NOTHING`);
+  await pool.query(`INSERT INTO catalog_item(id,pack_size,tenant_id,name,shelf,on_hand) VALUES
+    ('north-cones',12,'north','Training cones','Shelf A',30),('north-bibs',1,'north','Training bibs','Shelf B',10),
+    ('north-balls',6,'north','Match balls','Shelf C',24),('south-mats',4,'south','Floor mats','Shelf A',8)
+    ON CONFLICT (id) DO NOTHING`);
   await pool.query(`INSERT INTO conflict_resolver(tenant_id,count_id,actor,delegated_by)
     VALUES ('north','Equipment room','another-counter','fixture-coordinator') ON CONFLICT DO NOTHING`);
   await pool.query(`INSERT INTO receipt_reader(tenant_id,actor,item_id)

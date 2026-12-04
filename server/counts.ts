@@ -1,0 +1,204 @@
+// H4 setup, assignment and My Counts. Every count command goes through runCommand: grant and
+// authorization are checked inside the transaction (I6), receipts follow commands.ts (I3), and the
+// count row is locked first, the same order as recording, resolution and closure.
+import type { Express, Request, Response } from 'express';
+import type { Pool, PoolClient } from 'pg';
+import type { Principal } from './app.js';
+import { countFacts, permits, type CountAction } from './authorization.js';
+import { availableUntil, classify, countGrant, fingerprint, verifyCountGrant } from './commands.js';
+import { acceptsRecording } from './lifecycle.js';
+
+export type CommandKind = 'create' | 'assign' | 'submit' | 'return' | 'approve';
+type Current = (request: Request, principal: Principal) => Promise<boolean>;
+type Lease = (request: Request, principal: Principal) => unknown;
+type Settled = { status: number; outcome: Record<string, unknown> } | { refuse: number; body?: unknown };
+
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const nonblank = (value: unknown, max: number): value is string =>
+  typeof value === 'string' && value.trim() !== '' && value.length <= max && !value.includes('\0');
+export const succeeded = ['created', 'assigned', 'submitted', 'returned', 'approved'];
+const action: Record<CommandKind, CountAction> = { create: 'create', assign: 'assign', submit: 'submit', return: 'return', approve: 'approve' };
+
+async function secret(db: Pool | PoolClient): Promise<string> {
+  return (await db.query('SELECT secret FROM command_authority WHERE singleton')).rows[0].secret;
+}
+
+async function inTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>, isolation = '') {
+  const db = await pool.connect();
+  try { await db.query('BEGIN' + isolation); return await work(db); }
+  finally { try { await db.query('ROLLBACK'); } finally { db.release(); } }
+}
+
+export function registerCounts(app: Express, pool: Pool, current: Current, lease: Lease) {
+  // One audited effect per command ID. A refusal without a receipt leaves the outcome to a later retry.
+  async function runCommand(req: Request, res: Response, kind: CommandKind, countId: string, payload: unknown[],
+    execute: (db: PoolClient, p: Principal) => Promise<Settled>) {
+    const p: Principal = res.locals.principal;
+    const { operationId, grant } = req.body ?? {};
+    if (!verifyCountGrant(await secret(pool), p, countId, operationId, grant)) { res.sendStatus(403); return; }
+    await inTransaction(pool, async db => {
+      // Concurrent duplicates of one ID wait here, then replay the first receipt.
+      await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['count-command', p.tenantId, p.userId, operationId])]);
+      await db.query('SELECT 1 FROM shared_count WHERE tenant_id=$1 AND count_id=$2 FOR UPDATE', [p.tenantId, countId]);
+      if (!permits(action[kind], await countFacts(db, p, countId, await current(req, p)))) { res.sendStatus(403); return; }
+      const print = fingerprint([kind, countId, ...payload, grant.issued, grant.signature]);
+      const { rows: [prior] } = await db.query(`SELECT fingerprint,outcome FROM count_command
+        WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`, [p.tenantId, p.userId, operationId]);
+      const decision = classify(prior, print, grant.issued, Date.now());
+      if (decision.kind === 'mismatch') { res.status(409).json({ disposition: 'payload-mismatch', operationId }); return; }
+      if (decision.kind === 'replay') {
+        const outcome = decision.outcome as { disposition: string };
+        res.status(succeeded.includes(outcome.disposition) ? 200 : 409).json(outcome); return;
+      }
+      if (decision.kind === 'expired') { res.status(410).json({ disposition: 'expired', operationId }); return; }
+      const settled = await execute(db, p);
+      if ('refuse' in settled) { res.status(settled.refuse).json(settled.body ?? {}); return; }
+      const outcome = { ...settled.outcome, operationId, kind, countId };
+      await db.query(`INSERT INTO count_command(tenant_id,actor,operation_id,kind,count_id,fingerprint,outcome,available_until)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [p.tenantId, p.userId, operationId, kind, countId, print, outcome, availableUntil(grant.issued)]);
+      if (!await current(req, p)) { res.sendStatus(403); return; }
+      await db.query('COMMIT');
+      res.status(settled.status).json(outcome);
+    });
+  }
+
+  app.get('/api/counts', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    if (p.recoveryItem) { res.sendStatus(403); return; }
+    await inTransaction(pool, async db => {
+      const { rows: [role] } = await db.query('SELECT EXISTS (SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled) AS coordinator',
+        [p.tenantId, p.userId]);
+      const { rows } = await db.query(`SELECT * FROM (SELECT c.count_id AS "countId", coalesce(c.name,c.count_id) AS name, c.status, c.revision,
+          EXISTS (SELECT 1 FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
+            WHERE a.tenant_id=c.tenant_id AND r.count_id=c.count_id AND a.user_id=$2 AND a.assignment_active AND a.can_count) AS counter,
+          EXISTS (SELECT 1 FROM count_reviewer v WHERE v.tenant_id=c.tenant_id AND v.count_id=c.count_id AND v.actor=$2 AND v.enabled) AS reviewer,
+          (SELECT count(*) FROM shared_row r WHERE r.tenant_id=c.tenant_id AND r.count_id=c.count_id)::int AS lines,
+          (SELECT count(*) FROM shared_row r WHERE r.tenant_id=c.tenant_id AND r.count_id=c.count_id AND r.quantity IS NOT NULL)::int AS counted,
+          (SELECT count(*) FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
+            WHERE a.tenant_id=c.tenant_id AND r.count_id=c.count_id AND a.user_id=$2 AND a.assignment_active AND a.can_count)::int AS mine
+        FROM shared_count c WHERE c.tenant_id=$1) v
+        WHERE counter OR reviewer OR $3 ORDER BY name, "countId"`, [p.tenantId, p.userId, role.coordinator]);
+      if (!await current(req, p)) { res.sendStatus(403); return; }
+      res.json({ scope: JSON.stringify([p.tenantId, p.userId]), coordinator: role.coordinator, lease: lease(req, p),
+        counts: rows.map(({ counter, reviewer, ...count }) => ({ ...count,
+          roles: [...(counter ? ['counter'] : []), ...(role.coordinator ? ['coordinator'] : []), ...(reviewer ? ['reviewer'] : [])] })) });
+    }, ' ISOLATION LEVEL REPEATABLE READ');
+  });
+
+  app.get('/api/setup', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    await inTransaction(pool, async db => {
+      if (!permits('create', await countFacts(db, p, '', await current(req, p)))) { res.sendStatus(403); return; }
+      const { rows } = await db.query(`SELECT id, name, shelf, pack_size AS "packSize", on_hand AS "onHand" FROM catalog_item
+        WHERE tenant_id=$1 AND name IS NOT NULL AND on_hand IS NOT NULL ORDER BY name, id`, [p.tenantId]);
+      res.json({ catalog: rows });
+    });
+  });
+
+  // A grant names one count and is bound to this session; every use is authorized again at commit.
+  app.get('/api/counts/:countId/grant', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    const { countId } = req.params;
+    if (!nonblank(countId, 128)) { res.sendStatus(404); return; }
+    await inTransaction(pool, async db => {
+      const facts = await countFacts(db, p, countId, await current(req, p));
+      if (!Object.values(action).some(name => permits(name, facts))) { res.sendStatus(403); return; }
+      res.json({ countId, grant: countGrant(await secret(db), p, countId, p.authenticatedAt) });
+    });
+  });
+
+  app.get('/api/counts/:countId', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    const { countId } = req.params;
+    await inTransaction(pool, async db => {
+      const facts = await countFacts(db, p, countId, await current(req, p));
+      if (!permits('read-count', facts)) { res.sendStatus(403); return; }
+      const { rows: [count] } = await db.query(`SELECT count_id AS "countId", coalesce(name,count_id) AS name, status, revision,
+        return_reason AS "returnReason" FROM shared_count WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
+      if (!count) { res.sendStatus(404); return; }
+      // Counters see their own lines; Coordinators and Reviewers see every line and its assignees.
+      const everything = facts.coordinator || facts.reviewer;
+      const { rows: lines } = await db.query(`SELECT i.id AS "itemId", i.item, i.shelf, i.expected_quantity AS expected,
+          i.frozen_pack_size AS "packSize", r.quantity AS official, i.revision + r.version_offset AS revision,
+          CASE WHEN $4 THEN coalesce((SELECT array_agg(a.user_id ORDER BY a.user_id) FROM count_assignment a
+            WHERE a.tenant_id=r.tenant_id AND a.item_id=r.item_id AND a.assignment_active), '{}') END AS assignees
+        FROM shared_row r JOIN stocktake_item i ON i.id=r.item_id
+        WHERE r.tenant_id=$1 AND r.count_id=$2 AND ($4 OR EXISTS (SELECT 1 FROM count_assignment a
+          WHERE a.tenant_id=r.tenant_id AND a.item_id=r.item_id AND a.user_id=$3 AND a.assignment_active AND a.can_count))
+        ORDER BY i.shelf, i.item, i.id`, [p.tenantId, countId, p.userId, everything]);
+      if (!await current(req, p)) { res.sendStatus(403); return; }
+      res.json({ ...count, lines: lines.map(({ assignees, ...line }) => everything ? { ...line, assignees } : line) });
+    }, ' ISOLATION LEVEL REPEATABLE READ');
+  });
+
+  app.post('/api/counts', async (req, res) => {
+    const { countId, name, items } = req.body ?? {};
+    if (typeof countId !== 'string' || !uuid.test(countId) || !nonblank(name, 80) || !Array.isArray(items) || !items.length ||
+        items.length > 100 || !items.every(id => typeof id === 'string' && slug.test(id)) || new Set(items).size !== items.length) {
+      res.sendStatus(400); return;
+    }
+    await runCommand(req, res, 'create', countId, [name, items], async (db, p) => {
+      const taken = await db.query(`SELECT 1 FROM shared_count WHERE tenant_id=$1 AND count_id=$2
+        UNION ALL SELECT 1 FROM stocktake_item WHERE stocktake=$2`, [p.tenantId, countId]);
+      if (taken.rowCount) return { refuse: 409, body: { disposition: 'count-exists' } };
+      const { rows: catalog } = await db.query(`SELECT id, name, coalesce(shelf,'') AS shelf, pack_size, on_hand FROM catalog_item
+        WHERE tenant_id=$1 AND id=ANY($2) AND name IS NOT NULL AND on_hand IS NOT NULL FOR SHARE`, [p.tenantId, items]);
+      if (catalog.length !== items.length) return { refuse: 422 };
+      await db.query(`INSERT INTO shared_count(tenant_id,count_id,name,created_by) VALUES ($1,$2,$3,$4)`,
+        [p.tenantId, countId, name.trim(), p.userId]);
+      // The baseline and pack size are copied once here and frozen by db/008 (I7).
+      for (const entry of catalog) {
+        const itemId = countId + '/' + entry.id;
+        await db.query(`INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size,catalog_item_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`, [itemId, countId, entry.shelf, entry.name, entry.on_hand, entry.pack_size, entry.id]);
+        await db.query('INSERT INTO shared_row(tenant_id,count_id,item_id) VALUES ($1,$2,$3)', [p.tenantId, countId, itemId]);
+      }
+      return { status: 200, outcome: { disposition: 'created', name: name.trim(), revision: 1, lines: catalog.length } };
+    });
+  });
+
+  app.post('/api/counts/:countId/assignments', async (req, res) => {
+    const { countId } = req.params;
+    const { assignments } = req.body ?? {};
+    if (!nonblank(countId, 128) || !Array.isArray(assignments) || !assignments.length || assignments.length > 200 ||
+        !assignments.every(a => a && typeof a.itemId === 'string' && a.itemId.length <= 128 && typeof a.userId === 'string' && slug.test(a.userId)) ||
+        new Set(assignments.map(a => JSON.stringify([a.itemId, a.userId]))).size !== assignments.length) {
+      res.sendStatus(400); return;
+    }
+    const pairs: { itemId: string; userId: string }[] = assignments.map(a => ({ itemId: a.itemId, userId: a.userId }));
+    await runCommand(req, res, 'assign', countId, [pairs], async (db, p) => {
+      const { rows: [count] } = await db.query('SELECT status, revision, is_open FROM shared_count WHERE tenant_id=$1 AND count_id=$2',
+        [p.tenantId, countId]);
+      if (!count) return { refuse: 404 };
+      if (!acceptsRecording({ status: count.status, revision: count.revision, isOpen: count.is_open }))
+        return { status: 409, outcome: { disposition: 'closed' } };
+      const { rows: lines } = await db.query('SELECT item_id FROM shared_row WHERE tenant_id=$1 AND count_id=$2 AND item_id=ANY($3)',
+        [p.tenantId, countId, pairs.map(pair => pair.itemId)]);
+      if (new Set(lines.map(line => line.item_id)).size !== new Set(pairs.map(pair => pair.itemId)).size) return { refuse: 422 };
+      for (const { itemId, userId } of pairs) {
+        await db.query(`INSERT INTO count_assignment(tenant_id,user_id,item_id) VALUES ($1,$2,$3)
+          ON CONFLICT (tenant_id,user_id,item_id) DO UPDATE SET assignment_active=true, can_count=true`, [p.tenantId, userId, itemId]);
+        await db.query(`INSERT INTO receipt_reader(tenant_id,actor,item_id) VALUES ($1,$2,$3)
+          ON CONFLICT (tenant_id,actor,item_id) DO UPDATE SET enabled=true`, [p.tenantId, userId, itemId]);
+      }
+      return { status: 200, outcome: { disposition: 'assigned', assignments: pairs.length } };
+    });
+  });
+
+  // An original actor reads a count command receipt while still authorized for that count.
+  // A missing receipt is reported as unknown, never as a failure.
+  app.get('/api/count-commands/:operationId', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    await inTransaction(pool, async db => {
+      const { rows: [receipt] } = await db.query(`SELECT kind, count_id, outcome FROM count_command
+        WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp() FOR SHARE`,
+        [p.tenantId, p.userId, req.params.operationId]);
+      const facts = receipt && await countFacts(db, p, receipt.count_id, true);
+      const visible = facts && (permits('read-count', facts) || permits(action[receipt.kind as CommandKind], facts));
+      if (!await current(req, p)) { res.sendStatus(403); return; }
+      if (!visible) { res.status(404).json({ disposition: 'unknown' }); return; }
+      res.json(receipt.outcome);
+    });
+  });
+}
