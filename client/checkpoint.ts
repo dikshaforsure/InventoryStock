@@ -514,13 +514,19 @@ export async function advanceReviewedDraft(
     // content stays unambiguous. Any other continuation is a sibling, listed by Find drafts.
     const prefix='['+JSON.stringify(key)+',';
     const named=heads.getAll(IDBKeyRange.bound(prefix,prefix+'\uffff')), base=heads.get(key);
-    const owner=claims.get(target);
+    const existing=heads.get(target), owner=claims.get(target);
     owner.onsuccess=()=>{
       try {
         requireLease();
         const held=owner.result as Claim|undefined;
-        const current=[...named.result,base.result].some(value=>eligibleCheckpoint(value,item));
-        if(current || held && held.token!==token && liveTokens.includes(held.token)) {
+        const stored=[...named.result,base.result,existing.result];
+        // A draft newer than this tab's revision means its view is outdated: write nothing.
+        if(stored.some(value=>isRecord(value) && typeof value.itemVersion==='number' && value.itemVersion>item.revision)) {
+          abortPending(tx); return;
+        }
+        // Never write over an occupied slot, whatever its revision or whether its editor is open.
+        const current=stored.some(value=>eligibleCheckpoint(value,item));
+        if(current || existing.result!==undefined || held && held.token!==token && liveTokens.includes(held.token)) {
           sibling(); return;
         }
         if(view.slot===target){ heads.put(next,target); result.claim=view.claim; return; }
@@ -613,6 +619,9 @@ export async function readArchivedCheckpoints(key: string, item: ItemRevision, o
   incompatible: boolean;
 }> {
   const siblings = await readSiblingCheckpoints(key, item);
+  // The open draft is not offered again, whether it is a sibling or a named slot.
+  const openSibling = Array.isArray(openSlot) && openSlot[0] === key ? openSlot[1] : undefined;
+  siblings.choices = siblings.choices.filter(choice => choice.source !== openSibling);
   // Current drafts in the base or revision-named slots are listed too, except the open one.
   const named = (await readStringSlots(key)).filter(({ slot, value }) => slot !== openSlot && eligibleCheckpoint(value, item))
     .map(({ slot, value }) => ({ source: (value as Checkpoint).source, generation: (value as Checkpoint).generation, slot }));

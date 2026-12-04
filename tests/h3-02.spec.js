@@ -827,3 +827,63 @@ test('H3-02 drafts: a pending command keeps its base and is never sent automatic
   expect(revision).toBeGreaterThan(base);
   await context.close();
 });
+
+test('H3-02 drafts: a delayed continuation in another tab never overwrites a newer saved draft', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const tabA = await context.newPage();
+  await tabA.goto('/');
+  await units(tabA, '5');
+  await saveDraft(tabA);
+  const base = (await current(await client(playwright, 'a'))).revision;
+  const revision = await advanceElsewhere(playwright, 9);
+  await tabA.reload();
+  await units(tabA, '6');
+  await saveDraft(tabA);
+  // Continue the earlier draft beside the current one: it opens as a sibling.
+  await tabA.getByRole('button', { name: /Show drafts from earlier revisions/ }).click();
+  await tabA.getByRole('region', { name: 'Drafts from earlier revisions' })
+    .getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  await expect(tabA.getByLabel('Loose units', { exact: true })).toHaveValue('5');
+  // Find drafts offers the other current draft, not the open sibling.
+  const openSibling = (await heads(tabA)).find(h => h.loose === '5' && h.itemVersion === revision);
+  const six = (await heads(tabA)).find(h => h.loose === '6');
+  await tabA.getByRole('button', { name: 'Find drafts' }).click();
+  const picker = tabA.getByRole('list', { name: 'Drafts' });
+  await expect(picker.getByRole('button', { name: `Open local draft ${six.source.slice(0, 8)} · save ${six.generation}` })).toBeVisible();
+  await expect(picker.getByRole('button', { name: new RegExp(openSibling.source.slice(0, 8)) })).toHaveCount(0);
+  // Tab A starts another continuation and is held after server validation, before its local write.
+  await tabA.evaluate(() => {
+    const query = navigator.locks.query.bind(navigator.locks);
+    window.held = new Promise(resolve => { window.release = resolve; });
+    navigator.locks.query = async () => { const result = await query(); await window.held; return result; };
+  });
+  await tabA.getByRole('button', { name: /Show drafts from earlier revisions/ }).click();
+  await tabA.getByRole('region', { name: 'Drafts from earlier revisions' })
+    .getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  // Tab B takes the revision slot, records it to a newer revision, saves 777 and closes.
+  const tabB = await context.newPage();
+  await tabB.goto('/');
+  await tabB.getByRole('button', { name: 'Take ownership' }).click();
+  await expect(tabB.getByLabel('Loose units', { exact: true })).toHaveValue('6');
+  await tabB.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await tabB.getByRole('button', { name: 'Send recording' }).click();
+  await expect(status(tabB)).toHaveText('Server confirmed Record Count.');
+  await units(tabB, '777');
+  await saveDraft(tabB);
+  const events = (await effects()).events;
+  await tabB.close();
+  // Tab A resumes against its outdated revision: it writes nothing.
+  await tabA.evaluate(() => window.release());
+  await expect(tabA.getByRole('status', { name: 'Draft review' })).toContainText('reload to compare again');
+  const stored777 = (await heads(tabA)).filter(h => h.loose === '777');
+  expect(stored777).toHaveLength(1);
+  expect(stored777[0].itemVersion).toBe(revision + 1);
+  await tabA.reload();
+  await expect(tabA.getByLabel('Loose units', { exact: true })).toHaveValue('777');
+  // Earlier work is all still stored, and nothing further was recorded.
+  const all = await heads(tabA);
+  expect(all.some(h => h.loose === '5' && h.itemVersion === base)).toBe(true);
+  expect(all.some(h => h.loose === '5' && h.itemVersion === revision)).toBe(true);
+  expect((await effects()).events).toBe(events);
+  await context.close();
+});

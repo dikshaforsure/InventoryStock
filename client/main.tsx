@@ -280,7 +280,7 @@ function Editor({ item, entry, token, onRevision }: {
       setReviewStatus(source ? `Draft moved to revision ${item.revision}. Review it before recording.`
         : `Started from the current official quantity. Earlier drafts remain on this device.`);
     } catch {
-      setReviewStatus('Could not continue that draft. It is still saved on this device.');
+      setReviewStatus('Could not continue that draft. It is still saved on this device. If another tab changed this row, reload to compare again.');
     } finally {
       setRecovering(false);
     }
