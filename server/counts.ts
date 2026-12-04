@@ -8,7 +8,7 @@ import { countFacts, permits, type CountAction } from './authorization.js';
 import { availableUntil, classify, countGrant, fingerprint, verifyCountGrant } from './commands.js';
 import { acceptsRecording, decideTransition, submissionBlockers, type RowFacts, type TransitionKind } from './lifecycle.js';
 
-export type CommandKind = 'create' | 'assign' | 'submit' | 'return' | 'approve';
+export type CommandKind = 'create' | 'assign' | 'submit' | 'return' | 'approve' | 'delegate' | 'withdraw';
 type Current = (request: Request, principal: Principal, db?: PoolClient) => Promise<boolean>;
 type Lease = (request: Request, principal: Principal) => unknown;
 type Settled = { status: number; outcome: Record<string, unknown> } | { refuse: number; body?: unknown };
@@ -17,8 +17,12 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const nonblank = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.trim() !== '' && value.length <= max && !value.includes('\0');
-export const succeeded = ['created', 'assigned', 'submitted', 'returned', 'approved'];
-const action: Record<CommandKind, CountAction> = { create: 'create', assign: 'assign', submit: 'submit', return: 'return', approve: 'approve' };
+export const succeeded = ['created', 'assigned', 'submitted', 'returned', 'approved', 'delegated', 'withdrawn'];
+const action: Record<CommandKind, CountAction> = { create: 'create', assign: 'assign', submit: 'submit', return: 'return', approve: 'approve',
+  delegate: 'delegate', withdraw: 'delegate' };
+// H5 decision 2: the delegated roles and the table that holds each.
+const delegationTable = { reviewer: 'count_reviewer', resolver: 'conflict_resolver' } as const;
+type DelegatedRole = keyof typeof delegationTable;
 
 async function secret(db: Pool | PoolClient): Promise<string> {
   return (await db.query('SELECT secret FROM command_authority WHERE singleton')).rows[0].secret;
@@ -210,6 +214,55 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       }
       return { status: 200, outcome: { disposition: 'assigned', assignments: pairs.length } };
     });
+  });
+
+  // H5 decision 2: a Coordinator delegates or withdraws a Reviewer or a conflict resolver for a count of its
+  // own tenant. Self-delegation is allowed; Approve, Return and Resolve still apply their own rules at commit.
+  // A delegation is withdrawn, never deleted, and every change appends provenance (db/011). An approved
+  // count's delegations no longer change: that refusal settles a receipt, as a closed count does for Assign.
+  app.post('/api/counts/:countId/delegations', async (req, res) => {
+    const { countId } = req.params;
+    const { role, userId, enabled } = req.body ?? {};
+    if (!nonblank(countId, 128) || !Object.hasOwn(delegationTable, role) || typeof userId !== 'string' || !slug.test(userId) ||
+        typeof enabled !== 'boolean') {
+      res.sendStatus(400); return;
+    }
+    const table = delegationTable[role as DelegatedRole];
+    await runCommand(req, res, enabled ? 'delegate' : 'withdraw', countId, [role, userId, enabled], async (db, p) => {
+      const { rows: [count] } = await db.query('SELECT status FROM shared_count WHERE tenant_id=$1 AND count_id=$2', [p.tenantId, countId]);
+      if (!count) return { refuse: 404 };
+      if (count.status === 'approved') return { status: 409, outcome: { disposition: 'count-approved', role, userId } };
+      await db.query(`SELECT set_config('spectov.delegation_operation', $1, true), set_config('spectov.delegation_actor', $2, true)`,
+        [req.body.operationId, p.userId]);
+      const changed = enabled
+        ? await db.query(`INSERT INTO ${table}(tenant_id,count_id,actor,delegated_by) VALUES ($1,$2,$3,$4)
+            ON CONFLICT (tenant_id,count_id,actor) DO UPDATE SET enabled=true, delegated_by=EXCLUDED.delegated_by
+            WHERE NOT ${table}.enabled`, [p.tenantId, countId, userId, p.userId])
+        : await db.query(`UPDATE ${table} SET enabled=false WHERE tenant_id=$1 AND count_id=$2 AND actor=$3 AND enabled`,
+            [p.tenantId, countId, userId]);
+      await db.query(`SELECT set_config('spectov.delegation_operation', '', true), set_config('spectov.delegation_actor', '', true)`);
+      return { status: 200, outcome: { disposition: enabled ? 'delegated' : 'withdrawn', role, userId, changed: changed.rowCount === 1 } };
+    });
+  });
+
+  // The Coordinator's view of a count's delegations: current state and full provenance, oldest first.
+  app.get('/api/counts/:countId/delegations', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    const { countId } = req.params;
+    await inTransaction(pool, async db => {
+      if (!permits('delegate', await countFacts(db, p, countId, await current(req, p, db)))) { res.sendStatus(403); return; }
+      const { rows: [count] } = await db.query('SELECT status FROM shared_count WHERE tenant_id=$1 AND count_id=$2', [p.tenantId, countId]);
+      if (!count) { res.sendStatus(404); return; }
+      const { rows: delegations } = await db.query(`SELECT 'reviewer' AS role, actor AS "userId", enabled FROM count_reviewer
+          WHERE tenant_id=$1 AND count_id=$2
+        UNION ALL SELECT 'resolver', actor, enabled FROM conflict_resolver WHERE tenant_id=$1 AND count_id=$2
+        ORDER BY role, "userId"`, [p.tenantId, countId]);
+      const { rows: history } = await db.query(`SELECT role, actor AS "userId", enabled, source, changed_by AS "changedBy",
+          to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
+        FROM delegation_event WHERE tenant_id=$1 AND count_id=$2 ORDER BY id`, [p.tenantId, countId]);
+      if (!await current(req, p, db)) { res.sendStatus(403); return; }
+      res.json({ countId, status: count.status, delegations, history });
+    }, ' ISOLATION LEVEL REPEATABLE READ');
   });
 
   // Submit, Return and Approve (I4): one transition on the exact revision the actor reviewed. Every decided

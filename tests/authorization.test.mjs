@@ -30,3 +30,12 @@ test('H5 decision 1: a Reviewer who is or was assigned in the count, or submitte
   assert.deepEqual(allowed({ reviewer: true, submittedCount: true }), ['read-count']);
   assert.deepEqual(allowed({ reviewer: true, assignedInCount: false, submittedCount: false }), ['read-count', 'return', 'approve']);
 });
+
+test('H5 decision 2: only an enabled Coordinator delegates, and never through a recovery principal', () => {
+  const all = { session: true, coordinator: true, counter: true, reviewer: true };
+  assert.equal(permits('delegate', { ...none, coordinator: true }), true);
+  for (const facts of [{ counter: true }, { reviewer: true }, { counter: true, reviewer: true }])
+    assert.equal(permits('delegate', { ...none, ...facts }), false);
+  assert.equal(permits('delegate', { ...none, ...all, session: false }), false);
+  assert.equal(permits('delegate', { ...none, ...all, recovery: true }), false);
+});

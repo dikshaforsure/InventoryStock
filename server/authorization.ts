@@ -3,7 +3,7 @@
 // passes the current session, lease and target check (the existing `current`) as `session`.
 import type { PoolClient } from 'pg';
 
-export type CountAction = 'create' | 'assign' | 'read-count' | 'submit' | 'return' | 'approve';
+export type CountAction = 'create' | 'assign' | 'delegate' | 'read-count' | 'submit' | 'return' | 'approve';
 export type Facts = {
   session: boolean;          // same session, live lease and verified target, checked now
   recovery: boolean;         // a recovery principal limited to one verified item
@@ -19,7 +19,8 @@ export function permits(action: CountAction, f: Facts): boolean {
   // A recovery principal is limited to its verified item; count-level commands and reads stay closed.
   if (!f.session || f.recovery) return false;
   switch (action) {
-    case 'create': case 'assign': return f.coordinator;
+    // H5 decision 2: delegating and withdrawing Reviewers and resolvers is the Coordinator's, in its own tenant.
+    case 'create': case 'assign': case 'delegate': return f.coordinator;
     case 'submit': return f.counter;
     // Decision 4 and H5 decision 1: a delegated Reviewer who recorded nothing in this count, was never
     // assigned to it and never submitted it.

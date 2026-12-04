@@ -40,6 +40,7 @@ const refusals: Record<string, string> = {
   'illegal-transition': 'the count is no longer in a state that allows this.',
   blocked: 'the count is not ready to submit.',
   'reason-required': 'a return needs a reason.',
+  'count-approved': 'the count is approved, so its delegations no longer change.',
 };
 const unknownMessage = (label: string) => `${label}: the outcome is unknown. Check its outcome before retrying.`;
 
@@ -158,7 +159,7 @@ export function CountsApp() {
     if (!waiting) { setPending(undefined); return; }
     const response = await fetch('/api/count-commands/' + encodeURIComponent(waiting.body.operationId), { cache: 'no-store' });
     const outcome = await response.json().catch(() => undefined);
-    const succeeded = response.ok && ['created', 'assigned', 'submitted', 'returned', 'approved'].includes(outcome?.disposition);
+    const succeeded = response.ok && ['created', 'assigned', 'submitted', 'returned', 'approved', 'delegated', 'withdrawn'].includes(outcome?.disposition);
     await settle(waiting, response.ok ? (succeeded ? 200 : 409) : response.status, outcome);
   });
 
@@ -183,6 +184,10 @@ export function CountsApp() {
       act={(label, kind, details) => start(label, current.countId, `/api/counts/${encodeURIComponent(current.countId)}/${kind}`, details)} />}
     {current.view === 'assign' && <Assign key={current.countId} countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
       assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
+    {current.view === 'assign' && home.coordinator && <Delegations key={'delegations:' + current.countId} countId={current.countId}
+      busy={busy || Boolean(pending)} reloadKey={message} change={(role, userId, enabled) => start(
+        `${enabled ? 'Delegate' : 'Withdraw'} ${roleName[role].toLowerCase()} ${userId}`, current.countId,
+        `/api/counts/${encodeURIComponent(current.countId)}/delegations`, { role, userId, enabled })} />}
   </main></div>;
 }
 
@@ -242,6 +247,48 @@ function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: b
         <td>{line.assignees?.join(', ') || 'Nobody'}</td></tr>)}</tbody></table>
     <label>Counter<input value={counter} onChange={event => setCounter(event.target.value.trim())} /></label>
     <button disabled={busy || !valid} onClick={() => assign(chosen.map(itemId => ({ itemId, userId: counter })))}>Assign</button>
+  </section>;
+}
+
+// H5 decision 2: a Coordinator delegates and withdraws Reviewers and conflict resolvers for one count. The
+// server decides every change at commit and keeps its full history; this view only shows what it committed.
+type Role = 'reviewer' | 'resolver';
+const roleName: Record<Role, string> = { reviewer: 'Reviewer', resolver: 'Conflict resolver' };
+type DelegationState = { countId: string; status: string; delegations: { role: Role; userId: string; enabled: boolean }[];
+  history: { role: Role; userId: string; enabled: boolean; source: string; changedBy: string; at: string }[] };
+
+function Delegations({ countId, busy, reloadKey, change }: { countId: string; busy: boolean; reloadKey: string;
+  change: (role: Role, userId: string, enabled: boolean) => void }) {
+  const [state, setState] = useState<DelegationState>();
+  const [failure, setFailure] = useState('');
+  const [role, setRole] = useState<Role>('reviewer');
+  const [person, setPerson] = useState('');
+  useEffect(() => {
+    return loadLatest('/api/counts/' + encodeURIComponent(countId) + '/delegations', setState,
+      () => setFailure('Delegations are unavailable to you.'));
+  }, [countId, reloadKey]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!state) return <p role="status">Loading delegations…</p>;
+  const closed = state.status === 'approved';
+  const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(person);
+  return <section aria-labelledby="delegations"><h2 id="delegations">Delegations</h2>
+    {closed && <p>This count is approved, so its delegations no longer change.</p>}
+    <table><caption>Current delegations</caption>
+      <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
+      <tbody>{state.delegations.length ? state.delegations.map(entry => <tr key={entry.role + ':' + entry.userId}>
+        <th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td><td>{entry.enabled ? 'Delegated' : 'Withdrawn'}</td>
+        <td>{entry.enabled && !closed && <button disabled={busy} aria-label={`Withdraw ${roleName[entry.role].toLowerCase()} ${entry.userId}`}
+          onClick={() => change(entry.role, entry.userId, false)}>Withdraw</button>}</td></tr>)
+        : <tr><td colSpan={4}>Nobody is delegated.</td></tr>}</tbody></table>
+    {!closed && <fieldset><legend>Delegate</legend>
+      <label>Role<select value={role} onChange={event => setRole(event.target.value as Role)}>
+        <option value="reviewer">Reviewer</option><option value="resolver">Conflict resolver</option></select></label>
+      <label>Person<input value={person} onChange={event => setPerson(event.target.value.trim())} /></label>
+      <button disabled={busy || !valid} onClick={() => change(role, person, true)}>Delegate</button></fieldset>}
+    <table><caption>Delegation history</caption>
+      <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">Change</th><th scope="col">By</th><th scope="col">Source</th><th scope="col">At (UTC)</th></tr></thead>
+      <tbody>{state.history.map((entry, index) => <tr key={index}><th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td>
+        <td>{entry.enabled ? 'Delegated' : 'Withdrawn'}</td><td>{entry.changedBy}</td><td>{entry.source}</td><td>{entry.at}</td></tr>)}</tbody></table>
   </section>;
 }
 

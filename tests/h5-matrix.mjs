@@ -37,6 +37,9 @@ export const routes = {
   'GET /api/session/grant': ['A1', 'A3', 'A9', 'A10', 'A11'],
   'POST /api/session/sign-out': ['A1', 'A3', 'A9', 'A10', 'A11', 'A12', 'A14'],
   'POST /api/sessions/revoke': ['A1', 'A2', 'A3', 'A4', 'A8', 'A9', 'A10', 'A12', 'A14'],
+  // H5-01 S4 delegation management (decision 2).
+  'POST /api/counts/:countId/delegations': ['A1', 'A2', 'A3', 'A4', 'A7', 'A8', 'A9', 'A10', 'A12', 'A14'],
+  'GET /api/counts/:countId/delegations': ['A1', 'A2', 'A3', 'A4', 'A7', 'A9', 'A10'],
 };
 
 // Sample values for path parameters, so every route can be requested.
