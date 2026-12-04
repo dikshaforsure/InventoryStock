@@ -2,7 +2,7 @@ import express from 'express';
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../dist/server/app.js';
-import { controlRecoverySession, reauthenticateFixture } from './fixture-auth.mjs';
+import { controlRecoverySession, controlSignIn, reauthenticateFixture } from './fixture-auth.mjs';
 import { enrollPhysical, physicalTarget } from './physical-fixture.mjs';
 
 const args = process.argv.slice(2);
@@ -18,6 +18,7 @@ if (args.length === 1 && args[0] === '--identify-physical') {
   if (model) {
     app.post('/__fixture/recovery-session', express.json({ limit: '1kb' }),
       (request, response) => controlRecoverySession(request, response, randomUUID));
+    app.post('/__fixture/sign-in', (request, response) => controlSignIn(request, response, randomUUID));
   }
   let authenticate = reauthenticateFixture;
   let reauthenticate = reauthenticateFixture;

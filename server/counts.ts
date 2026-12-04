@@ -6,7 +6,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { Principal } from './app.js';
 import { countFacts, permits, type CountAction } from './authorization.js';
 import { availableUntil, classify, countGrant, fingerprint, verifyCountGrant } from './commands.js';
-import { acceptsRecording, submissionBlockers } from './lifecycle.js';
+import { acceptsRecording, decideTransition, submissionBlockers, type RowFacts, type TransitionKind } from './lifecycle.js';
 
 export type CommandKind = 'create' | 'assign' | 'submit' | 'return' | 'approve';
 type Current = (request: Request, principal: Principal) => Promise<boolean>;
@@ -22,6 +22,16 @@ const action: Record<CommandKind, CountAction> = { create: 'create', assign: 'as
 
 async function secret(db: Pool | PoolClient): Promise<string> {
   return (await db.query('SELECT secret FROM command_authority WHERE singleton')).rows[0].secret;
+}
+
+// The facts submission readiness is decided on, read under the caller's count lock.
+async function lineFacts(db: Pool | PoolClient, tenantId: string, countId: string): Promise<RowFacts[]> {
+  const { rows } = await db.query(`SELECT r.item_id AS "itemId", i.expected_quantity AS expected, r.quantity AS official,
+      e.observation->>'reason' AS reason, EXISTS (SELECT 1 FROM count_conflict f WHERE f.tenant_id=r.tenant_id
+        AND f.item_id=r.item_id AND f.resolved_at IS NULL) AS conflict
+    FROM shared_row r JOIN stocktake_item i ON i.id=r.item_id LEFT JOIN record_event e ON e.id=r.official_event
+    WHERE r.tenant_id=$1 AND r.count_id=$2 ORDER BY r.item_id`, [tenantId, countId]);
+  return rows;
 }
 
 async function inTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>, isolation = '') {
@@ -115,8 +125,12 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       const facts = await countFacts(db, p, countId, await current(req, p));
       if (!permits('read-count', facts)) { res.sendStatus(403); return; }
       const { rows: [count] } = await db.query(`SELECT count_id AS "countId", coalesce(name,count_id) AS name, status, revision,
-        return_reason AS "returnReason" FROM shared_count WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
+        return_reason AS "returnReason", invalidated_at FROM shared_count WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
       if (!count) { res.sendStatus(404); return; }
+      const { invalidated_at: fence, ...summary } = count;
+      // Decision 3: after Return, a session that began before the count closed must sign in again to record.
+      const signInRequired = facts.counter && count.status === 'returned' && Boolean(fence) && p.authenticatedAt <= fence.getTime();
+      const actions = (['submit', 'return', 'approve'] as const).filter(name => permits(name, facts));
       // Counters see their own lines; Coordinators and Reviewers see every line and its assignees.
       const everything = facts.coordinator || facts.reviewer;
       // Every line, with the reason carried by its official observation and any open conflict.
@@ -140,7 +154,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       const lines = all.filter(row => everything || row.mine).map(({ assignees, mine, ...line }) => ({
         ...line, mine, variance: line.official === null ? null : line.official - line.expected, ...(everything ? { assignees } : {}) }));
       if (!await current(req, p)) { res.sendStatus(403); return; }
-      res.json({ ...count, lines, blockers });
+      res.json({ ...summary, lines, blockers, actions, signInRequired });
     }, ' ISOLATION LEVEL REPEATABLE READ');
   });
 
@@ -197,6 +211,37 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       return { status: 200, outcome: { disposition: 'assigned', assignments: pairs.length } };
     });
   });
+
+  // Submit, Return and Approve (I4): one transition on the exact revision the actor reviewed. Every decided
+  // outcome, including a refusal, settles a receipt, so a retry under the same ID replays it (I3).
+  for (const kind of ['submit', 'return', 'approve'] as const satisfies readonly TransitionKind[]) {
+    app.post(`/api/counts/:countId/${kind}`, async (req, res) => {
+      const { countId } = req.params;
+      const { revision, reason } = req.body ?? {};
+      if (!nonblank(countId, 128) || !Number.isSafeInteger(revision) || revision < 1 || (kind === 'return'
+        ? typeof reason !== 'string' || reason.length > 512 || reason.includes('\0') : reason !== undefined)) {
+        res.sendStatus(400); return;
+      }
+      await runCommand(req, res, kind, countId, [revision, kind === 'return' ? reason : null], async (db, p) => {
+        const { rows: [count] } = await db.query('SELECT status, revision, is_open FROM shared_count WHERE tenant_id=$1 AND count_id=$2',
+          [p.tenantId, countId]);
+        if (!count) return { refuse: 404 };
+        const decision = decideTransition(kind, { status: count.status, revision: count.revision, isOpen: count.is_open },
+          { revision, reason }, await lineFacts(db, p.tenantId, countId));
+        if (!decision.ok) return { status: 409, outcome: { disposition: decision.disposition,
+          ...(decision.blockers ? { blockers: decision.blockers } : {}), status: count.status, revision: count.revision } };
+        // Submit and Approve close the count through the unchanged H3 fence; Return reopens it, and the
+        // fence stamp from Submit keeps refusing grants from sessions that began before it (decision 3).
+        await db.query(`UPDATE shared_count SET status=$3, revision=$4, is_open=$5, return_reason=$6 WHERE tenant_id=$1 AND count_id=$2`,
+          [p.tenantId, countId, decision.to, decision.revision, decision.isOpen, decision.reason]);
+        await db.query(`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision,reason)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [p.tenantId, countId, p.userId, req.body.operationId, kind, decision.from, decision.to, decision.revision, decision.reason]);
+        return { status: 200, outcome: { disposition: decision.to, status: decision.to, revision: decision.revision,
+          ...(decision.reason ? { reason: decision.reason } : {}) } };
+      });
+    });
+  }
 
   // An original actor reads a count command receipt while still authorized for that count.
   // A missing receipt is reported as unknown, never as a failure.

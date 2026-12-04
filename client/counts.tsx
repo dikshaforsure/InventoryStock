@@ -11,7 +11,9 @@ type CatalogEntry = { id: string; name: string; shelf: string | null; packSize: 
 type Line = { itemId: string; item: string; shelf: string; expected: number; packSize: number; official: number | null;
   variance: number | null; reason: string | null; conflict: { id: string; version: number } | null; mine: boolean; assignees?: string[] };
 type Blocker = { itemId: string | null; item: string | null; kind: 'empty' | 'missing' | 'unexplained' | 'conflict' };
-type Detail = { countId: string; name: string; status: string; revision: number; lines: Line[]; blockers: Blocker[] };
+type Action = 'submit' | 'return' | 'approve';
+type Detail = { countId: string; name: string; status: string; revision: number; returnReason: string | null; lines: Line[];
+  blockers: Blocker[]; actions: Action[]; signInRequired: boolean };
 type Pending = { label: string; url: string; body: { operationId: string } & Record<string, unknown>; countId: string };
 type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string } | { view: 'sheet'; countId: string };
 
@@ -28,6 +30,13 @@ const pendingKey = (scope: string) => 'spectov-h4-pending:' + scope;
 const readPending = (scope: string): Pending | undefined => {
   const value = localStorage.getItem(pendingKey(scope));
   return value ? JSON.parse(value) : undefined;
+};
+// Transition refusals settled with a receipt (lifecycle.ts decides them).
+const refusals: Record<string, string> = {
+  'stale-revision': 'the count changed after you viewed it. Review it again.',
+  'illegal-transition': 'the count is no longer in a state that allows this.',
+  blocked: 'the count is not ready to submit.',
+  'reason-required': 'a return needs a reason.',
 };
 const unknownMessage = (label: string) => `${label}: the outcome is unknown. Check its outcome before retrying.`;
 
@@ -88,6 +97,9 @@ export function CountsApp() {
     }
     if (status === 409 && outcome?.disposition === 'closed') {
       done(); setMessage(`${command.label}: refused because the count is no longer open.`); return false;
+    }
+    if (status === 409 && refusals[outcome?.disposition]) {
+      done(); setMessage(`${command.label}: refused because ${refusals[outcome.disposition]} Nothing was changed.`); return false;
     }
     if (status === 409 || status === 400 || status === 404 || status === 422) {
       done(); setMessage(`${command.label}: refused. Nothing was changed.`); return false;
@@ -154,7 +166,8 @@ export function CountsApp() {
       const countId = crypto.randomUUID();
       start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
     }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
-    {current.view === 'sheet' && <Sheet countId={current.countId} scope={home.scope} />}
+    {current.view === 'sheet' && <Sheet countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
+      act={(label, kind, details) => start(label, current.countId, `/api/counts/${encodeURIComponent(current.countId)}/${kind}`, details)} />}
     {current.view === 'assign' && <Assign countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
       assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
   </main></div>;
@@ -241,7 +254,10 @@ function lineState(line: Line) {
   return line.reason?.trim() ? 'Variance explained' : 'Variance needs a reason';
 }
 
-function Sheet({ countId, scope }: { countId: string; scope: string }) {
+const actionLabel: Record<Action, string> = { submit: 'Submit count', return: 'Return count', approve: 'Approve count' };
+
+function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scope: string; busy: boolean; reloadKey: string;
+  act: (label: string, kind: Action, details: Record<string, unknown>) => void }) {
   const key = contextKey(scope, countId);
   // Restore the saved view first; restoring only reads (I8).
   const [{ context: restored, writable }] = useState(() => decodeContext(localStorage.getItem(key), countId));
@@ -249,6 +265,7 @@ function Sheet({ countId, scope }: { countId: string; scope: string }) {
   const [failure, setFailure] = useState('');
   const [context, setContext] = useState<SheetContext>(restored ?? defaults(countId));
   const [notice, setNotice] = useState('');
+  const [returnReason, setReturnReason] = useState('');
   const anchorRow = useRef<HTMLTableRowElement>(null);
   const update = (change: Partial<SheetContext>) => setContext(previous => {
     const next = { ...previous, ...change };
@@ -257,7 +274,7 @@ function Sheet({ countId, scope }: { countId: string; scope: string }) {
   });
   useEffect(() => {
     readJson('/api/counts/' + encodeURIComponent(countId)).then(setDetail).catch(() => setFailure('This count is unavailable to you.'));
-  }, [countId]);
+  }, [countId, reloadKey]);
   // Return to the anchored line once, or explain why it cannot be shown.
   const [anchored, setAnchored] = useState(false);
   useLayoutEffect(() => {
@@ -273,15 +290,30 @@ function Sheet({ countId, scope }: { countId: string; scope: string }) {
   const { filter, sort } = context;
   const setFilter = (value: Filter) => update({ filter: value });
   const setSort = (value: Sort) => update({ sort: value });
-  const counting = detail.status === 'open' || detail.status === 'returned';
+  const counting = (detail.status === 'open' || detail.status === 'returned') && !detail.signInRequired;
+  // Every transition names the revision shown here, so a count that changed meanwhile is refused (I4).
+  const transition = (kind: Action, details: Record<string, unknown> = {}) => act(actionLabel[kind], kind, { revision: detail.revision, ...details });
   const shown = detail.lines.filter(filters[filter]).sort(sorts[sort]);
   return <section aria-labelledby="sheet"><h1 id="sheet">{detail.name}</h1>
     <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    {detail.status === 'returned' && detail.returnReason && <p aria-label="Return reason">Returned: {detail.returnReason}</p>}
+    {detail.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
     <p role="status" aria-label="Sheet position">{notice}</p>
     <section aria-label="Submission readiness">{detail.blockers.length
       ? <><p>Not ready to submit.</p><ul>{detail.blockers.map(blocker => <li key={blocker.kind + (blocker.itemId ?? '')}>
           {blocker.item ? blocker.item + ': ' + blockerText[blocker.kind] : blockerText[blocker.kind]}</li>)}</ul></>
       : <p>Ready to submit.</p>}</section>
+    {detail.actions.length > 0 && <section aria-label="Review">
+      {detail.actions.includes('submit') && <button disabled={busy || detail.blockers.length > 0 ||
+        !(detail.status === 'open' || detail.status === 'returned')} onClick={() => transition('submit')}>Submit count</button>}
+      {detail.actions.includes('approve') && <button disabled={busy || detail.status !== 'submitted'}
+        onClick={() => transition('approve')}>Approve count</button>}
+      {detail.actions.includes('return') && <>
+        <label>Return reason<textarea value={returnReason} maxLength={512} disabled={detail.status !== 'submitted'}
+          onChange={event => setReturnReason(event.target.value)} /></label>
+        <button disabled={busy || detail.status !== 'submitted' || returnReason.trim() === ''}
+          onClick={() => transition('return', { reason: returnReason })}>Return count</button></>}
+    </section>}
     <label>Show<select value={filter} onChange={event => setFilter(event.target.value as Filter)}>
       <option value="all">All lines</option><option value="uncounted">Not counted</option>
       <option value="discrepancies">Discrepancies</option><option value="conflicts">Open conflicts</option></select></label>

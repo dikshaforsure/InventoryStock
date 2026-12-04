@@ -14,6 +14,10 @@ const principals = {
   southCoordinator: { tenantId: 'south', userId: 'h4-coordinator' },
   h4counter: { tenantId: 'north', userId: 'h4-counter' },
   h4other: { tenantId: 'north', userId: 'h4-counter-2' },
+  // H4-02: a Reviewer the tests delegate per count, and a second session of h4-counter that signs in
+  // afresh on demand (decision 3) without disturbing the session other tests use.
+  h4reviewer: { tenantId: 'north', userId: 'h4-reviewer' },
+  h4signin: { tenantId: 'north', userId: 'h4-counter' },
 };
 
 export function initializeSessions(randomUUID) {
@@ -51,6 +55,21 @@ export function controlRecoverySession(request, response, randomUUID) {
   process.env.SPECTOV_H1_SESSION_recovery = randomUUID();
   process.env.SPECTOV_RECOVERY_CREDENTIAL_recovery = randomUUID();
   process.env.SPECTOV_SESSION_ISSUED_recovery = String(Date.now() - (state === 'expired' ? 86_400_000 : 0));
+  response.set('Cache-Control', 'no-store').json(fixtureHeaders(actor));
+}
+
+// Model fixture only: a fresh sign-in for the h4signin session. The new token and sign-in time replace
+// the old ones, so the earlier session of this actor stops working.
+export function controlSignIn(request, response, randomUUID) {
+  const control = process.env.SPECTOV_FIXTURE_CONTROL;
+  if (!control || request.get('x-spectov-fixture-control') !== control) {
+    response.sendStatus(403);
+    return;
+  }
+  const actor = 'h4signin';
+  process.env['SPECTOV_H1_SESSION_' + actor] = randomUUID();
+  process.env['SPECTOV_RECOVERY_CREDENTIAL_' + actor] = randomUUID();
+  process.env['SPECTOV_SESSION_ISSUED_' + actor] = String(Date.now());
   response.set('Cache-Control', 'no-store').json(fixtureHeaders(actor));
 }
 
