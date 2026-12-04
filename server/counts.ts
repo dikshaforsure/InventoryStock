@@ -243,6 +243,58 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
     });
   }
 
+  // The state a paused private draft reopens against (SPEC "Resuming a private workflow"). Read only: the
+  // draft itself never leaves the device. Only a counter assigned to this line may ask, after current
+  // access checks; a recovery principal stays limited to its verified item (I6).
+  app.get('/api/paused', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    const { itemId } = req.query;
+    if (!nonblank(itemId, 128)) { res.sendStatus(400); return; }
+    await inTransaction(pool, async db => {
+      const { rows: [line] } = await db.query(`SELECT r.count_id AS "countId", coalesce(c.name,c.count_id) AS "countName", c.status,
+          c.revision AS "countRevision", c.return_reason AS "returnReason", c.invalidated_at, i.item, i.shelf,
+          i.expected_quantity AS expected, i.frozen_pack_size AS "packSize", r.quantity AS official,
+          i.revision + r.version_offset AS "itemRevision"
+        FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
+        JOIN shared_count c ON c.tenant_id=r.tenant_id AND c.count_id=r.count_id JOIN stocktake_item i ON i.id=r.item_id
+        WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.item_id=$3 AND a.assignment_active AND a.can_count`, [p.tenantId, p.userId, itemId]);
+      if (!line) { res.sendStatus(404); return; }
+      const facts = await countFacts(db, p, line.countId, await current(req, p));
+      if (!permits('read-count', facts)) { res.sendStatus(403); return; }
+      const { invalidated_at: fence, ...state } = line;
+      const signInRequired = line.status === 'returned' && Boolean(fence) && p.authenticatedAt <= fence.getTime();
+      const actions = (['submit', 'return', 'approve'] as const).filter(name => permits(name, facts));
+      res.json({ ...state, itemId, actions, signInRequired, scope: JSON.stringify([p.tenantId, p.userId]), lease: lease(req, p) });
+    }, ' ISOLATION LEVEL REPEATABLE READ');
+  });
+
+  // The immutable final report of an approved count (db/008 refuses every later change) with its audit.
+  app.get('/api/counts/:countId/report', async (req, res) => {
+    const p: Principal = res.locals.principal;
+    const { countId } = req.params;
+    await inTransaction(pool, async db => {
+      const facts = await countFacts(db, p, countId, await current(req, p));
+      if (!permits('read-count', facts)) { res.sendStatus(403); return; }
+      const { rows: [count] } = await db.query(`SELECT count_id AS "countId", coalesce(name,count_id) AS name, status, revision
+        FROM shared_count WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
+      if (!count) { res.sendStatus(404); return; }
+      if (count.status !== 'approved') { res.status(409).json({ disposition: 'not-approved', status: count.status }); return; }
+      const everything = facts.coordinator || facts.reviewer;
+      const { rows: lines } = await db.query(`SELECT i.id AS "itemId", i.item, i.shelf, i.expected_quantity AS expected,
+          i.frozen_pack_size AS "packSize", r.quantity AS official, r.quantity - i.expected_quantity AS variance,
+          e.observation->>'reason' AS reason, e.actor AS "recordedBy"
+        FROM shared_row r JOIN stocktake_item i ON i.id=r.item_id LEFT JOIN record_event e ON e.id=r.official_event
+        WHERE r.tenant_id=$1 AND r.count_id=$2 AND ($4 OR EXISTS (SELECT 1 FROM count_assignment a WHERE a.tenant_id=r.tenant_id
+          AND a.item_id=r.item_id AND a.user_id=$3 AND a.assignment_active AND a.can_count))
+        ORDER BY i.shelf, i.item, i.id`, [p.tenantId, countId, p.userId, everything]);
+      const { rows: audit } = await db.query(`SELECT kind, actor, from_status AS "from", to_status AS "to", revision, reason,
+          to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
+        FROM count_transition WHERE tenant_id=$1 AND count_id=$2 ORDER BY id`, [p.tenantId, countId]);
+      if (!await current(req, p)) { res.sendStatus(403); return; }
+      res.json({ ...count, lines, audit });
+    }, ' ISOLATION LEVEL REPEATABLE READ');
+  });
+
   // An original actor reads a count command receipt while still authorized for that count.
   // A missing receipt is reported as unknown, never as a failure.
   app.get('/api/count-commands/:operationId', async (req, res) => {

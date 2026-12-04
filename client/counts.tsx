@@ -15,12 +15,15 @@ type Action = 'submit' | 'return' | 'approve';
 type Detail = { countId: string; name: string; status: string; revision: number; returnReason: string | null; lines: Line[];
   blockers: Blocker[]; actions: Action[]; signInRequired: boolean };
 type Pending = { label: string; url: string; body: { operationId: string } & Record<string, unknown>; countId: string };
-type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string } | { view: 'sheet'; countId: string };
+type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string } | { view: 'sheet'; countId: string }
+  | { view: 'report'; countId: string };
 
 export const isCountsRoute = (hash: string) => /^#\/(counts|setup)(\/|$)/.test(hash);
 function route(hash: string): Route {
   const assign = /^#\/setup\/(.+)$/.exec(hash);
   if (assign) return { view: 'assign', countId: decodeURIComponent(assign[1]) };
+  const report = /^#\/counts\/(.+)\/report$/.exec(hash);
+  if (report) return { view: 'report', countId: decodeURIComponent(report[1]) };
   const sheet = /^#\/counts\/(.+)$/.exec(hash);
   if (sheet) return { view: 'sheet', countId: decodeURIComponent(sheet[1]) };
   return hash.startsWith('#/setup') ? { view: 'setup' } : { view: 'home' };
@@ -166,6 +169,7 @@ export function CountsApp() {
       const countId = crypto.randomUUID();
       start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
     }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
+    {current.view === 'report' && <Report countId={current.countId} />}
     {current.view === 'sheet' && <Sheet countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
       act={(label, kind, details) => start(label, current.countId, `/api/counts/${encodeURIComponent(current.countId)}/${kind}`, details)} />}
     {current.view === 'assign' && <Assign countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
@@ -297,6 +301,7 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
   return <section aria-labelledby="sheet"><h1 id="sheet">{detail.name}</h1>
     <p>Status: {statusName[detail.status] ?? detail.status}</p>
     {detail.status === 'returned' && detail.returnReason && <p aria-label="Return reason">Returned: {detail.returnReason}</p>}
+    {detail.status === 'approved' && <p><a href={'#/counts/' + encodeURIComponent(countId) + '/report'}>Open final report</a></p>}
     {detail.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
     <p role="status" aria-label="Sheet position">{notice}</p>
     <section aria-label="Submission readiness">{detail.blockers.length
@@ -327,5 +332,37 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
         <td>{line.variance === null ? '—' : signed(line.variance)}</td><td>{line.reason ?? ''}</td><td>{lineState(line)}</td>
         <td>{line.mine && counting && <a href={'/?item=' + encodeURIComponent(line.itemId)}
           onClick={() => update({ anchor: line.itemId })}>{'Count ' + line.item}</a>}</td></tr>)}</tbody></table>
+  </section>;
+}
+
+// The immutable final report of an approved count, with its audit trail. It only reads.
+type ReportLine = { itemId: string; item: string; shelf: string; expected: number; packSize: number; official: number | null;
+  variance: number | null; reason: string | null; recordedBy: string | null };
+type Audit = { kind: string; actor: string; from: string; to: string; revision: number; reason: string | null; at: string };
+type FinalReport = { countId: string; name: string; status: string; revision: number; lines: ReportLine[]; audit: Audit[] };
+
+function Report({ countId }: { countId: string }) {
+  const [report, setReport] = useState<FinalReport>();
+  const [failure, setFailure] = useState('');
+  useEffect(() => {
+    readJson('/api/counts/' + encodeURIComponent(countId) + '/report').then(setReport).catch(cause =>
+      setFailure((cause as { status?: number }).status === 409 ? 'This count is not approved yet, so it has no final report.' : 'This report is unavailable to you.'));
+  }, [countId]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!report) return <p role="status">Loading final report…</p>;
+  return <section aria-labelledby="report"><h1 id="report">Final report: {report.name}</h1>
+    <p>Approved at count revision {report.revision}. This report cannot be changed.</p>
+    <p><a href={'#/counts/' + encodeURIComponent(countId)}>Back to count sheet</a></p>
+    <table><caption>Approved lines</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Official</th>
+        <th scope="col">Variance</th><th scope="col">Reason</th><th scope="col">Recorded by</th></tr></thead>
+      <tbody>{report.lines.map(line => <tr key={line.itemId}><th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td>
+        <td>{line.official ?? '—'}</td><td>{line.variance === null ? '—' : signed(line.variance)}</td><td>{line.reason ?? ''}</td>
+        <td>{line.recordedBy ?? ''}</td></tr>)}</tbody></table>
+    <table><caption>Audit</caption>
+      <thead><tr><th scope="col">Action</th><th scope="col">By</th><th scope="col">Change</th><th scope="col">Revision</th><th scope="col">Reason</th><th scope="col">At (UTC)</th></tr></thead>
+      <tbody>{report.audit.map(entry => <tr key={entry.revision}><th scope="row">{entry.kind}</th><td>{entry.actor}</td>
+        <td>{(statusName[entry.from] ?? entry.from) + ' → ' + (statusName[entry.to] ?? entry.to)}</td><td>{entry.revision}</td>
+        <td>{entry.reason ?? ''}</td><td>{entry.at}</td></tr>)}</tbody></table>
   </section>;
 }

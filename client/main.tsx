@@ -17,6 +17,7 @@ import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
 import { CountsApp, isCountsRoute } from './counts';
 import { selectedItem, sheetLink, withSelection } from './selection';
+import { Paused, type PausedState } from './paused';
 
 type Item = {
   id: string;
@@ -29,6 +30,8 @@ type Item = {
   revision: number;
   scope: string;
   lease: Grant;
+  // H4: the count this line belongs to, when it has one.
+  count?: { countId: string; status: string; revision: number; returnReason: string | null; signInRequired: boolean };
 };
 
 function localKey(item: Item) {
@@ -92,6 +95,7 @@ async function validateRecovery(item: Item, options: { signal?: AbortSignal; all
 function App() {
   const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string }>();
   const [review, setReview] = useState<ReviewState>();
+  const [paused, setPaused] = useState<PausedState>();
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -107,6 +111,7 @@ function App() {
       document.documentElement.dataset.protected = 'locked';
       setLoaded(undefined);
       setReview(undefined);
+      setPaused(undefined);
       setError(lockedMessage);
     };
     const check = () => {
@@ -136,7 +141,7 @@ function App() {
       .then(async response => {
         if (!response) return null;
         if (response.status === 428) {
-          const exchanged = await fetch('/api/recovery-exchange', { method: 'POST', signal: recovery.signal });
+          const exchanged = await fetch(withSelection('/api/recovery-exchange'), { method: 'POST', signal: recovery.signal });
           if (!exchanged.ok) throw new Error(lockedMessage);
           const { recoveryKey: key, ...item }: Item & { recoveryKey?: string } = await exchanged.json();
           if (cancelled) return null;
@@ -145,6 +150,21 @@ function App() {
           if (selectedItem && item.id !== selectedItem) throw new Error('Item unavailable');
           recoveryKey = key;
           return item;
+        }
+        if (response.status === 404 && selectedItem) {
+          // H4: the selected line no longer accepts counting; reopen its paused draft read-only.
+          const state = await fetch('/api/paused?itemId=' + encodeURIComponent(selectedItem), { cache: 'no-store', signal: recovery.signal });
+          if (state.ok) {
+            const { lease, ...next }: PausedState & { lease: Grant } = await state.json();
+            if (!cancelled) {
+              beginLease(start, lease, locked);
+              active = true;
+              visibility();
+              setPaused(next);
+            }
+            return null;
+          }
+          if (state.status === 401) throw new Error(lockedMessage);
         }
         if (response.status === 404) {
           // N-g: a delegated Reviewer counts nothing; other users still get "Item unavailable".
@@ -192,6 +212,7 @@ function App() {
   }, []);
 
   if (error) return <main role="alert">{error}</main>;
+  if (paused) return <div className="protected-editor"><Paused state={paused} /></div>;
   if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /></div>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
   return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token}
@@ -573,6 +594,9 @@ function Editor({ item, entry, token, onRevision }: {
       {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
       <h1>{item.stocktake}</h1>
       <p>{item.shelf}</p>
+      {item.count?.status === 'returned' && item.count.returnReason &&
+        <p aria-label="Return reason">Returned: {item.count.returnReason} · count revision {item.count.revision}</p>}
+      {item.count?.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
       <section aria-labelledby="item">
         <h2 id="item">{item.item}</h2>
         <p>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</p>
@@ -644,7 +668,7 @@ function Editor({ item, entry, token, onRevision }: {
         <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
           stale={stale} onChanged={refreshItem}
           parent={parent} onConfirmed={confirmRecording}
-          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => input.current.epoch} blocked={saving || syncing || recovering}
+          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => input.current.epoch} blocked={saving || syncing || recovering || Boolean(item.count?.signInRequired)}
           onBusy={setRecordingBusy} onQueued={(next, epoch, from)=>{
             if (viewRef.current !== from) { setRecoveryStatus('Record Count was queued from the draft you had open before.'); return; }
             setView(next);

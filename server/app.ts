@@ -21,6 +21,13 @@ function withinRecoveryItem(principal: Principal, id: unknown, revision: unknown
 }
 
 // undefined: malformed; null: no selection.
+type CountState = { countId: string; status: string; revision: number; returnReason: string | null; closedAt: number | null };
+// H4 count state shown in the editor. Decision 3: after Return, a session that began at or before the
+// count's latest closure must sign in again to record (the same comparison as the recording fence).
+function countView({ closedAt, ...count }: CountState, authenticatedAt: number) {
+  return { ...count, signInRequired: count.status === 'returned' && closedAt !== null && authenticatedAt <= closedAt };
+}
+
 function selection(request: Request): string | null | undefined {
   const { itemId } = request.query;
   if (itemId === undefined) return null;
@@ -80,7 +87,11 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   async function assignedRow(principal: Principal, selected: string | null = null) {
     const { rows } = await pool.query(`
       SELECT item.id, item.stocktake, item.shelf, item.item, item.expected_quantity,
-             item.frozen_pack_size, item.official_quantity, item.revision
+             item.frozen_pack_size, item.official_quantity, item.revision,
+             (SELECT json_build_object('countId', c.count_id, 'status', c.status, 'revision', c.revision,
+                'returnReason', c.return_reason, 'closedAt', floor(extract(epoch FROM c.invalidated_at) * 1000))
+              FROM shared_row r JOIN shared_count c ON c.tenant_id = r.tenant_id AND c.count_id = r.count_id
+              WHERE r.tenant_id = $1 AND r.item_id = item.id) AS count
       ${assignedItem}
       AND ($3::text IS NULL OR (item.id = $3 AND item.revision = $4))
       AND ($5::text IS NULL OR item.id = $5)
@@ -89,9 +100,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       principal.recoveryItem?.revision ?? null, selected]);
     return rows[0];
   }
-  function itemResponse(item: RecoveryItem, request: Request, principal: Principal) {
+  function itemResponse(row: RecoveryItem & { count?: CountState | null }, request: Request, principal: Principal) {
     const { tenantId, userId, authenticatedAt: issued } = principal;
-    return { ...item, scope: JSON.stringify([tenantId, userId]),
+    const { count, ...item } = row;
+    return { ...item, ...(count ? { count: countView(count, issued) } : {}), scope: JSON.stringify([tenantId, userId]),
       lease: { issued, serverNow: Date.now(), expires: issued + 86_400_000,
         qualified: qualifiedProfile(request, principal) } };
   }
@@ -152,7 +164,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   });
   if (beginRecovery) app.post('/api/recovery-exchange', async (request, response) => {
     const principal: Principal = response.locals.principal;
-    const item = await assignedRow(principal);
+    // Decision 6: recovery may target the selected item; it is still limited to one verified assigned item.
+    const selected = selection(request);
+    if (selected === undefined) { response.sendStatus(400); return; }
+    const item = await assignedRow(principal, selected);
     if (!item || !qualifiedProfile(request, principal) || !await verifyTarget(request)) {
       response.sendStatus(403);
       return;

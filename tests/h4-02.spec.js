@@ -2,6 +2,9 @@ import { expect, test } from '@playwright/test';
 import { createHmac, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { fixtureControlHeaders, fixtureHeaders } from './fixture-auth.mjs';
+import { once } from 'node:events';
+import { createApp } from '../dist/server/app.js';
+import { physicalRecovery } from './physical-fixture.mjs';
 
 // H4-02 · AC-03, AC-08, AC-09 · I3-I6. Submit, Return and Approve with receipts and lost-reply recovery.
 // Each case creates its own count with H4-only fixture users; Reviewers are delegated per count by the
@@ -239,4 +242,156 @@ test('H4-02 AC-09/I4/I6: review is authorized at commit, decided on the exact re
   // A receipt belongs to its actor.
   expect((await json(await reviewer.get('/api/count-commands/' + blocked.body.operationId))).status).toBe(404);
   expect((await json(await counter.get('/api/count-commands/' + blocked.body.operationId))).body.disposition).toBe('blocked');
+});
+
+// Slice 6: the same paused variance-reason draft reopened in all four states, and the final report.
+async function signInAgain(playwright) {
+  const control = await playwright.request.newContext({ baseURL: origin });
+  return (await control.post('/__fixture/sign-in', { headers: fixtureControlHeaders() })).json();
+}
+async function events(itemId) {
+  const { rows: [row] } = await db.query(`SELECT (SELECT count(*)::int FROM record_event WHERE item_id=$1) AS events,
+    (SELECT quantity FROM shared_row WHERE item_id=$1) AS official`, [itemId]);
+  return row;
+}
+
+test('H4-02 AC-03: one paused variance-reason draft reopens correctly in Open, Submitted, Returned and Approved', async ({ browser, playwright }) => {
+  const { countId, itemId, name } = await readyCount(playwright);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('h4counter') });
+  const page = await context.newPage();
+  const loose = () => page.getByLabel('Loose units', { exact: true });
+  const reason = () => page.getByLabel('Variance reason');
+  const record = () => page.getByRole('button', { name: 'Record Count', exact: true });
+  await page.goto('/?item=' + encodeURIComponent(itemId));
+  await loose().fill('9');
+  await reason().fill('One bib fl');
+  await page.getByRole('button', { name: 'Save draft on this device' }).click();
+  await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+
+  // Open: the private step resumes with its values and the reason; Record Count is allowed.
+  await page.reload();
+  await expect(loose()).toHaveValue('9');
+  await expect(reason()).toHaveValue('One bib fl');
+  await expect(record()).toBeEnabled();
+  await expect(page.getByLabel('Return reason')).toHaveCount(0);
+
+  // Submitted: the draft opens read-only, outside the submission, with no commands on this line.
+  const counter = await api(playwright, 'h4counter');
+  expect((await transition(counter, countId, 'submit', 1)).result.status).toBe(200);
+  await page.reload();
+  await expect(page.getByLabel('Count state')).toHaveText(/^Status: Submitted · count revision 2 · row revision \d+$/);
+  await expect(page.getByRole('status', { name: 'Draft disposition' })).toHaveText(
+    'The count is submitted, so your draft opens read-only and stays outside the submission.');
+  await expect(page.getByLabel('Draft values')).toContainText('9 units');
+  await expect(page.getByLabel('Draft values')).toContainText('One bib fl');
+  await expect(page.getByRole('heading', { name: 'Training bibs: your private draft' })).toBeFocused();
+  await expect(page.getByRole('region', { name: 'Allowed commands' })).toHaveText('No commands are available to you on this line now.');
+  await expect(record()).toHaveCount(0);
+  await expect(loose()).toHaveCount(0);
+  expect(await events(itemId)).toEqual({ events: 1, official: 10 });
+
+  // Returned: the reason is shown; the earlier session must sign in again, and the draft waits unchanged.
+  const reviewer = await api(playwright, 'h4reviewer');
+  expect((await transition(reviewer, countId, 'return', 2, { reason: 'Check the torn bib' })).result.status).toBe(200);
+  await page.reload();
+  await expect(page.getByLabel('Return reason')).toHaveText('Returned: Check the torn bib · count revision 3');
+  await expect(page.getByRole('alert')).toHaveText('Sign in again to record. Recording after Return needs a fresh sign-in.');
+  await expect(loose()).toHaveValue('9');
+  await expect(reason()).toHaveValue('One bib fl');
+  await expect(record()).toBeDisabled();
+  await context.setExtraHTTPHeaders(await signInAgain(playwright));
+  await page.reload();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(loose()).toHaveValue('9');
+  await expect(reason()).toHaveValue('One bib fl');
+  await expect(record()).toBeEnabled();
+
+  // The counter resubmits without recording the draft; the Reviewer approves.
+  await page.goto('/#/counts/' + countId);
+  await review(page).getByRole('button', { name: 'Submit count' }).click();
+  await expect(status(page)).toHaveText('Submit count: done.');
+  expect((await transition(reviewer, countId, 'approve', 4)).result.status).toBe(200);
+
+  // Approved: the immutable report opens; the draft stays separate and cannot change or reopen the count.
+  await page.goto('/?item=' + encodeURIComponent(itemId));
+  await expect(page.getByLabel('Count state')).toHaveText(/^Status: Approved · count revision 5 · row revision \d+$/);
+  await expect(page.getByRole('status', { name: 'Draft disposition' })).toHaveText(
+    'The count is approved and cannot be edited or reopened. Your draft is kept separately and cannot change it.');
+  await expect(page.getByLabel('Draft values')).toContainText('One bib fl');
+  await expect(record()).toHaveCount(0);
+  await page.getByRole('link', { name: 'Open final report' }).click();
+  await expect(page.getByRole('heading', { name: 'Final report: ' + name })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Approved lines' })).toContainText('Training bibsShelf B1010' + '0h4-counter');
+  const audit = page.getByRole('table', { name: 'Audit' });
+  await expect(audit.getByRole('row')).toHaveCount(5);
+  await expect(audit).toContainText('returnh4-reviewerSubmitted → Returned3Check the torn bib');
+  await expect(audit).toContainText('approveh4-reviewerSubmitted → Approved5');
+  expect(await events(itemId)).toEqual({ events: 1, official: 10 });
+  await context.close();
+});
+
+test('H4-02 AC-09: the final report and paused state are read only and authorized', async ({ playwright }) => {
+  const { countId, itemId } = await readyCount(playwright);
+  const counter = await api(playwright, 'h4counter');
+  const other = await api(playwright, 'h4other');
+  expect(await json(await counter.get(`/api/counts/${countId}/report`))).toEqual({ status: 409, body: { disposition: 'not-approved', status: 'open' } });
+  expect((await json(await other.get(`/api/counts/${countId}/report`))).status).toBe(403);
+  expect((await json(await other.get('/api/paused?itemId=' + encodeURIComponent(itemId)))).status).toBe(404);
+  expect((await json(await counter.get('/api/paused?itemId='))).status).toBe(400);
+  const state = (await json(await counter.get('/api/paused?itemId=' + encodeURIComponent(itemId)))).body;
+  expect(state).toMatchObject({ itemId, countId, status: 'open', countRevision: 1, actions: ['submit'], signInRequired: false, official: 10 });
+  expect((await transition(counter, countId, 'submit', 1)).result.status).toBe(200);
+  expect((await transition(await api(playwright, 'h4reviewer'), countId, 'approve', 2)).result.status).toBe(200);
+  const before = await events(itemId);
+  const report = (await json(await counter.get(`/api/counts/${countId}/report`))).body;
+  expect(report).toMatchObject({ countId, status: 'approved', revision: 3,
+    lines: [{ itemId, expected: 10, official: 10, variance: 0, reason: null, recordedBy: 'h4-counter' }] });
+  expect(report.audit.map(entry => [entry.kind, entry.actor, entry.revision])).toEqual([['submit', 'h4-counter', 2], ['approve', 'h4-reviewer', 3]]);
+  expect(await events(itemId)).toEqual(before);
+});
+
+test('H4-02 decision 6: recovery after restart targets the selected item and stays limited to it', async () => {
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  // Two lines assigned to h4-counter and one to h4-counter-2, created directly as fixture data.
+  const countId = randomUUID();
+  await pool.query(`INSERT INTO shared_count(tenant_id,count_id,name,created_by) VALUES ('north',$1,'Recovery','h4-coordinator')`, [countId]);
+  for (const [entry, user] of [['north-balls', 'h4-counter'], ['north-cones', 'h4-counter'], ['north-bibs', 'h4-counter-2']]) {
+    const id = countId + '/' + entry;
+    await pool.query(`INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size,catalog_item_id)
+      SELECT $1,$2,coalesce(shelf,''),name,on_hand,pack_size,id FROM catalog_item WHERE id=$3`, [id, countId, entry]);
+    await pool.query(`INSERT INTO shared_row(tenant_id,count_id,item_id) VALUES ('north',$1,$2)`, [countId, id]);
+    await pool.query(`INSERT INTO count_assignment(tenant_id,user_id,item_id) VALUES ('north',$1,$2)`, [user, id]);
+  }
+  const principal = { tenantId: 'north', userId: 'h4-counter', authenticatedAt: Date.now() };
+  const authenticate = request => request.get('x-enrolled-fixture') === 'dedicated' ? principal : null;
+  const start = () => {
+    const recovery = physicalRecovery(request => request.get('x-recovery-fixture') === 'fresh' ? principal : null);
+    return createApp(pool, authenticate, () => true, recovery.reauthenticate, recovery.beginRecovery, async () => true).listen(0, '127.0.0.1');
+  };
+  const enrolled = { 'x-enrolled-fixture': 'dedicated', 'x-recovery-fixture': 'fresh' };
+  const servers = [];
+  try {
+    const call = async (server, path, headers = enrolled, method = 'GET') =>
+      fetch('http://127.0.0.1:' + server.address().port + path, { headers, method });
+    const selected = countId + '/north-cones';
+    const one = start(); servers.push(one); await once(one, 'listening');
+    const exchanged = await call(one, '/api/recovery-exchange?itemId=' + encodeURIComponent(selected), enrolled, 'POST');
+    expect(exchanged.status).toBe(200);
+    const { recoveryKey, ...item } = await exchanged.json();
+    expect(item.id).toBe(selected);
+    const recovered = { ...enrolled, 'x-spectov-recovery-key': recoveryKey };
+    expect((await call(one, '/api/item?itemId=' + encodeURIComponent(selected), recovered)).status).toBe(200);
+    // The recovered session reaches only its one verified item, and no count-level read.
+    expect((await call(one, '/api/item?itemId=' + encodeURIComponent(countId + '/north-balls'), recovered)).status).toBe(404);
+    expect((await call(one, '/api/paused?itemId=' + encodeURIComponent(selected), recovered)).status).toBe(403);
+    expect((await call(one, '/api/counts/' + countId, recovered)).status).toBe(403);
+
+    // A line assigned to someone else, or an empty selection, is never exchanged.
+    const two = start(); servers.push(two); await once(two, 'listening');
+    expect((await call(two, '/api/recovery-exchange?itemId=' + encodeURIComponent(countId + '/north-bibs'), enrolled, 'POST')).status).toBe(403);
+    expect((await call(two, '/api/recovery-exchange?itemId=', enrolled, 'POST')).status).toBe(400);
+  } finally {
+    for (const server of servers) await new Promise(resolve => server.close(resolve));
+    await pool.end();
+  }
 });
