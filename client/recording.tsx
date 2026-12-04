@@ -227,7 +227,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
       <ol aria-label="Observations">{conflict.observations.map(o=><li key={o.id}>
         <span>{o.observation.quantity} ({describe(o.observation)}) · based on revision {o.observation.baseRevision}
           {o.actor===actor?' · yours':''}{o.observation.reason?' · reason: '+o.observation.reason:''}</span>
-        {conflict.canResolve && <button type="button" disabled={busy||!writable}
+        {conflict.canResolve && <button type="button" disabled={busy||blocked||!writable}
           onClick={()=>void perform(()=>resolve(o))}>Choose observation {o.observation.quantity} ({o.id})</button>}
       </li>)}</ol>
       {!conflict.canResolve && <p role="status">You can review this conflict. A delegated reviewer who did not record it must resolve it online.</p>}
@@ -236,8 +236,8 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     {resolutions.length>0 && <ul aria-label="Resolutions">{resolutions.map(entry=><li key={entry.command.operationId}>
       Resolution for version {entry.command.version} · {entry.disposition}{entry.superseded ? " (earlier attempt)" : ""}
       {!settledResolution.includes(entry.disposition) && !entry.superseded && <>
-        <button type="button" disabled={busy||!writable||entry.disposition.startsWith('expired')} onClick={()=>void perform(()=>sendResolution(entry,false))}>Send resolution</button>
-        <button type="button" disabled={busy||!writable} onClick={()=>void perform(()=>sendResolution(entry,true))}>Check resolution outcome</button>
+        <button type="button" disabled={busy||blocked||!writable||entry.disposition.startsWith('expired')} onClick={()=>void perform(()=>sendResolution(entry,false))}>Send resolution</button>
+        <button type="button" disabled={busy||blocked||!writable} onClick={()=>void perform(()=>sendResolution(entry,true))}>Check resolution outcome</button>
       </>}
     </li>)}</ul>}
     <p role="status" aria-label="Recording status">{message}</p>

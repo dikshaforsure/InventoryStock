@@ -370,11 +370,14 @@ function Editor({ item, entry, token, onRevision }: {
   async function save(independent = false) {
     if (!token || (!writable && !independent)) return;
     const epoch = inputEpoch.current;
+    // D-02: input begun before the official row changed is saved at the revision it was begun at,
+    // so the comparison stays until the user explicitly continues it at the current revision.
+    const base = staleInput ? inputRevision.current : item.revision;
     setSaving(true);
     setStatus('');
     setRemoteStatus('');
     try {
-      const saved = await writeCheckpoint(key, view, token, item.id, item.revision, {
+      const saved = await writeCheckpoint(key, view, token, item.id, base, {
         ...draft, focus: focus.current,
       }, parent, independent);
       setView(saved);
@@ -382,7 +385,7 @@ function Editor({ item, entry, token, onRevision }: {
       setLocal(saved.head);
       setParent(null);
       const reachable = saved.head ? await isRecoverable(key, item, saved.head) : false;
-      acknowledgeSaved(epoch, reachable);
+      acknowledgeSaved(epoch, reachable, base);
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);
       setStatus('Could not save on this device. Your inputs are still here.');
@@ -484,10 +487,10 @@ function Editor({ item, entry, token, onRevision }: {
     return false;
   }
   // Acknowledge a local save only for the exact input it saved.
-  function acknowledgeSaved(epoch: number, reachable: boolean) {
+  function acknowledgeSaved(epoch: number, reachable: boolean, revision: number) {
     if (epoch !== inputEpoch.current) return;
     dirty.current = false;
-    inputRevision.current = item.revision;
+    inputRevision.current = revision;
     setStatus(reachable ? 'Saved on this device' : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.');
   }
 
@@ -638,7 +641,7 @@ function Editor({ item, entry, token, onRevision }: {
             if (epoch !== inputEpoch.current) { setStatus(''); return; }
             setStatus('');
             void (next.head ? isRecoverable(key, item, next.head) : Promise.resolve(false)).catch(() => false)
-              .then(reachable => acknowledgeSaved(epoch, reachable));
+              .then(reachable => acknowledgeSaved(epoch, reachable, next.head?.itemVersion ?? item.revision));
           }}/>
         {!writable && <p role="status">This draft is read-only in this tab.</p>}
         {!writable && token && (

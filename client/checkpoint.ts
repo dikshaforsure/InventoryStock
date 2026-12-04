@@ -668,7 +668,11 @@ async function readSiblingCheckpoints(key: string, item: ItemRevision): Promise<
 }
 
 // A local save is reported only if the saved head can be reopened: by recovery, or from the picker.
-export async function isRecoverable(key: string, item: ItemRevision, head: CheckpointRef) {
+export async function isRecoverable(key: string, item: ItemRevision, head: CheckpointRef & { itemVersion?: number }) {
+  // D-02: a draft saved at an earlier revision is reopened only through the comparison list.
+  if (typeof head.itemVersion === 'number' && head.itemVersion < item.revision) {
+    return (await readStaleDrafts(key, item)).some(draft => equalHead(draft, head));
+  }
   const recovered = await readRecoveryCheckpoint(key, item);
   if (equalHead(recovered.head, head)) return true;
   const { choices } = await readArchivedCheckpoints(key, item);

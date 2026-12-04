@@ -1078,6 +1078,35 @@ test('H3-02 class D: unsaved first input begun before the row changed gets the c
   await context.close();
 });
 
+test('H3-02 review c787f7e: Save after the comparison keeps the captured revision and still requires a choice', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '7');
+  const revision = await advanceElsewhere(playwright, 9);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Changed since viewed' })).toContainText('Your unsaved input: 7 units');
+  await saveDraft(page);
+  const saved = (await heads(page)).filter(h => h.loose === '7');
+  expect(saved.map(h => h.itemVersion)).toEqual([revision - 1]);
+  const review = page.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText(`Your draft from revision ${revision - 1}: 7 units`);
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('7');
+  await expect(page.getByRole('button', { name: 'Record Count', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save draft on this device' })).toBeDisabled();
+  // After reload the earlier-revision draft is offered only for comparison, never opened as current input.
+  await page.reload();
+  await expect(review).toContainText(`Your draft from revision ${revision - 1}: 7 units`);
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Record Count', exact: true })).toBeDisabled();
+  expect((await stored(page)).filter(entry => entry.value?.command)).toEqual([]);
+  await page.getByRole('region', { name: 'Changed since viewed' })
+    .getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('7');
+  await expect(page.getByRole('button', { name: 'Record Count', exact: true })).toBeEnabled();
+  await context.close();
+});
+
 test('H3-02 class E: a receipt lookup that finds nothing keeps a known expired state', async ({ browser, playwright }) => {
   const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
   const base = (await current(a)).revision;
