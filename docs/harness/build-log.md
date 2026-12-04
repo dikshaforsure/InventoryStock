@@ -950,8 +950,8 @@ Scratch diagnostics were never committed and are deleted from work/h3. Not done:
 
 **Tests.**
 - API: a request naming another tenant's or account's scope is refused with no effect; the matching scope and no header are admitted.
-- Edge (`tests/h5-01.spec.js`, 4 new): sign-out locks the page, keeps local work and Back shows nothing of it; a second tab of the same scope ends; a lost sign-out reply is sent again and settles once; switching account in the same browser opens nothing of the earlier account; discard asks for confirmation, keeps work on "Keep my work" and removes only this device's copy on "Discard permanently".
-- Mutation checks: removing the server fence fails the API test (the Edge switching test still passes, because the client's recovery checks also refuse; both layers stay); removing the broadcast, the pending-retry and the discard ownership check each fail their test.
+- Edge (`tests/h5-01.spec.js`, 4 new): sign-out ends every tab of the account, leaves nothing on Back and keeps work for the same account (D-05 a, I-H5-2); after an account switch a page of the previous account reaches nothing and the new account sees none of its work (I-H5-3); a session revoked while open locks at its next server contact and keeps saved work (A10); the owner discards one line's local work only after confirming (D-05 b).
+- Mutation checks: removing the server fence fails the API test (the Edge switching test still passes, because the client's recovery checks also refuse; both layers stay); removing the cross-tab broadcast fails the sign-out test. The retry of an unconfirmed sign-out has no dedicated test yet; it is planned for slice 6.
 
 **Developmental evidence on Windows** (Edge, one worker, retries 0, short output path):
 - build 0; unit 30/30; test:routes 2/2; test:db 9/9 on a freshly seeded database;
