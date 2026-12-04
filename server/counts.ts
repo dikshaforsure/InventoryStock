@@ -9,7 +9,7 @@ import { availableUntil, classify, countGrant, fingerprint, verifyCountGrant } f
 import { acceptsRecording, decideTransition, submissionBlockers, type RowFacts, type TransitionKind } from './lifecycle.js';
 
 export type CommandKind = 'create' | 'assign' | 'submit' | 'return' | 'approve';
-type Current = (request: Request, principal: Principal) => Promise<boolean>;
+type Current = (request: Request, principal: Principal, db?: PoolClient) => Promise<boolean>;
 type Lease = (request: Request, principal: Principal) => unknown;
 type Settled = { status: number; outcome: Record<string, unknown> } | { refuse: number; body?: unknown };
 
@@ -51,7 +51,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       // Concurrent duplicates of one ID wait here, then replay the first receipt.
       await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['count-command', p.tenantId, p.userId, operationId])]);
       await db.query('SELECT 1 FROM shared_count WHERE tenant_id=$1 AND count_id=$2 FOR UPDATE', [p.tenantId, countId]);
-      if (!permits(action[kind], await countFacts(db, p, countId, await current(req, p)))) { res.sendStatus(403); return; }
+      if (!permits(action[kind], await countFacts(db, p, countId, await current(req, p, db)))) { res.sendStatus(403); return; }
       const print = fingerprint([kind, countId, ...payload, grant.issued, grant.signature]);
       const { rows: [prior] } = await db.query(`SELECT fingerprint,outcome FROM count_command
         WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`, [p.tenantId, p.userId, operationId]);
@@ -67,7 +67,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       const outcome = { ...settled.outcome, operationId, kind, countId };
       await db.query(`INSERT INTO count_command(tenant_id,actor,operation_id,kind,count_id,fingerprint,outcome,available_until)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [p.tenantId, p.userId, operationId, kind, countId, print, outcome, availableUntil(grant.issued)]);
-      if (!await current(req, p)) { res.sendStatus(403); return; }
+      if (!await current(req, p, db)) { res.sendStatus(403); return; }
       await db.query('COMMIT');
       res.status(settled.status).json(outcome);
     });
@@ -89,7 +89,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
             WHERE a.tenant_id=c.tenant_id AND r.count_id=c.count_id AND a.user_id=$2 AND a.assignment_active AND a.can_count)::int AS mine
         FROM shared_count c WHERE c.tenant_id=$1) v
         WHERE counter OR reviewer OR $3 ORDER BY name, "countId"`, [p.tenantId, p.userId, role.coordinator]);
-      if (!await current(req, p)) { res.sendStatus(403); return; }
+      if (!await current(req, p, db)) { res.sendStatus(403); return; }
       res.json({ scope: JSON.stringify([p.tenantId, p.userId]), coordinator: role.coordinator, lease: lease(req, p),
         counts: rows.map(({ counter, reviewer, ...count }) => ({ ...count,
           roles: [...(counter ? ['counter'] : []), ...(role.coordinator ? ['coordinator'] : []), ...(reviewer ? ['reviewer'] : [])] })) });
@@ -99,7 +99,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
   app.get('/api/setup', async (req, res) => {
     const p: Principal = res.locals.principal;
     await inTransaction(pool, async db => {
-      if (!permits('create', await countFacts(db, p, '', await current(req, p)))) { res.sendStatus(403); return; }
+      if (!permits('create', await countFacts(db, p, '', await current(req, p, db)))) { res.sendStatus(403); return; }
       const { rows } = await db.query(`SELECT id, name, shelf, pack_size AS "packSize", on_hand AS "onHand" FROM catalog_item
         WHERE tenant_id=$1 AND name IS NOT NULL AND on_hand IS NOT NULL ORDER BY name, id`, [p.tenantId]);
       res.json({ catalog: rows });
@@ -112,7 +112,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
     const { countId } = req.params;
     if (!nonblank(countId, 128)) { res.sendStatus(404); return; }
     await inTransaction(pool, async db => {
-      const facts = await countFacts(db, p, countId, await current(req, p));
+      const facts = await countFacts(db, p, countId, await current(req, p, db));
       if (!Object.values(action).some(name => permits(name, facts))) { res.sendStatus(403); return; }
       res.json({ countId, grant: countGrant(await secret(db), p, countId, p.authenticatedAt) });
     });
@@ -122,7 +122,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
     const p: Principal = res.locals.principal;
     const { countId } = req.params;
     await inTransaction(pool, async db => {
-      const facts = await countFacts(db, p, countId, await current(req, p));
+      const facts = await countFacts(db, p, countId, await current(req, p, db));
       if (!permits('read-count', facts)) { res.sendStatus(403); return; }
       const { rows: [count] } = await db.query(`SELECT count_id AS "countId", coalesce(name,count_id) AS name, status, revision,
         return_reason AS "returnReason", invalidated_at FROM shared_count WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
@@ -153,7 +153,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
         .map(blocker => ({ ...blocker, item: all.find(row => row.itemId === blocker.itemId)?.item ?? null }));
       const lines = all.filter(row => everything || row.mine).map(({ assignees, mine, ...line }) => ({
         ...line, mine, variance: line.official === null ? null : line.official - line.expected, ...(everything ? { assignees } : {}) }));
-      if (!await current(req, p)) { res.sendStatus(403); return; }
+      if (!await current(req, p, db)) { res.sendStatus(403); return; }
       res.json({ ...summary, lines, blockers, actions, signInRequired });
     }, ' ISOLATION LEVEL REPEATABLE READ');
   });
@@ -259,7 +259,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
         JOIN shared_count c ON c.tenant_id=r.tenant_id AND c.count_id=r.count_id JOIN stocktake_item i ON i.id=r.item_id
         WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.item_id=$3 AND a.assignment_active AND a.can_count`, [p.tenantId, p.userId, itemId]);
       if (!line) { res.sendStatus(404); return; }
-      const facts = await countFacts(db, p, line.countId, await current(req, p));
+      const facts = await countFacts(db, p, line.countId, await current(req, p, db));
       if (!permits('read-count', facts)) { res.sendStatus(403); return; }
       const { invalidated_at: fence, ...state } = line;
       const signInRequired = line.status === 'returned' && Boolean(fence) && p.authenticatedAt <= fence.getTime();
@@ -273,7 +273,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
     const p: Principal = res.locals.principal;
     const { countId } = req.params;
     await inTransaction(pool, async db => {
-      const facts = await countFacts(db, p, countId, await current(req, p));
+      const facts = await countFacts(db, p, countId, await current(req, p, db));
       if (!permits('read-count', facts)) { res.sendStatus(403); return; }
       const { rows: [count] } = await db.query(`SELECT count_id AS "countId", coalesce(name,count_id) AS name, status, revision
         FROM shared_count WHERE tenant_id=$1 AND count_id=$2`, [p.tenantId, countId]);
@@ -290,7 +290,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       const { rows: audit } = await db.query(`SELECT kind, actor, from_status AS "from", to_status AS "to", revision, reason,
           to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
         FROM count_transition WHERE tenant_id=$1 AND count_id=$2 ORDER BY id`, [p.tenantId, countId]);
-      if (!await current(req, p)) { res.sendStatus(403); return; }
+      if (!await current(req, p, db)) { res.sendStatus(403); return; }
       res.json({ ...count, lines, audit });
     }, ' ISOLATION LEVEL REPEATABLE READ');
   });
@@ -305,7 +305,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
         [p.tenantId, p.userId, req.params.operationId]);
       const facts = receipt && await countFacts(db, p, receipt.count_id, true);
       const visible = facts && (permits('read-count', facts) || permits(action[receipt.kind as CommandKind], facts));
-      if (!await current(req, p)) { res.sendStatus(403); return; }
+      if (!await current(req, p, db)) { res.sendStatus(403); return; }
       if (!visible) { res.status(404).json({ disposition: 'unknown' }); return; }
       res.json(receipt.outcome);
     });

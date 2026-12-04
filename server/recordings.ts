@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Express, Request } from 'express';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { Principal } from './app.js';
 import { availableUntil, classify } from './commands.js';
 
@@ -24,7 +24,7 @@ async function verifyGrant(pool: Pool, principal: Principal, itemId: string, ope
 }
 
 export function registerRecordings(app: Express, pool: Pool,
-  current: (request: Request, principal: Principal) => Promise<boolean>) {
+  current: (request: Request, principal: Principal, db?: PoolClient) => Promise<boolean>) {
   app.post('/api/recordings', async (req,res) => {
     const p: Principal = res.locals.principal;
     const b = req.body ?? {};
@@ -58,7 +58,7 @@ export function registerRecordings(app: Express, pool: Pool,
         LEFT JOIN count_conflict f ON f.tenant_id=r.tenant_id AND f.item_id=r.item_id AND f.resolved_at IS NULL
         WHERE a.tenant_id=$1 AND a.user_id=$2 AND i.id=$3 FOR UPDATE OF c,r,i,a`,scope);
       const row=result.rows[0];
-      if (!row?.assignment_active || !row.can_count || !await current(req,p)) { res.sendStatus(403); return; }
+      if (!row?.assignment_active || !row.can_count || !await current(req,p,db)) { res.sendStatus(403); return; }
       if (p.recoveryItem && p.recoveryItem.revision!==row.revision) {res.sendStatus(403);return;}
       const historical=await db.query('SELECT enabled FROM receipt_reader WHERE tenant_id=$1 AND actor=$2 AND item_id=$3 FOR SHARE',scope);
       if(!row.stocktake_open && !historical.rows[0]?.enabled){res.sendStatus(403);return;}
@@ -72,7 +72,7 @@ export function registerRecordings(app: Express, pool: Pool,
         const outcome={ disposition:'closed',operationId };
         await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
           [p.tenantId,p.userId,operationId,itemId,fingerprint,outcome,availableUntil(grant.issued)]);
-        if(!await current(req,p)){res.sendStatus(403);return;}
+        if(!await current(req,p,db)){res.sendStatus(403);return;}
         await db.query('COMMIT'); res.status(409).json(outcome); return;
       }
       if (baseRevision>row.revision || baseRevision<row.revision && !row.official_event) {
@@ -106,7 +106,7 @@ export function registerRecordings(app: Express, pool: Pool,
       await db.query('INSERT INTO count_change VALUES($1,$2,$3,$4,$5)',[p.tenantId,row.count_id,cursor,itemId,state]);
       await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
         [p.tenantId,p.userId,operationId,itemId,fingerprint,outcome,availableUntil(grant.issued)]);
-      if (!await current(req,p)) { res.sendStatus(403); return; }
+      if (!await current(req,p,db)) { res.sendStatus(403); return; }
       await db.query('COMMIT');
       res.json(outcome);
     } finally { try { await db.query('ROLLBACK'); } finally { db.release(); } }
@@ -130,7 +130,7 @@ export function registerRecordings(app: Express, pool: Pool,
             WHERE d.tenant_id=o.tenant_id AND d.count_id=r.count_id AND d.actor=o.actor AND d.enabled)))
       FOR SHARE OF o`,
       [p.tenantId,p.userId,req.params.operationId,p.recoveryItem?.id??null,p.recoveryItem?.revision??null]);
-    if(!await current(req,p)){res.sendStatus(403);return;}
+    if(!await current(req,p,db)){res.sendStatus(403);return;}
     if(!rows.length){res.status(404).json({disposition:'unknown'});return;}
     res.json(rows[0].outcome);
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
@@ -173,7 +173,7 @@ export function registerRecordings(app: Express, pool: Pool,
       const canResolve=Boolean(delegation?.enabled && !row.resolved_at && !members.some(member=>member.actor===p.userId));
       // A resolver receives a grant bound to this row; it is verified again at commit.
       const grant=canResolve ? await commandGrant(pool,p,row.item_id) : undefined;
-      if(!await current(req,p)){res.sendStatus(404);return;}
+      if(!await current(req,p,db)){res.sendStatus(404);return;}
       res.json({id:row.id,version:row.version,itemId:row.item_id,revision:row.revision,quantity:row.quantity,
         resolved:Boolean(row.resolved_at),observations:members,decisions:history,canResolve,...(grant?{grant}:{})});
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
@@ -193,7 +193,7 @@ export function registerRecordings(app: Express, pool: Pool,
       // Same lock order as recording and closure: the count first.
       await db.query(`SELECT c.count_id ${conflictScope} FOR UPDATE OF c`,[p.tenantId,id]);
       const {rows:[row]}=await db.query(`SELECT ${conflictFields} ${conflictScope} FOR UPDATE OF f,r,c,i`,[p.tenantId,id]);
-      if(!row || !inScope(p,row) || !await current(req,p) ||
+      if(!row || !inScope(p,row) || !await current(req,p,db) ||
           !await verifyGrant(pool,p,row.item_id,operationId,grant)){res.sendStatus(403);return;}
       const fingerprint=digest(JSON.stringify(['resolve',id,version,selected,grant.issued,grant.signature]));
       const operationScope=[p.tenantId,p.userId,operationId];
@@ -209,7 +209,7 @@ export function registerRecordings(app: Express, pool: Pool,
       const settle=async(outcome:Record<string,unknown>,status:number)=>{
         await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
           [...operationScope,row.item_id,fingerprint,outcome,availableUntil(grant.issued)]);
-        if(!await current(req,p)){res.sendStatus(403);return;}
+        if(!await current(req,p,db)){res.sendStatus(403);return;}
         await db.query('COMMIT');
         res.status(status).json(outcome);
       };
@@ -262,7 +262,7 @@ export function registerRecordings(app: Express, pool: Pool,
         WHERE s.tenant_id=$1 AND s.id IN (${visible}) ORDER BY s.id`,args)).rows :
         (await db.query(`SELECT cursor,state FROM count_change WHERE tenant_id=$1 AND count_id=$3 AND cursor>$6
           AND item_id IN (${visible}) ORDER BY cursor`,[...args,after])).rows;
-      if(!await current(req,p)){res.sendStatus(403);return;}
+      if(!await current(req,p,db)){res.sendStatus(403);return;}
       res.json({snapshot,after,cursor,visibility,rows});
     } finally {try{await db.query('ROLLBACK');}finally{db.release();}}
   });

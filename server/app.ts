@@ -1,12 +1,14 @@
 import express, { type Request } from 'express';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { fileURLToPath } from 'node:url';
 import { commandGrant, registerRecordings } from './recordings.js';
 import { registerCounts } from './counts.js';
+import { admit, live, registerSessions } from './sessions.js';
 import { validVersionFields } from './checkpoint-schema.js';
 
 type RecoveryItem = { id: string; revision: number };
-export type Principal = { tenantId: string; userId: string; authenticatedAt: number; recoveryItem?: RecoveryItem };
+// sessionId: the authenticator's session identifier, stored only as a hash (H5-01 session registry).
+export type Principal = { tenantId: string; userId: string; authenticatedAt: number; sessionId?: string; recoveryItem?: RecoveryItem };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const assignedItem = `
   FROM scoped_stocktake_item AS item
@@ -109,7 +111,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         qualified: qualifiedProfile(request, principal) } };
   }
   app.disable('x-powered-by');
-  app.use('/api', (request, response, next) => {
+  app.use('/api', async (request, response, next) => {
     response.set('Cache-Control', 'no-store');
     const principal = authenticate(request);
     const fresh = reauthenticate(request);
@@ -123,12 +125,20 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       return;
     }
     response.locals.principal = exchange ? principal : fresh;
+    // H5-01: a signed-out or revoked session is refused on every route (I-H5-2).
+    if (!await admit(pool, response.locals.principal)) {
+      response.sendStatus(401);
+      return;
+    }
     next();
   }, express.json({ limit: '16kb' }));
 
-  const current = async (request: Request, principal: Principal) =>
-    qualifiedProfile(request, principal) && await verifyTarget(request) && sameSession(principal, reauthenticate(request));
+  // With a transaction client, the session check holds its lock until that transaction ends.
+  const current = async (request: Request, principal: Principal, db?: PoolClient) =>
+    qualifiedProfile(request, principal) && await verifyTarget(request) && sameSession(principal, reauthenticate(request)) &&
+    await live(db ?? pool, principal);
   registerRecordings(app, pool, current);
+  registerSessions(app, pool, current);
   registerCounts(app, pool, current, (request, p) => ({ issued: p.authenticatedAt, serverNow: Date.now(),
     expires: p.authenticatedAt + 86_400_000, qualified: qualifiedProfile(request, p) }));
   // N-g: a delegated Reviewer without an item assignment sees only the open conflicts in the
@@ -248,7 +258,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       DO UPDATE SET item_revision = EXCLUDED.item_revision
       RETURNING receipt
     `, [tenantId, userId, itemId, itemVersion]);
-      const current = await verifyTarget(request) && sameSession(principal, reauthenticate(request));
+      const current = await verifyTarget(request) && sameSession(principal, reauthenticate(request)) && await live(db, principal);
       if (!rows[0] || !current) {
         await db.query('ROLLBACK');
         response.sendStatus(current ? 409 : 401);
@@ -335,7 +345,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
         response.sendStatus(409);
         return;
       }
-      if (!await verifyTarget(request) || !sameSession(principal, reauthenticate(request))) {
+      if (!await verifyTarget(request) || !sameSession(principal, reauthenticate(request)) || !await live(db, principal)) {
         await db.query('ROLLBACK');
         response.sendStatus(401);
         return;

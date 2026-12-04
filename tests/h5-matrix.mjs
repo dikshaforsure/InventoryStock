@@ -33,6 +33,10 @@ export const routes = {
   'GET /api/conflicts/:id': ['A1', 'A2', 'A3', 'A7', 'A9', 'A10'],
   'POST /api/conflicts/:id/resolve': ['A1', 'A2', 'A3', 'A7', 'A9', 'A10', 'A14'],
   'GET /api/counts/:countId/changes': ['A1', 'A2', 'A3', 'A5', 'A9', 'A10'],
+  // H5-01 S1 session registry.
+  'GET /api/session/grant': ['A1', 'A3', 'A9', 'A10', 'A11'],
+  'POST /api/session/sign-out': ['A1', 'A3', 'A9', 'A10', 'A11', 'A12', 'A14'],
+  'POST /api/sessions/revoke': ['A1', 'A2', 'A3', 'A4', 'A8', 'A9', 'A10', 'A12', 'A14'],
 };
 
 // Sample values for path parameters, so every route can be requested.

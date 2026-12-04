@@ -18,7 +18,7 @@ if (args.length === 1 && args[0] === '--identify-physical') {
   if (model) {
     app.post('/__fixture/recovery-session', express.json({ limit: '1kb' }),
       (request, response) => controlRecoverySession(request, response, randomUUID));
-    app.post('/__fixture/sign-in', (request, response) => controlSignIn(request, response, randomUUID));
+    app.post('/__fixture/sign-in', express.json({ limit: '1kb' }), (request, response) => controlSignIn(request, response, randomUUID));
   }
   let authenticate = reauthenticateFixture;
   let reauthenticate = reauthenticateFixture;
