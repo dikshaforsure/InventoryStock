@@ -861,3 +861,43 @@ The failure signature is the same each time. The test closes and relaunches the 
 A run that repeats H2-E against one database already used is not valid evidence, because its recovery fixtures are single-use (it gave 403 where 200 is expected). It is not counted here.
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed.
+
+### H5-01 slice 4, fb16623: delegation management (decision 2)
+
+**Product.**
+- **Command.** `POST /api/counts/:id/delegations`: an enabled Coordinator of the count's tenant delegates or withdraws a Reviewer or a conflict resolver.
+  - It is a count command with a receipt (kinds `delegate` and `withdraw`), with the usual identical replay, 409 for a changed payload and the D-06 window.
+  - Self-delegation is allowed. Approve, Return and Resolve keep their own commit-time rules, so a participant still cannot resolve and a submitter or assignee still cannot review.
+  - On an approved count, the command settles a `count-approved` refusal receipt.
+- **Read.** `GET /api/counts/:id/delegations` gives the Coordinator the current delegations and their full history.
+- **Migration 011.**
+  - `delegation_event` is append-only provenance, written by a trigger for every change through any path (command, seed or direct SQL). Existing rows are backfilled once as `seed`.
+  - A delegation is withdrawn, never deleted, and keeps its tenant, count and delegate.
+  - An approved count's delegations, assignments and change journal no longer change (row guards; TRUNCATE refused).
+- **Client.** A Delegations section in the Coordinator's Assign view, using the existing recovery for unconfirmed commands.
+
+**Found and fixed during the slice.** The first version gave `delegation_event` a foreign key to `shared_count`. Its key-share lock made a direct delegation change wait behind any holder of the count lock. H3-02 ("revocation and closure committed before a waiting resolution") commits a revocation while holding that lock, so it hung. The foreign key is removed; the delegation rows the events describe already reference the count. H3-02 is unchanged and passes.
+
+**Tests.**
+- Unit: only an enabled Coordinator delegates. The H4 unit tests are unchanged.
+- API, A7 and I-H5-4:
+  - receipts and replay, with every provenance row tied to its receipt;
+  - a delegated participant cannot resolve;
+  - withdrawal ends a grant taken earlier, then re-delegation resolves the conflict;
+  - self-delegation;
+  - a counter, a Reviewer, another tenant's Coordinator, malformed input, and a Coordinator disabled after its grant are all refused with no effect;
+  - the approved-count freeze and append-only history.
+- Edge (`tests/h5-01.spec.js`, the start of the H5 browser suite): delegate and withdraw through the UI with history; a non-Coordinator sees no controls.
+- Mutation checks: allowing a Reviewer to delegate, and removing the approved guard, each fail their test.
+- Changed H5 test: the decision 6 test withdrew an assignment after approval, which decision 2 now refuses by design. It now withdraws a second assignee before approval, and asserts that a withdrawal after approval is refused.
+
+**Developmental evidence on Windows** (Edge 158, one worker, retries 0, short output path):
+- build 0; unit 30/30; test:routes 2/2; test:db 9/9 on a freshly seeded database;
+- full browser suite 110/110 on a freshly seeded database (seeded twice), 0 skipped, unexpected or flaky;
+- H4 invariants 14/14 true; snapshots 9/9 intact; for all 25 delegations, the current state equals the latest provenance row.
+
+An earlier full run had the known H2-B:47 hang as its only failure.
+
+**Shared port.** Both writers' Playwright configurations serve on 127.0.0.1:4173, which is fixed in the tests. Twice during this slice the other worktree's server held it, and the run refused to start rather than reuse it. H5 runs now wait for the port to be free for 10 seconds. A kit run started while the other chat is testing would fail to start, not mix results.
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed.

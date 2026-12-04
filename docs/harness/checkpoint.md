@@ -116,3 +116,5 @@ H5-01 slice 2 committed at c922cd3 (API matrix A2-A14, cross-origin guard). Deve
 H5-01 slice 3 committed at 251941b (decision 1, N6 lock, S4 tests; full 105/105). Decision 6 returned to the owner (see build log). Next: slice 4 (delegation management), after the owner's answer on decision 6.
 
 H5 decision 6 revised by the owner (per-tenant approved-report snapshots) and implemented at 836c40c (migration 010; full 106/106; H4 invariants true). H2-E:45 intermittent timeout, also present at 2ecf87e, passed to the H4 follow-up. Next: slice 4 (delegation management).
+
+H5-01 slice 4 committed at fb16623 (delegation management, migration 011; full 110/110; H4 invariants true). Next: slice 5 (client handling of sign-out, switching and revocation; D-05 discard).
