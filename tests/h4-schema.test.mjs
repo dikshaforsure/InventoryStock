@@ -156,6 +156,68 @@ test('I4 re-running the migration and seed writes is a no-op on an approved coun
   });
 });
 
+// Two sessions: B deletes a row and holds its transaction; A approves the count and inserts a row with
+// the same key into it. A must be refused once B commits, never let through by B's vanishing row.
+async function race(deleteInB, insertInA) {
+  const [a, b] = [await pool.connect(), await pool.connect()];
+  try {
+    await b.query('BEGIN');
+    await b.query(deleteInB);
+    await a.query('BEGIN');
+    await a.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE ${count}`);
+    await a.query(`UPDATE shared_count SET status='approved',revision=3 WHERE ${count}`);
+    const { rows: [{ pid }] } = await a.query('SELECT pg_backend_pid() AS pid');
+    const inserted = a.query(insertInA).then(() => 'inserted', error => error.message);
+    for (let tries = 0; ; tries++) {
+      const { rows: [state] } = await pool.query('SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1', [pid]);
+      if (state?.wait_event_type === 'Lock') break;
+      if (tries > 400) throw new Error('session A never waited for session B');
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    await b.query('COMMIT');
+    assert.match(await inserted, /immutable/);
+  } finally {
+    await a.query('ROLLBACK').catch(() => {});
+    await b.query('ROLLBACK').catch(() => {});
+    a.release(); b.release();
+  }
+}
+
+test('I4 a concurrent delete cannot slip a line into an approved count', async () => {
+  const { rows: [saved] } = await pool.query(`SELECT row_to_json(r) AS row FROM shared_row r WHERE tenant_id='north' AND item_id='fixture-second'`);
+  try {
+    await race(`DELETE FROM shared_row WHERE tenant_id='north' AND item_id='fixture-second'`,
+      `INSERT INTO shared_row(tenant_id,count_id,item_id) VALUES ('north','Equipment room','fixture-second')`);
+  } finally {
+    await pool.query('INSERT INTO shared_row SELECT * FROM json_populate_record(NULL::shared_row,$1) ON CONFLICT DO NOTHING', [saved.row]);
+  }
+  const { rows: [restored] } = await pool.query(`SELECT row_to_json(r) AS row FROM shared_row r WHERE tenant_id='north' AND item_id='fixture-second'`);
+  assert.deepEqual(restored, saved);
+});
+
+test('I4 a concurrent delete cannot slip a new line under an approved count ID', async () => {
+  await pool.query(`INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size)
+    VALUES ('race-line','elsewhere','A','Race',1,1)`);
+  try {
+    await race(`DELETE FROM stocktake_item WHERE id='race-line'`,
+      `INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size)
+        VALUES ('race-line','Equipment room','A','Race',1,1)`);
+  } finally {
+    await pool.query(`DELETE FROM stocktake_item WHERE id='race-line'`);
+  }
+});
+
+test('I4 an update that compares equal but is stored differently is still a change', async () => {
+  await inRollback(async db => {
+    await db.query(`INSERT INTO record_event(tenant_id,actor,operation_id,item_id,observation,recorded_at)
+      VALUES ('north','counter','x','fixture-item','{"quantity":1}',now())`);
+    await db.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE ${count}`);
+    await db.query(`UPDATE shared_count SET status='approved',revision=3 WHERE ${count}`);
+    await db.query(`UPDATE record_event SET observation=observation WHERE operation_id='x'`);
+    await assert.rejects(db.query(`UPDATE record_event SET observation='{"quantity":1.0}' WHERE operation_id='x'`), /immutable/);
+  });
+});
+
 test('I4 the count audit is append-only before approval too', async () => {
   await inRollback(async db => {
     await db.query(`INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision)
