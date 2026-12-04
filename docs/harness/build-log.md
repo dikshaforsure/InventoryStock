@@ -522,3 +522,7 @@ Every gate passed: identity and manifests, offline dependencies, real Vite build
 ## H3 owner exception and H4 start (December 4, 2026)
 
 H3 accepted by owner exception, LATER CHECK REQUIRED. Not a passed qualification. H4 plan approved; invariants I1-I8 and slices 0-7 as presented. Base 7ef3609.
+
+### H4 slice 0 (3f0d205de582c8772ec09dc1bbe2038b45d8cb10)
+
+Added client/draft-state.ts and client/outcome-state.ts and fixed the two logged H3 SHOULD-FIX defects. One H3-02 class E assertion expected the defective text (known expiry announced as unknown) and now asserts the known expiry. Developmental checks only: client and server typecheck exit 0; node unit tests for preview, lease, draft-state and outcome-state 11 of 11. The two new browser tests and the existing browser suite were NOT RUN (no express, pg or Playwright runtime available to Claude). The physical-fixture unit test was not run. Expected counts change: focused H3-02 gains 2 tests and unit gains 8.
