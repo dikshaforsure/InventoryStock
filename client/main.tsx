@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { acknowledged, edited, initialInput, isStaleHead, isStaleInput, isUnsaved, recordingConfirmed,
+  saveBase, shown, unconfirmed, type InputState } from './draft-state';
 import { createRoot } from 'react-dom/client';
 import {
   activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, getEditorToken,
@@ -227,24 +229,25 @@ function Editor({ item, entry, token, onRevision }: {
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
   const focus = useRef<Focus | null>(initial?.focus ?? null);
-  const edit = useRef(0);
-  // Increases on every input change and every replacement; never reset. An asynchronous operation
-  // may acknowledge or replace visible input only if the epoch it started with is still current.
-  const inputEpoch = useRef(0);
-  // The official revision at which the current unsaved input was started.
-  const inputRevision = useRef(item.revision);
-  const dirty = useRef(false);
+  // What is known about the visible input. Changed only through draft-state transitions, and held
+  // in a ref so that completions read it without waiting for a render.
+  const input = useRef(initialInput(item.revision, Boolean(initial)));
+  const [, setInputVersion] = useState(0);
+  function applyInput(next: InputState) {
+    input.current = next;
+    setInputVersion(version => version + 1);
+  }
   // The input on screen now, for completions that began before later edits.
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
-  // D-02: the visible draft was saved against an earlier official revision.
-  const staleHead = Boolean(local && local.itemVersion < item.revision);
-  // Input typed since the last save or load. A review choice must never silently replace it.
-  const unsaved = edit.current !== 0 && status !== 'Saved on this device';
-  // D-02 also covers unsaved input begun before the row changed, with or without a saved draft.
   const hasInput = draft.cartons !== '' || draft.loose !== '';
-  const staleInput = !staleHead && hasInput && inputRevision.current < item.revision && (unsaved || !local);
+  const facts = { itemRevision: item.revision, headRevision: local?.itemVersion, hasInput };
+  // D-02: the visible draft, or input begun before the row changed, needs an explicit choice.
+  const staleHead = isStaleHead(facts);
+  // Input typed since the last save or load. A review choice must never silently replace it.
+  const unsaved = isUnsaved(input.current);
+  const staleInput = isStaleInput(input.current, facts);
   const stale = staleHead || staleInput;
   const operating = saving || syncing || recovering || recordingBusy;
   const describeDraft = (d: Draft) => d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units';
@@ -280,7 +283,7 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function continueReviewed(source: Draft | null) {
     if (!token || !writable) return;
-    const epoch = inputEpoch.current;
+    const epoch = input.current.epoch;
     setRecovering(true);
     setReviewStatus('');
     try {
@@ -319,12 +322,7 @@ function Editor({ item, entry, token, onRevision }: {
     if (next !== current && viewRef.current === current) {
       setView(next);
       setLocal(next.head);
-      // The only change since this input was viewed is the user's own confirmed recording. Visible
-      // input that differs from the command was not recorded, so it keeps its revision (D-02).
-      const shown = draftRef.current;
-      const recorded = shown.mode === command.mode && shown.loose === command.loose &&
-        (shown.mode === 'units' || shown.cartons === command.cartons);
-      if (recorded && inputRevision.current === command.baseRevision) inputRevision.current = revision;
+      applyInput(recordingConfirmed(input.current, draftRef.current, command, revision));
     }
     onRevision(refreshed);
   }
@@ -366,10 +364,7 @@ function Editor({ item, entry, token, onRevision }: {
   function change<K extends 'mode' | 'cartons' | 'loose'>(field: K, value: Draft[K]) {
     try { requireLease(); } catch { return; }
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
-    // Editing input that is already stale keeps its revision: only an explicit Continue moves it on.
-    if (!dirty.current) { dirty.current = true; if (!staleInput) inputRevision.current = item.revision; }
-    edit.current += 1;
-    inputEpoch.current += 1;
+    applyInput(edited(input.current, facts));
     setStatus('');
     setRemoteStatus('');
     setDraft(current => ({ ...current, [field]: value }));
@@ -377,11 +372,12 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function save(independent = false) {
     if (!token || (!writable && !independent)) return;
-    const epoch = inputEpoch.current;
+    const epoch = input.current.epoch;
     // D-02: input begun before the official row changed is saved at the revision it was begun at,
     // so the comparison stays until the user explicitly continues it at the current revision.
-    const base = staleInput ? inputRevision.current : item.revision;
+    const base = saveBase(input.current, facts);
     setSaving(true);
+    applyInput(unconfirmed(input.current));
     setStatus('');
     setRemoteStatus('');
     try {
@@ -404,7 +400,7 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function sync() {
     if (!local || !token || !writable) return;
-    const epoch = inputEpoch.current;
+    const epoch = input.current.epoch;
     const from = viewRef.current;
     setSyncing(true);
     setRemoteStatus('');
@@ -438,10 +434,10 @@ function Editor({ item, entry, token, onRevision }: {
       };
       for (const checkpoint of prerequisites.reverse()) await publish(checkpoint, true);
       await publish(local, false);
-      if (epoch === inputEpoch.current && viewRef.current === from) setRemoteStatus('Synced and available on other devices');
+      if (epoch === input.current.epoch && viewRef.current === from) setRemoteStatus('Synced and available on other devices');
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);
-      if (epoch === inputEpoch.current && viewRef.current === from) setRemoteStatus('Could not sync this draft. It is saved on this device.');
+      if (epoch === input.current.epoch && viewRef.current === from) setRemoteStatus('Could not sync this draft. It is saved on this device.');
     } finally {
       setSyncing(false);
     }
@@ -474,11 +470,8 @@ function Editor({ item, entry, token, onRevision }: {
     setLocal(savedOnDevice ? checkpoint : undefined);
     focus.current = checkpoint?.focus ?? null;
     setRestoreFocus(checkpoint?.focus);
-    edit.current = 0;
-    inputEpoch.current += 1;
-    dirty.current = false;
     // The shown input belongs to the revision its draft was saved at.
-    inputRevision.current = checkpoint?.itemVersion ?? item.revision;
+    applyInput(shown(input.current, checkpoint?.itemVersion ?? item.revision, Boolean(savedOnDevice && checkpoint)));
     setStatus(savedOnDevice && checkpoint ? 'Saved on this device' : '');
     setRemoteStatus('');
     setChoices(undefined);
@@ -487,7 +480,8 @@ function Editor({ item, entry, token, onRevision }: {
   // Replace visible input only if it has not changed since the operation began. Otherwise keep the
   // newer input visibly unsaved; the stored draft stays available.
   function replaceIfUnchanged(epoch: number, checkpoint: Checkpoint | undefined, savedOnDevice: boolean) {
-    if (epoch === inputEpoch.current) { showDraft(checkpoint, savedOnDevice); return true; }
+    if (epoch === input.current.epoch) { showDraft(checkpoint, savedOnDevice); return true; }
+    applyInput(unconfirmed(input.current));
     setLocal(savedOnDevice ? checkpoint : undefined);
     setStatus('');
     setChoices(undefined);
@@ -496,15 +490,14 @@ function Editor({ item, entry, token, onRevision }: {
   }
   // Acknowledge a local save only for the exact input it saved.
   function acknowledgeSaved(epoch: number, reachable: boolean, revision: number) {
-    if (epoch !== inputEpoch.current) return;
-    dirty.current = false;
-    inputRevision.current = revision;
+    if (epoch !== input.current.epoch) return;
+    applyInput(acknowledged(input.current, epoch, revision, reachable));
     setStatus(reachable ? 'Saved on this device' : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.');
   }
 
   async function takeOver() {
-    if (!token || (edit.current !== 0 && status !== 'Saved on this device')) return;
-    const epoch = inputEpoch.current;
+    if (!token || isUnsaved(input.current)) return;
+    const epoch = input.current.epoch;
     setRecovering(true);
     setRecoveryStatus('');
     try {
@@ -525,7 +518,7 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function openDraft(choice: DraftChoice, fromDevice: boolean) {
     if (!writable || !token) return;
-    const epoch = inputEpoch.current;
+    const epoch = input.current.epoch;
     setRecovering(true);
     setRecoveryStatus('');
     try {
@@ -567,7 +560,7 @@ function Editor({ item, entry, token, onRevision }: {
     }
   }
 
-  const canOpen = writable && !operating && (edit.current === 0 || status === 'Saved on this device');
+  const canOpen = writable && !operating && !unsaved;
 
   return (
     <main>
@@ -609,7 +602,7 @@ function Editor({ item, entry, token, onRevision }: {
               revision {item.revision}. Compare before recording.</p>
             <ul aria-label="Earlier drafts">
               {staleInput && !unsaved && <li>
-                The open draft from revision {inputRevision.current}: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
+                The open draft from revision {input.current.revision}: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
                 <button type="button" disabled={!writable || operating}
                   onClick={() => continueReviewed(draft)}>Continue the open draft at revision {item.revision}</button>
               </li>}
@@ -639,22 +632,23 @@ function Editor({ item, entry, token, onRevision }: {
         <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
           stale={stale} onChanged={refreshItem}
           parent={parent} onConfirmed={confirmRecording}
-          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => inputEpoch.current} blocked={saving || syncing || recovering}
+          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => input.current.epoch} blocked={saving || syncing || recovering}
           onBusy={setRecordingBusy} onQueued={(next, epoch, from)=>{
             if (viewRef.current !== from) { setRecoveryStatus('Record Count was queued from the draft you had open before.'); return; }
             setView(next);
             setLocal(next.head);
             setParent(null);
             setRemoteStatus('');
-            if (epoch !== inputEpoch.current) { setStatus(''); return; }
             setStatus('');
+            applyInput(unconfirmed(input.current));
+            if (epoch !== input.current.epoch) return;
             void (next.head ? isRecoverable(key, item, next.head) : Promise.resolve(false)).catch(() => false)
               .then(reachable => acknowledgeSaved(epoch, reachable, next.head?.itemVersion ?? item.revision));
           }}/>
         {!writable && <p role="status">This draft is read-only in this tab.</p>}
         {!writable && token && (
           <div>
-            <button type="button" disabled={operating || (edit.current !== 0 && status !== 'Saved on this device')}
+            <button type="button" disabled={operating || unsaved}
               onClick={takeOver}>Take ownership</button>
             <button type="button" disabled={operating} onClick={() => save(true)}>Save as a separate draft</button>
           </div>

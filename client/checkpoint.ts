@@ -1,4 +1,5 @@
 import { abortPending, guardWrite, requireLease } from './lease';
+import { isReplaceableResolution, mergeOutcome } from './outcome-state';
 
 export type Mode = 'cartons' | 'units';
 export type Focus = { field: 'cartons' | 'loose'; start: number; end: number };
@@ -369,17 +370,19 @@ export async function listRecords(key: string): Promise<OutboxEntry[]> {
 export async function markRecord(key: string, view: CheckpointView, token: string, command: PendingRecord, disposition: string) {
   return readSlot(view.slot,'readwrite',(head,claim,tx)=>{
     assertOwner(view,token,head,claim);
+    // The durable disposition after this write, which a stale list may not know.
+    const written={disposition};
     const store=tx.objectStore(storeName), keyForCommand=commandKey(key,command.operationId);
     const old=store.get(keyForCommand);
     old.onsuccess=()=>{
       try {
         requireLease();
         if(!old.result || JSON.stringify(old.result.command)!==JSON.stringify(command)) throw new StaleCheckpointError();
-        const kept=['recorded','contested'].includes(old.result.disposition) ||
-          old.result.disposition==='expired-unconfirmed' && disposition==='unknown';
-        if(!kept) store.put({command,disposition},keyForCommand);
+        written.disposition=mergeOutcome('record',old.result.disposition,disposition);
+        if(written.disposition!==old.result.disposition) store.put({command,disposition:written.disposition},keyForCommand);
       } catch {abortPending(tx);}
     };
+    return written;
   });
 }
 
@@ -438,9 +441,6 @@ function isResolutionEntry(value:unknown):value is ResolutionEntry {
 }
 // The intent is durable before dispatch. One conflict version keeps one operation identity:
 // a second choice for the same version returns the stored intent instead of a new command.
-// The server refused these without executing them (a persisted closed receipt, or a deadline
-// that is checked only after the receipt lookup), so a fresh grant may try again.
-const replaceableResolution=['closed','expired-unconfirmed'];
 export async function stageResolution(key:string, view:CheckpointView|undefined, token:string|undefined, id:string, command:Resolution) {
   const slot=resolutionKey(key,id,command.version);
   return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
@@ -448,7 +448,7 @@ export async function stageResolution(key:string, view:CheckpointView|undefined,
     const entry:ResolutionEntry={conflictId:id,command,disposition:'staged'};
     if(stored!==undefined) {
       if(!isResolutionEntry(stored) || stored.conflictId!==id) throw new Error('Invalid stored resolution');
-      if(!replaceableResolution.includes(stored.disposition) || stored.command.grant.issued>=command.grant.issued) return stored;
+      if(!isReplaceableResolution(stored.disposition) || stored.command.grant.issued>=command.grant.issued) return stored;
       // Keep the refused attempt as history beside the new intent.
       store.add({...stored,superseded:true},[key,['resolution',id,command.version,'attempt',stored.command.operationId]]);
       store.put(entry,slot);
@@ -470,17 +470,14 @@ export async function listResolutions(key:string):Promise<ResolutionEntry[]> {
   } finally {database.close();}
 }
 
-const settledResolution=['resolved','stale-conflict','payload-mismatch','closed'];
 // An editor passes its owned view. A Reviewer has no draft to own and serializes by lock instead.
 export async function markResolution(key:string,view:CheckpointView|undefined,token:string|undefined,entry:ResolutionEntry,disposition:string) {
   const slot=resolutionKey(key,entry.conflictId,entry.command.version);
   return readSlot(slot,'readwrite',(stored,_claim,tx)=>{
     if(!isResolutionEntry(stored) || JSON.stringify(stored.command)!==JSON.stringify(entry.command)) throw new StaleCheckpointError();
-    // A settled server answer is final. Later lookups cannot downgrade it.
-    if(settledResolution.includes(stored.disposition)) return stored;
-    // A tab with an older list must not weaken a known expiry back to unknown before resending.
-    if(stored.disposition==='expired-unconfirmed' && disposition==='unknown') return stored;
-    const next={...stored,disposition};
+    const merged=mergeOutcome('resolution',stored.disposition,disposition);
+    if(merged===stored.disposition) return stored;
+    const next={...stored,disposition:merged};
     tx.objectStore(storeName).put(next,slot);
     return next;
   },view && token ? {view,token} : undefined);

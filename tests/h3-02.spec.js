@@ -1126,7 +1126,7 @@ test('H3-02 class E: a receipt lookup that finds nothing keeps a known expired s
     command: { operationId: signature + '.' + randomUUID(), grant: { issued: 1, signature }, version: open.version, selected: open.events[0] } });
   await page.reload();
   await page.getByRole('button', { name: 'Check resolution outcome' }).click();
-  await expect(page.getByRole('status', { name: 'Review status' })).toHaveText('No receipt was found. The resolution outcome is still unknown.');
+  await expect(page.getByRole('status', { name: 'Review status' })).toHaveText('No receipt was found. The resolution is known to be expired and unconfirmed.');
   const kept = (await stored(page)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'));
   expect(kept.map(entry => entry.value.disposition)).toEqual(['expired-unconfirmed']);
   await context.close();
@@ -1359,3 +1359,32 @@ test('H3-02 review 71fb14d: sending a queued recording does not rebase separatel
   await expect(record).toBeEnabled();
   await context.close();
 });
+
+for (const [known, announced] of [
+  ['closed', 'Not sent. The recording outcome is already known: closed. Check its outcome.'],
+  ['expired-unconfirmed', 'Not sent. The recording is known to be expired and unconfirmed. Check its outcome.'],
+]) {
+  test(`H4 I2/I3: a stale recording list neither weakens nor dispatches a known ${known} command`, async ({ browser }) => {
+    const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+    const page = await context.newPage();
+    await page.goto('/');
+    await units(page, '5');
+    await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+    await expect(status(page)).toHaveText('Record Count queued on this device.');
+    const send = page.getByRole('button', { name: 'Send recording' });
+    await expect(send).toBeEnabled();
+    // Another tab learns the outcome after this list was rendered.
+    const entry = (await stored(page)).find(e => e.value?.command);
+    await putRecord(page, 'heads', entry.key, { ...entry.value, disposition: known });
+    let dispatched = 0;
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/recordings')) dispatched += 1;
+    });
+    await send.click();
+    await expect(status(page)).toHaveText(announced);
+    await expect(send).toBeDisabled();
+    expect((await commandsOf(page)).map(e => e.disposition)).toEqual([known]);
+    expect(dispatched).toBe(0);
+    await context.close();
+  });
+}

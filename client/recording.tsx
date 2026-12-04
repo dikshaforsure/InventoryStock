@@ -5,6 +5,7 @@ import { enqueueRecord, listRecords, markRecord, publishWithClaim, cachedCount, 
   type ResolutionEntry } from './checkpoint';
 import { lockWork, requireLease } from './lease';
 import { preview } from './preview';
+import { absentReceipt, isSettled, maySend, refusedSend } from './outcome-state';
 
 type Props = {
   item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number};
@@ -28,11 +29,6 @@ type Observation = {id:string;actor:string;recordedAt:string;
   observation:{baseRevision:number;mode:string;cartons:string;loose:string;reason:string|null;quantity:number}};
 type Conflict = {id:string;version:number;itemId:string;revision:number;quantity:number|null;resolved:boolean;
   observations:Observation[];decisions:{version:number;selected:string;quantity:number}[];canResolve:boolean;grant?:RecordGrant};
-
-// Commands the server has settled. They neither block a new recording nor accept a resend.
-// A stale-revision refusal is not settled: the queued command keeps its original base and stays sendable.
-const settled=['recorded','contested','closed'];
-const settledResolution=['resolved','stale-conflict','payload-mismatch','closed'];
 
 export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,inputEpoch,onQueued,blocked,onBusy,parent,onConfirmed,onChanged}:Props) {
   const [grant,setGrant]=useState<RecordGrant>();
@@ -87,7 +83,12 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   }
   async function deliver(command:PendingRecord,lookup:boolean){
     if(!token || !writable)return;
-    if(!lookup) await markRecord(storageKey,view,token,command,'unknown');
+    if(!lookup) {
+      const {disposition:known}=await markRecord(storageKey,view,token,command,'unknown');
+      if(!maySend('record',known)) {
+        setEntries(await listRecords(storageKey));setMessage(refusedSend('record',known));return;
+      }
+    }
     const response=await publishWithClaim(view,token,()=>lookup ?
       fetch('/api/operations/'+encodeURIComponent(command.operationId),{headers:headers()}) :
       fetch('/api/recordings',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(command)}));
@@ -108,9 +109,12 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     }
     if(lookup && disposition==='unknown'){
       // No receipt yet: the outcome stays as previously known.
-      setMessage('No receipt was found. The recording outcome is still unknown.');return;
+      const stored=await listRecords(storageKey);
+      setEntries(stored);
+      setMessage(absentReceipt('record',stored.find(entry=>entry.command.operationId===command.operationId)?.disposition??'unknown'));
+      return;
     }
-    await markRecord(storageKey,view,token,command,disposition);
+    ({disposition}=await markRecord(storageKey,view,token,command,disposition));
     setEntries(await listRecords(storageKey));
     setMessage(disposition==='recorded'?'Server confirmed Record Count.':
       disposition==='contested'?'Server kept this as a competing observation. The official quantity is contested.':
@@ -154,7 +158,12 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   }
   async function sendResolution(entry:ResolutionEntry,lookup:boolean){
     if(!token || !writable)return;
-    if(!lookup) await markResolution(storageKey,view,token,entry,'unknown');
+    if(!lookup) {
+      const {disposition:known}=await markResolution(storageKey,view,token,entry,'unknown');
+      if(!maySend('resolution',known)) {
+        setResolutions(await listResolutions(storageKey));setMessage(refusedSend('resolution',known));return;
+      }
+    }
     const response=await publishWithClaim(view,token,()=>lookup ?
       fetch('/api/operations/'+encodeURIComponent(entry.command.operationId),{headers:headers()}) :
       fetch('/api/conflicts/'+encodeURIComponent(entry.conflictId)+'/resolve',{method:'POST',
@@ -172,9 +181,12 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
         disposition=outcome.disposition==='expired'?'expired-unconfirmed':outcome.disposition;
     }
     if(lookup && disposition==='unknown'){
-      setMessage('No receipt was found. The resolution outcome is still unknown.');return;
+      const stored=await listResolutions(storageKey);
+      setResolutions(stored);
+      setMessage(absentReceipt('resolution',stored.find(item=>item.command.operationId===entry.command.operationId)?.disposition??'unknown'));
+      return;
     }
-    await markResolution(storageKey,view,token,entry,disposition);
+    ({disposition}=await markResolution(storageKey,view,token,entry,disposition));
     setResolutions(await listResolutions(storageKey));
     setMessage(disposition==='resolved'?'Server confirmed the resolution.':'Resolution outcome: '+disposition);
     if(disposition==='resolved'){
@@ -211,13 +223,13 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     {latest?.conflict && <p role="status" aria-label="Conflict status">Official quantity contested · conflict version {latest.conflict.version}
       <button type="button" disabled={busy} onClick={()=>void perform(()=>inspect(latest.conflict!.id))}>Inspect conflict</button></p>}
     <button type="button" disabled={busy||blocked||!writable||stale||!grant||quantity===null||quantity>2147483647||
-      entries.some(entry=>!settled.includes(entry.disposition))||
+      entries.some(entry=>!isSettled('record',entry.disposition))||
       Boolean(latest && latest.revision>item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(async()=>{await refresh();})}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>
       {command.mode==='units'?command.loose:command.cartons+' cartons + '+command.loose} · {disposition}
       {!['recorded','contested'].includes(disposition) && <>
-        <button type="button" disabled={busy||blocked||!writable||disposition.startsWith('expired')||disposition==='closed'} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
+        <button type="button" disabled={busy||blocked||!writable||!maySend('record',disposition)} onClick={()=>void perform(()=>deliver(command,false))}>Send recording</button>
         <button type="button" disabled={busy||blocked||!writable} onClick={()=>void perform(()=>deliver(command,true))}>Check outcome</button>
       </>}
     </li>)}</ul>
@@ -235,8 +247,8 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     </section>}
     {resolutions.length>0 && <ul aria-label="Resolutions">{resolutions.map(entry=><li key={entry.command.operationId}>
       Resolution for version {entry.command.version} · {entry.disposition}{entry.superseded ? " (earlier attempt)" : ""}
-      {!settledResolution.includes(entry.disposition) && !entry.superseded && <>
-        <button type="button" disabled={busy||blocked||!writable||entry.disposition.startsWith('expired')} onClick={()=>void perform(()=>sendResolution(entry,false))}>Send resolution</button>
+      {!isSettled('resolution',entry.disposition) && !entry.superseded && <>
+        <button type="button" disabled={busy||blocked||!writable||!maySend('resolution',entry.disposition)} onClick={()=>void perform(()=>sendResolution(entry,false))}>Send resolution</button>
         <button type="button" disabled={busy||blocked||!writable} onClick={()=>void perform(()=>sendResolution(entry,true))}>Check resolution outcome</button>
       </>}
     </li>)}</ul>}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { listResolutions, markResolution, stageResolution, type RecordGrant, type ResolutionEntry } from './checkpoint';
 import { lockWork, requireLease } from './lease';
+import { absentReceipt, isSettled, maySend, refusedSend } from './outcome-state';
 
 // N-g: conflict inspection and resolution for a delegated Reviewer who counts nothing.
 // Every resolution is still authorized by the server at commit: delegation, tenant and count,
@@ -13,7 +14,6 @@ type Conflict = { id: string; version: number; itemId: string; revision: number;
   observations: Observation[]; decisions: { version: number; selected: string; quantity: number }[];
   canResolve: boolean; grant?: RecordGrant };
 
-const settled = ['resolved', 'stale-conflict', 'payload-mismatch', 'closed'];
 const describe = (o: Observation['observation']) =>
   o.mode === 'units' ? o.loose + ' units' : o.cartons + ' cartons + ' + o.loose + ' units';
 
@@ -84,7 +84,14 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
     if (found) setConflict(found);
   }
   async function send(entry: ResolutionEntry, lookup: boolean) {
-    if (!lookup) await markResolution(key, undefined, undefined, entry, 'unknown');
+    if (!lookup) {
+      const { disposition: known } = await markResolution(key, undefined, undefined, entry, 'unknown');
+      if (!maySend('resolution', known)) {
+        setResolutions(await listResolutions(key));
+        setMessage(refusedSend('resolution', known));
+        return;
+      }
+    }
     const response = await (lookup
       ? fetch('/api/operations/' + encodeURIComponent(entry.command.operationId))
       : fetch('/api/conflicts/' + encodeURIComponent(entry.conflictId) + '/resolve', { method: 'POST',
@@ -105,10 +112,13 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
     }
     if (lookup && disposition === 'unknown') {
       // No receipt yet: keep the previously known state, such as expired-unconfirmed.
-      setMessage('No receipt was found. The resolution outcome is still unknown.');
+      const stored = await listResolutions(key);
+      setResolutions(stored);
+      setMessage(absentReceipt('resolution',
+        stored.find(item => item.command.operationId === entry.command.operationId)?.disposition ?? 'unknown'));
       return;
     }
-    await markResolution(key, undefined, undefined, entry, disposition);
+    ({ disposition } = await markResolution(key, undefined, undefined, entry, disposition));
     setResolutions(await listResolutions(key));
     setMessage(disposition === 'resolved' ? 'Server confirmed the resolution.' : 'Resolution outcome: ' + disposition);
     if (disposition === 'resolved') { setConflict(undefined); await reload(); }
@@ -165,8 +175,8 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
       </section>}
       {resolutions.length > 0 && <ul aria-label="Resolutions">{resolutions.map(entry => <li key={entry.command.operationId}>
         Resolution for version {entry.command.version} · {entry.disposition}{entry.superseded ? " (earlier attempt)" : ""}
-        {!settled.includes(entry.disposition) && !entry.superseded && <>
-          <button type="button" disabled={busy || entry.disposition.startsWith('expired')}
+        {!isSettled('resolution', entry.disposition) && !entry.superseded && <>
+          <button type="button" disabled={busy || !maySend('resolution', entry.disposition)}
             onClick={() => void perform(() => send(entry, false))}>Send resolution</button>
           <button type="button" disabled={busy} onClick={() => void perform(() => send(entry, true))}>Check resolution outcome</button>
         </>}
