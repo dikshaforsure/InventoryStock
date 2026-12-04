@@ -76,3 +76,5 @@ Frozen product candidate c787f7e0eddaca1580542def3971c75cedddf92b on h3-record-c
 H3 accepted by owner exception at 7ef3609e89e300f39c80737907727b3ca93ca6d3, LATER CHECK REQUIRED (see decisions). H4-01 and H4-02 authorized. Writer: Claude. Product branch h4 in work/h3, base 7ef3609. Current step: slice 0. No push or deployment.
 
 H4 slice 0 committed at 3f0d205de582c8772ec09dc1bbe2038b45d8cb10 on h4. Browser gates not run. Next: slice 1.
+
+H4 slice 0 gates at 3f0d205 (developmental, Windows Edge): build exit 0, unit 13/13, full browser 73/73. No regression. Next: slice 1.

@@ -526,3 +526,13 @@ H3 accepted by owner exception, LATER CHECK REQUIRED. Not a passed qualification
 ### H4 slice 0 (3f0d205de582c8772ec09dc1bbe2038b45d8cb10)
 
 Added client/draft-state.ts and client/outcome-state.ts and fixed the two logged H3 SHOULD-FIX defects. One H3-02 class E assertion expected the defective text (known expiry announced as unknown) and now asserts the known expiry. Developmental checks only: client and server typecheck exit 0; node unit tests for preview, lease, draft-state and outcome-state 11 of 11. The two new browser tests and the existing browser suite were NOT RUN (no express, pg or Playwright runtime available to Claude). The physical-fixture unit test was not run. Expected counts change: focused H3-02 gains 2 tests and unit gains 8.
+
+### H4 slice 0 gates at 3f0d205de582c8772ec09dc1bbe2038b45d8cb10 (December 4, 2026)
+
+Developmental run by Claude on the owner's Windows machine, clean worktree at the full SHA. Not a qualification run (the kit, artifact scan, probes, migrations and physical gate were not run). Node 22.16.0, Playwright 1.65.2, Edge 158.0.4370.45 (H1_BROWSER_CHANNEL=msedge, CI=1, one worker, retries 0), PostgreSQL 17.5 disposable cluster created by initdb on 127.0.0.1:55461 with database spectov_h4_s0_full, seeded by npm run db:seed, stopped cleanly afterwards.
+
+- npm run build: exit 0 (typecheck, server compile, Vite build).
+- npm run test:unit: 13 of 13 passed, exit 0, including the physical-fixture unit test.
+- Full Edge browser suite: 73 of 73 passed, 0 skipped, unexpected or flaky, exit 0 (71 existing plus the 2 new H4 I2/I3 tests).
+
+No slice 0 regression found. Not run: separate focused H3-01 and H3-02 runs on their own databases, the qualification kit, physical gate and independent review. SPEC.md and PLAN.md hashes unchanged (4bb67873, 268ee124).
