@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fixtureHeaders } from './fixture-auth.mjs';
 
 const key = JSON.stringify([JSON.stringify(['north', 'counter']), 'fixture-item']);
@@ -48,6 +50,12 @@ test('H2-B · committed v1 checkpoints and incompatible bytes survive write faul
   playwright, baseURL,
 }, testInfo) => {
   const profile = testInfo.outputPath('persistent-profile');
+  // After the crash below, Edge may restore the crashed session's tabs, including an editor this test
+  // closed. A restored editor is a live second tab that owns the draft and leaves this tab read-only.
+  // Files in place of the session folders keep Edge from recording tabs to restore. IndexedDB and the
+  // rest of the profile are unchanged.
+  mkdirSync(join(profile, 'Default'), { recursive: true });
+  for (const folder of ['Sessions', 'Sessions_Encrypted']) writeFileSync(join(profile, 'Default', folder), '');
   const launch = () => playwright.chromium.launchPersistentContext(profile, {
     channel: process.env.H1_BROWSER_CHANNEL || undefined, headless: true, baseURL,
     extraHTTPHeaders: fixtureHeaders(),

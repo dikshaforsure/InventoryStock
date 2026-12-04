@@ -57,7 +57,7 @@ CREATE OR REPLACE FUNCTION approved_row(tenant text, item text) RETURNS boolean 
 $$;
 CREATE OR REPLACE FUNCTION refuse_approved_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN
+  IF TG_OP = 'UPDATE' AND NEW::text IS NOT DISTINCT FROM OLD::text THEN
     RETURN NEW;
   END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
@@ -79,16 +79,23 @@ CREATE OR REPLACE TRIGGER count_conflict_approved BEFORE INSERT OR UPDATE OR DEL
   FOR EACH ROW EXECUTE FUNCTION refuse_approved_change();
 
 -- An approved count gains, loses and changes no line: checked by the count on both sides of the change.
--- Row triggers fire before ON CONFLICT is decided, so an insert of a row that already exists and an update
--- that changes nothing are let through: the migration and seed re-runs stay no-ops on an approved count.
+-- Row triggers fire before ON CONFLICT is decided, so an insert of a row that already exists (locked, so it
+-- cannot vanish meanwhile) and an update that changes nothing, compared as stored text, are let through:
+-- the migration and seed re-runs stay no-ops on an approved count.
 CREATE OR REPLACE FUNCTION approved_count(tenant text, count_name text) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT EXISTS (SELECT 1 FROM shared_count WHERE tenant_id=tenant AND count_id=count_name AND status='approved')
 $$;
 CREATE OR REPLACE FUNCTION refuse_approved_line() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD
-     OR TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM shared_row WHERE tenant_id=NEW.tenant_id AND item_id=NEW.item_id) THEN
+  IF TG_OP = 'UPDATE' AND NEW::text IS NOT DISTINCT FROM OLD::text THEN
     RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    -- Locked, so a concurrent delete of that row is waited for and then seen: it cannot pass a new row.
+    PERFORM 1 FROM shared_row WHERE tenant_id=NEW.tenant_id AND item_id=NEW.item_id FOR KEY SHARE;
+    IF FOUND THEN
+      RETURN NEW;
+    END IF;
   END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
     IF approved_count(OLD.tenant_id, OLD.count_id) THEN
@@ -110,9 +117,15 @@ CREATE OR REPLACE TRIGGER shared_row_approved BEFORE INSERT OR UPDATE OR DELETE 
 -- count of any tenant is frozen; a new line may not be filed under an approved count's ID.
 CREATE OR REPLACE FUNCTION refuse_approved_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD
-     OR TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM stocktake_item WHERE id=NEW.id) THEN
+  IF TG_OP = 'UPDATE' AND NEW::text IS NOT DISTINCT FROM OLD::text THEN
     RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    -- Locked, so a concurrent delete of that row is waited for and then seen: it cannot pass a new row.
+    PERFORM 1 FROM stocktake_item WHERE id=NEW.id FOR KEY SHARE;
+    IF FOUND THEN
+      RETURN NEW;
+    END IF;
   END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
     IF EXISTS (SELECT 1 FROM shared_row WHERE item_id=OLD.id AND approved_count(tenant_id, count_id)) THEN
@@ -133,9 +146,15 @@ CREATE OR REPLACE TRIGGER stocktake_item_approved BEFORE INSERT OR UPDATE OR DEL
 -- The observations behind a conflict of an approved count.
 CREATE OR REPLACE FUNCTION refuse_approved_observation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD
-     OR TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM conflict_observation WHERE conflict_id=NEW.conflict_id AND event_id=NEW.event_id) THEN
+  IF TG_OP = 'UPDATE' AND NEW::text IS NOT DISTINCT FROM OLD::text THEN
     RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    -- Locked, so a concurrent delete of that row is waited for and then seen: it cannot pass a new row.
+    PERFORM 1 FROM conflict_observation WHERE conflict_id=NEW.conflict_id AND event_id=NEW.event_id FOR KEY SHARE;
+    IF FOUND THEN
+      RETURN NEW;
+    END IF;
   END IF;
   IF TG_OP IN ('UPDATE','DELETE') THEN
     IF EXISTS (SELECT 1 FROM count_conflict f WHERE f.id=OLD.conflict_id AND approved_row(f.tenant_id, f.item_id)) THEN
