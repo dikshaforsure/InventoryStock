@@ -773,3 +773,37 @@ Writer: Claude. Branch `h5` in `work/h5`, created from accepted H4 2ecf87e. SPEC
 Developmental evidence on Windows (Edge 158, one worker, retries 0): build 0; unit 28/28; test:db 9/9; test:routes 2/2; full browser 93/93 (87 existing plus 6 new), 0 skipped, unexpected or flaky; H4 invariants 14/14 true. Mutation check: with the commit-time session check disabled, the in-flight revocation test fails (200 instead of 403).
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed. Next: slice 2, the API matrix.
+
+### H5-01 slice 2, c922cd3: role and tenant API matrix and cross-origin controls
+
+**Correction to slice 1.** Slice 1 (cca5a83) recorded test:db 9/9, but that run was made before the seed gained the H5 Coordinators. At cca5a83 the H4 test "Decision 4: roles exist only as seeded fixtures" fails, because it asserts the exact seeded role set. That test was not changed. In slice 2 the H5 spec inserts its own Coordinator rows, as H4-02 delegates its Reviewers, and the seed is back to the H4 role set. test:db is 9/9 at c922cd3.
+
+**Product.** Before authentication, `/api` refuses a request that a browser marks as cross-site (Sec-Fetch-Site other than same-origin or none) or that carries another Origin (403). It refuses a request body that is not JSON (415). No CORS header is sent. Every client request body was already JSON. This is AC-14's CSRF control. The physical fixture's cookie is SameSite=Strict, and this guard adds defence in depth.
+
+**Tests** in `tests/h5-01-api.spec.js` (14 in total). They run over a fixture count in which h5-counter records its line and then saves a private draft carrying a unique marker:
+- **A2 and A12:** a co-counter and an unrelated user get none of the draft, item, grant, paused state, receipts or other lines, and write nothing.
+- **A3:** the same user ID in another tenant, and that tenant's Coordinator, reach nothing, and grants do not cross tenants.
+- **A4:** a Coordinator sees official lines but never drafts or other people's receipts.
+- **A5 and I-H5-6:** withdrawing an assignment (by SQL; no withdrawal API exists) denies the line, draft, grant, paused state, count and receipt at once. The draft is retained and returns with access.
+- **A8:** a disabled Coordinator is refused, including with an earlier grant.
+- **A9:** a recovery principal gets no session, count or other-line access.
+- **A13:** a session past 24 hours is refused on every route.
+- **A14:** cross-origin, cross-site and non-JSON requests have no effect.
+
+The first run had 4 test-design failures and no product failures:
+- the draft was saved before the recording advanced the line revision, so the service correctly stopped serving it;
+- a south Coordinator gets 404 rather than 403 for a north count, which reveals nothing;
+- the Coordinator's own create receipt was wrongly counted as someone else's.
+
+**Developmental evidence on Windows** (Edge 158, one worker, retries 0, short output path):
+- build 0; unit 28/28; test:db 9/9; test:routes 2/2; H5 spec 14/14;
+- full browser 101/101 with the roles still in the seed (test:db failing);
+- on the final tree, full browser 100/101. The one failure is the known intermittent H2-B hang (`tests/h2-b.spec.js:47`, logged at H4 acceptance and owned by the follow-up). An isolated repeat failed 1 time in 5. Client code is unchanged since 2ecf87e, and the test was not changed;
+- H4 invariants 14/14 true.
+
+**Logged NOTEs:**
+- Create refuses a count ID that any tenant already uses (409 count-exists), because line IDs are global. This reveals only whether a given random UUID exists.
+- No API withdraws an assignment.
+- The H5 kit must run test:db on a freshly seeded database, because the H5 spec adds roles.
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed. Next: slice 3, the H4 carry-overs (decisions 1 and 6, S4 tests, N6 lock).
