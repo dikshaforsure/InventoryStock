@@ -86,3 +86,5 @@ H4 slice 2 committed at e9e2aef on h4 (setup, assignment, My Counts; announcemen
 H4 slice 3 committed at b43ff66 on h4 (count sheet, reasons, discrepancies, readiness). Developmental: unit 24/24, test:db 6/6, full browser 78/78. Next: slice 4.
 
 H4 slice 4 committed at bbdd7f7 on h4 (sheet navigation restore, reason in drafts as checkpoint schema 4). Developmental: unit 28/28, test:db 6/6, full browser 80/80. Next: slice 5.
+
+H4 slice 5 committed at 24f6cf0 on h4 (Submit, Return, Approve with receipts and lost-reply recovery). Developmental: unit 28/28, test:db 6/6, full browser 83/83. Next: slice 6.
