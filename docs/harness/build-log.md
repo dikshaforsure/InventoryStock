@@ -931,3 +931,33 @@ Candidate **1bbecad8ece67d1a5cb1f223829f61593b89313c** on h4-s1-followup. Its co
 **Kit.** work/h4-qual/RUN-H4-QUALIFICATION.cmd now targets 1bbecad. preflight-h4.ps1 passed 27 of 27 (work/h4-qual/preflight-1bbecad.log). The review brief is work/h4-qual/INDEPENDENT-REVIEW-BRIEF-H4-1bbecad.md.
 
 Scratch diagnostics were never committed and are deleted from work/h3. Not done: the owner's kit run, independent review, owner acceptance. Nothing pushed or deployed.
+
+### H5-01 slice 5, 893dbdc: sign-out, account and tenant switching, and D-05 discard (decisions 4 and 5)
+
+**Product.**
+- **Scope fence (server).** A page names the account scope it adopted, `[tenant, user]`, on every later `/api` request (`x-spectov-scope`). A request whose scope differs from the presented session is refused with 401 before any route runs. A request without the header (a first load) is unchanged. A page left open from another account or tenant therefore reaches nothing under the new one (I-H5-3).
+- **Client session (`client/session.tsx`).**
+  - The item, review, paused and count views adopt the scope after their lease begins. A second scope in the same page locks the work.
+  - Sign-out locks the page at once, keeps local work on the device (D-05 a), and stays recorded on the device until the server answers 200 or 401, so a lost reply is sent again with the same command ID from the signed-out page or the next load.
+  - Every page of the same scope ends on sign-out (BroadcastChannel): it locks and is replaced by the signed-out page, so Back shows nothing of it.
+  - The signed-out page reads no account data.
+- **D-05 discard.** "Discard work saved on this device" opens a confirmation ("Discard permanently" / "Keep my work"). Discarding first passes the current recovery checks and checkpoint ownership, then removes the item's heads, revision slots and claims on this device only. Nothing on the server is deleted.
+- The count sheet locks on pagehide and freeze, like the item editor.
+
+**Found and fixed during the slice** (the first full run had 50 failures, all in H2 and H3 tests, none of which were changed):
+- H2-D clicks the first `button[type=button]` on the page. With the Sign out button rendered first, it signed out the shared `counter` fixture session, and every later test using it failed. The session controls are now rendered after the page content.
+- H2-C wraps `fetch` and matches on its input string. The first scope wrapper rebuilt the input as a Request. It now passes the caller's input unchanged and adds the header through `init` only.
+
+**Tests.**
+- API: a request naming another tenant's or account's scope is refused with no effect; the matching scope and no header are admitted.
+- Edge (`tests/h5-01.spec.js`, 4 new): sign-out locks the page, keeps local work and Back shows nothing of it; a second tab of the same scope ends; a lost sign-out reply is sent again and settles once; switching account in the same browser opens nothing of the earlier account; discard asks for confirmation, keeps work on "Keep my work" and removes only this device's copy on "Discard permanently".
+- Mutation checks: removing the server fence fails the API test (the Edge switching test still passes, because the client's recovery checks also refuse; both layers stay); removing the broadcast, the pending-retry and the discard ownership check each fail their test.
+
+**Developmental evidence on Windows** (Edge, one worker, retries 0, short output path):
+- build 0; unit 30/30; test:routes 2/2; test:db 9/9 on a freshly seeded database;
+- full browser suite 115/115 on a freshly seeded database, 0 skipped, unexpected or flaky;
+- H4 invariants 14/14 true; snapshots 9/9 intact; no H1 to H4 fixture session ended during the run.
+
+The H4 follow-up decisions recorded above (H2-B test-launch fix, the 30-second limit, H2-E:45 as a known limitation, the kit reporting rule) apply to the H5 kit as well. h5 does not yet contain 1bbecad; it is rebased onto the follow-up once the owner accepts it.
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed.
