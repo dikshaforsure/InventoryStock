@@ -678,3 +678,39 @@ Developmental evidence on Windows, from the same dev cluster on 127.0.0.1:55461 
 The kit launcher now targets 188c642. The kit asserts no test:db count, so no count change was needed.
 
 Not run: the qualification kit at 188c642, the physical step, and a fresh independent review. 35dec4c's qualification and review do not cover 188c642. S2 to S4 and the NOTEs remain logged. Nothing pushed or deployed.
+
+### Qualification and independent review of 188c642; S1 completion at 2ecf87e62001e1ef0b5d2ff83123936b110a0169
+
+The owner ran RUN-H4-QUALIFICATION.cmd at 188c642.
+- Automated run work/h4-qual/run-1796381995: complete. Every gate exited 0 except the two migration refusals that are expected to fail. Playwright 1, 39, 7, 7 and 87, with 0 skipped, unexpected or flaky. test:db 8. Invariants 9 and 14 true. 74 of 74 proof hashes OK.
+- Physical run work/h302-qual/physical-1796382502: complete. The log is bound to 188c642 and matches physical.sha256 (A6A55470…). The stage sequence is identical to the 35dec4c pass.
+
+A fresh read-only reviewer then reviewed 188c642: work/h4-qual/INDEPENDENT-REVIEW-188c642.md (SHA-256 2eb541b01cacf6b74924afb73013ead439f5c48cf346e46273dc8d89a11492f3). Disposition: PASS, with no BLOCKING finding. It found two SHOULD-FIX items:
+- S-A: S1 was not complete. TRUNCATE skips row triggers, including through CASCADE.
+- S-B: a regression introduced by 188c642. Row BEFORE INSERT triggers fire before ON CONFLICT is decided, so re-running the 006 backfill or the seed upserts aborts once any count is approved.
+
+It also logged 6 NOTEs.
+
+This writer reproduced both findings with real runs on a fresh dev cluster:
+- On 188c642's triggers, TRUNCATE stocktake_item CASCADE emptied an approved count's lines.
+- The new test failed there with "An approved count is immutable".
+
+The old dev cluster pg-h4-s0 would not start because its pg_notify directory was missing. It was left in place, and a new disposable cluster pg-h4-s9 was created on the same port.
+
+Fixed at 2ecf87e. Only db/008-lifecycle.sql and tests/h4-schema.test.mjs changed.
+- Statement triggers refuse TRUNCATE on shared_count, shared_row, stocktake_item, record_event, count_conflict and conflict_observation while any approved count exists.
+- The row guards let through an insert of a row that already exists, which ON CONFLICT or the primary key then decides, and an update that changes nothing.
+
+Developmental evidence on Windows:
+- Build: exit 0.
+- Unit tests: 28 of 28.
+- test:db: 9 of 9.
+- Full Edge suite: 87 of 87, with 0 skipped, unexpected or flaky.
+- Invariants: 9 and 14 true.
+- SPEC and PLAN hashes unchanged.
+
+The kit launcher now targets 2ecf87e.
+
+Still writable on an approved count, as logged in the review NOTEs: count_assignment, count_reviewer and count_change. A line shared across tenants freezes for every tenant once one tenant approves its count.
+
+Not run at 2ecf87e: the kit, the physical step and a fresh independent review. Nothing pushed or deployed.
