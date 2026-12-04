@@ -739,3 +739,19 @@ The reviewer logged 7 NOTEs.
 N-1: during this run, the working tree of main in E:/SpectoV changed. .gitignore, README.md and docs/harness/build-log.md have real uncommitted edits (136 insertions), with file times 17:10 to 17:15 IST. The untracked spectov-file-tree.txt is from 12:04. This writer made none of these changes and left them untouched. The candidate is unaffected: identity and manifests matched before and after the run. The kit records the primary status before and after the run, but does not compare them.
 
 Not done: owner decision on S-1, and owner acceptance. Nothing pushed or deployed.
+
+### H4 accepted at 2ecf87e; follow-up branch h4-s1-followup
+
+Work after the 2ecf87e review, before the owner accepted H4:
+- **S-1 fix**, committed as b140646 on the new branch h4-s1-followup, so h4 stays at the accepted 2ecf87e.
+  - db/008 now locks the existing row (FOR KEY SHARE) before letting an insert through.
+  - Updates that change nothing are compared as stored text, which closes the reviewer's jsonb NOTE.
+  - Developmental results: test:db 12 of 12. The two race tests use two real sessions and wait until session A is blocked on a lock. On 2ecf87e both races really insert ("inserted"), and the jsonb update passes; all three fail there.
+  - Build exit 0, unit 28 of 28, invariants 9 and 14 true.
+- **Full Edge suite at b140646:** 86 of 87 on the first run, then 87 of 87.
+- **The one failure was H2-B** (tests/h2-b.spec.js:47), a test timeout with no assertion location.
+  - Isolated repeats, 10 each: H4 code with the b140646 triggers failed 1; H4 code with the 2ecf87e triggers failed 2; the base 3adb086 (scratch export, its own build) failed 0.
+  - Passing runs take about as long at the base as with H4 code (6 to 19 seconds). The failures are full hangs.
+  - Conclusion: the hang comes with H4 client code, not with the database triggers. The cause is not found. An instrumented diagnostic copy of the test was being run when the owner accepted H4. It is a scratch file, not committed.
+
+The owner accepted H4 at 2ecf87e with both items to be solved independently; see decisions.md. The follow-up brief is work/H4-followup-handoff.md.

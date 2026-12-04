@@ -121,3 +121,19 @@ On December 4, 2026 the project owner replied "approved as recommended" to the H
 9. Severity: BLOCKING is a broken invariant, data loss, duplicate effect, access bypass or failed mandatory gate. Everything else is logged.
 
 SPEC.md and PLAN.md remain byte-for-byte unchanged. Push, deployment, destructive database operations and spec changes need separate authorization.
+
+## H4 owner acceptance (December 4, 2026)
+
+The project owner wrote: "okay, approve H4 with this fix noted to get solved independently later".
+
+H4 (H4-01 and H4-02) is accepted at **2ecf87e62001e1ef0b5d2ff83123936b110a0169** on branch h4. That is the last candidate with both a completed qualification and an independent review:
+- automated run work/h4-qual/run-1796384346;
+- physical run work/h302-qual/physical-1796384922;
+- review work/h4-qual/INDEPENDENT-REVIEW-2ecf87e.md, disposition PASS.
+
+Logged for an independent follow-up, not resolved by this acceptance:
+1. **S-1 (2ecf87e review).** The existing-row pass-through in db/008 checks the row without locking it. Two concurrent direct-SQL sessions can add a line to an approved count. No application path can do this. A fix exists on branch h4-s1-followup at b1406463c52527c26ed498bb2ce598f4354b40e8, which is developmental only: not qualified and not reviewed.
+2. **H2-B intermittent hang.** The H2-B browser test (tests/h2-b.spec.js:47) hangs to its 30-second timeout about 1 time in 7 with H4 client code. Results with H4 code: 3 failures in 20 isolated repeats, plus 1 failure in 87 in one full run. At the H4 base 3adb086 it passed 10 of 10. Every kit run of H4 passed it, and the cause is not yet found. A failure in a future kit run fails that run's mandatory gate.
+3. The other open H4 items: S2 (a submitter can also approve the same count, decision 4 as written), S3 (focus in the reason field not restored), S4 (conflict blockers tested only at unit level), and the review NOTEs.
+
+H3 remains accepted by owner exception, LATER CHECK REQUIRED. H5 may start from 2ecf87e. Nothing has been pushed or deployed.

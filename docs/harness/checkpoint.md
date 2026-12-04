@@ -104,3 +104,5 @@ S1 fixed at 188c642 (008 immutability triggers; developmental: test:db 8/8, full
 188c642 qualified (run-1796381995, physical-1796382502); its review PASS with S-A and S-B, both fixed at 2ecf87e (developmental: test:db 9/9, full 87/87). Kit retargeted to 2ecf87e. Next: owner runs the kit, then a fresh review, then owner acceptance.
 
 2ecf87e qualified (run-1796384346, physical-1796384922) and its review PASS; one SHOULD-FIX S-1 (unlocked existing-row pass-through, concurrent direct SQL only) and N-1 (uncommitted edits on main in E:/SpectoV, not by this writer). Next: owner decides on S-1, then acceptance.
+
+H4 ACCEPTED by owner at 2ecf87e (see decisions). Follow-up (independent chat): S-1 fix on h4-s1-followup b140646 needs qualification and review; H2-B intermittent hang with H4 client code needs root cause. H5 may start from 2ecf87e in a new worktree.
