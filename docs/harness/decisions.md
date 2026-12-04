@@ -181,3 +181,23 @@ In the H4 follow-up chat the project owner decided:
 5. **After the kit, a separately launched read-only independent review.** No push or deployment. The owner's priority is completing H4's actual functionality.
 
 H4 stays accepted at 2ecf87e on branch h4. The follow-up candidate (S-1 and the H2-B test fix) needs qualification, review and owner acceptance.
+
+## H4 follow-up owner acceptance (December 5, 2026)
+
+The project owner wrote: "As project owner, I accept the H4 follow-up candidate `1bbecad` with SF-1 formally recorded as a known, non-blocking limitation for future remediation."
+
+1. **Accepted:** the H4 follow-up at **1bbecad8ece67d1a5cb1f223829f61593b89313c**. It contains S-1 (b140646) and the H2-B test-launch fix (1bbecad).
+   - Qualification: automated run work/h4-qual/run-1796409944 and physical rerun work/h302-qual/physical-1796410875, both complete.
+   - Review: independent read-only review work/h4-qual/INDEPENDENT-REVIEW-1bbecad.md, **PASS** with no BLOCKING finding.
+2. **SF-1 is deferred** as a known, non-blocking database-hardening issue. It is not to be fixed now, and completed H4 work is not reopened for it.
+   - The approved-count guards in db/008-lifecycle.sql read the count's status without locking the shared_count row.
+   - A direct-SQL insert that races the count's approval can therefore still land in the approved count.
+   - Normal application writes stay protected, because they serialize through the count row lock (server/counts.ts and server/recordings.ts).
+   - It predates the follow-up.
+3. **Integration, local only.** The accepted baseline and the follow-up history are preserved.
+   - Local annotated tags: h4-accepted-2ecf87e (2ecf87e) and h4-followup-accepted-1bbecad (1bbecad).
+   - Branch h4 was fast-forwarded from 2ecf87e to 1bbecad, after these checks: 2ecf87e is an ancestor of 1bbecad, the history is linear, work/h3 is clean, and h4 is not checked out in any worktree. The update was atomic and conditional on h4 still being at 2ecf87e.
+   - Branch h4-s1-followup is kept. Branch h5 is unchanged; it still starts from 2ecf87e and does not yet contain the follow-up.
+4. **Priority:** continue H5 and prepare the hackathon demonstration.
+
+No push or deployment. SPEC.md and PLAN.md are unchanged. H3 remains accepted by owner exception, LATER CHECK REQUIRED.

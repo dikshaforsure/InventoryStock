@@ -124,3 +124,5 @@ H4 follow-up candidate 1bbecad (h4-s1-followup: S-1 and the H2-B test fix) passe
 H5-01 slice 5 committed at 893dbdc (sign-out, account and tenant switching with a server scope fence, D-05 discard; full 115/115; H4 invariants true). Next: slice 6 (the H5 browser suite B1 to B10).
 
 H4 follow-up candidate 1bbecad is qualified (automated run-1796409944; physical rerun physical-1796410875) and independently reviewed (INDEPENDENT-REVIEW-1bbecad.md: PASS). Next: owner acceptance of the follow-up, and the owner's decision on SF-1 (an approval race that predates this candidate). h4 stays at 2ecf87e.
+
+H4 follow-up accepted by the owner at 1bbecad (December 5, 2026). SF-1 is deferred as a direct-SQL database-hardening issue. h4 is fast-forwarded locally to 1bbecad, and the tags h4-accepted-2ecf87e and h4-followup-accepted-1bbecad mark both accepted points. h5 is still based on 2ecf87e. Next: H5 and the hackathon demonstration. No push or deployment.
