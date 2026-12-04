@@ -807,3 +807,22 @@ The first run had 4 test-design failures and no product failures:
 - The H5 kit must run test:db on a freshly seeded database, because the H5 spec adds roles.
 
 Not run: kit, physical step, independent review. Nothing pushed or deployed. Next: slice 3, the H4 carry-overs (decisions 1 and 6, S4 tests, N6 lock).
+
+### H5-01 slice 3, 251941b: separation of duties, role-row locks and S4 API tests
+
+**Product.**
+- **Decision 1 (H4 S2).** Return and Approve now need a delegated Reviewer who recorded nothing in the count, was never assigned to any of its lines (active or withdrawn) and never submitted it.
+- **H4 N6.** Count commands lock the role rows they rest on FOR SHARE until commit, so a role change committing meanwhile is waited for and then seen. Reads do not lock.
+
+**Tests.**
+- Unit: the decision 1 role table. The H4 unit tests are unchanged.
+- A6: an assigned non-recorder and the submitter, both delegated Reviewers, are refused Return and Approve, including with a grant taken before a withdrawal. An independent Reviewer approves.
+- A8 and N6: a Coordinator role disabled while a create is being decided is honoured at commit. With the lock disabled, this test fails.
+- H4 S4: an open conflict blocks Submit. A resolved winner without a reason then blocks as unexplained until it is recorded again with a reason.
+- Decision 6 evidence (next paragraph).
+
+**Decision 6 needs the owner again.** The only line shared by two tenants is the legacy H1 fixture line `fixture-item` (north and south "Equipment room"). App-created lines are named `<count UUID>/<catalog id>` and are never shared. The approved-count guards on per-tenant data (`shared_row`, `record_event`, `count_conflict`) are already tenant-scoped. The cross-tenant part is the freeze of the global `stocktake_item` row (name and shelf), which tenant A's approved report reads and which no application path writes. A new test builds a shared line and shows that after one tenant approves, the other still reads and records on that line. Only a direct SQL change to the line's name or shelf is refused, for both tenants. "Scoping the guard by tenant", as approved, is not possible without per-tenant line data, so the decision is not implemented and goes back to the owner.
+
+**Developmental evidence on Windows** (Edge 158, one worker, retries 0, short output path): build 0; unit 29/29; test:db 9/9; test:routes 2/2; H5 spec 18/18; full browser 105/105, with 0 skipped, unexpected or flaky; H4 invariants 14/14 true.
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed.

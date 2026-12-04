@@ -112,3 +112,5 @@ H4 ACCEPTED by owner at 2ecf87e (see decisions). Follow-up (independent chat): S
 H5 decisions 1 to 9 approved (see decisions). Writer: Claude. Branch h5 in work/h5 from accepted H4 2ecf87e. Slices 0 and 1 committed at ae619ca and cca5a83 (developmental: full 93/93). Next: H5-01 slice 2 (API matrix). No push or deployment.
 
 H5-01 slice 2 committed at c922cd3 (API matrix A2-A14, cross-origin guard). Developmental: H5 spec 14/14; full 101/101, and 100/101 with only the known H2-B hang. Slice 1's test:db record is corrected in the build log. Next: slice 3.
+
+H5-01 slice 3 committed at 251941b (decision 1, N6 lock, S4 tests; full 105/105). Decision 6 returned to the owner (see build log). Next: slice 4 (delegation management), after the owner's answer on decision 6.
