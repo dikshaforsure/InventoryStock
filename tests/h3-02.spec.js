@@ -1272,3 +1272,66 @@ test('H3-02 audit F5: the user\'s own confirmed recording does not block the nex
   await expect(page.getByRole('button', { name: 'Record Count', exact: true })).toBeEnabled();
   await context.close();
 });
+
+test('H3-02 review d87deef: editing an opened stale synced draft keeps the comparison', async ({ browser, playwright }) => {
+  const contextA = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const a = await contextA.newPage();
+  await a.goto('/');
+  await units(a, '5');
+  await saveDraft(a);
+  await a.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(a.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  await contextA.close();
+  const contextB = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const b = await contextB.newPage();
+  await b.goto('/');
+  await b.getByRole('button', { name: 'Find drafts' }).click();
+  await b.getByRole('button', { name: /Open synced draft/ }).first().click();
+  await expect(b.getByLabel('Loose units', { exact: true })).toHaveValue('5');
+  const revision = await advanceElsewhere(playwright, 9);
+  const record = b.getByRole('button', { name: 'Record Count', exact: true });
+  await record.click();
+  const review = b.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText(`The open draft from revision ${revision - 1}: 5 units`);
+  await b.getByLabel('Loose units', { exact: true }).fill('8');
+  await expect(review).toContainText('Your unsaved input: 8 units');
+  await expect(record).toBeDisabled();
+  expect(await commandsOf(b)).toEqual([]);
+  await review.getByRole('button', { name: `Continue my unsaved input at revision ${revision}` }).click();
+  await expect(b.getByLabel('Loose units', { exact: true })).toHaveValue('8');
+  await expect(record).toBeEnabled();
+  await contextB.close();
+});
+
+test('H3-02 review d87deef: a resend from an older Reviewer list keeps a known expiry', async ({ browser, playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 171));
+  await record(other, command(await grantFor(other), base, 172));
+  const open = await openConflict();
+  await delegate('fixture-reviewer');
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Conflict review', level: 1 })).toBeVisible();
+  await expect.poll(() => page.evaluate(async () =>
+    (await indexedDB.databases()).find(d => d.name === 'spectov-checkpoints')?.version)).toBe(2);
+  const reviewKey = JSON.stringify([JSON.stringify(['north', 'fixture-reviewer']), 'review']);
+  const slot = [reviewKey, ['resolution', open.id, open.version]];
+  const signature = 'f'.repeat(64);
+  const entry = { conflictId: open.id, disposition: 'unknown',
+    command: { operationId: signature + '.' + randomUUID(), grant: { issued: 1, signature }, version: open.version, selected: open.events[0] } };
+  await putRecord(page, 'heads', slot, entry);
+  await page.reload();
+  const send = page.getByRole('button', { name: 'Send resolution' });
+  await expect(send).toBeEnabled();
+  // Another tab learns the expiry after this list was rendered.
+  await putRecord(page, 'heads', slot, { ...entry, disposition: 'expired-unconfirmed' });
+  await page.route('**/api/conflicts/*/resolve', route => route.abort(), { times: 1 });
+  await send.click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toContainText('Check its outcome');
+  const kept = (await stored(page)).filter(e => JSON.stringify(e.key).includes('"resolution"'));
+  expect(kept.map(e => e.value.disposition)).toEqual(['expired-unconfirmed']);
+  await context.close();
+  await Promise.all([a.dispose(), other.dispose()]);
+});

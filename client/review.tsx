@@ -93,6 +93,7 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
     if (response.status === 401) { lockWork(); return; }
     if (response.status === 403) {
       // Refused before any receipt lookup: says nothing about whether it was resolved.
+      setResolutions(await listResolutions(key));
       setMessage('You are not authorized to send this now. Its outcome is unchanged.');
       return;
     }

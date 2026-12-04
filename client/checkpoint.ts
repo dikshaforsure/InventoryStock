@@ -375,7 +375,9 @@ export async function markRecord(key: string, view: CheckpointView, token: strin
       try {
         requireLease();
         if(!old.result || JSON.stringify(old.result.command)!==JSON.stringify(command)) throw new StaleCheckpointError();
-        if(!['recorded','contested'].includes(old.result.disposition)) store.put({command,disposition},keyForCommand);
+        const kept=['recorded','contested'].includes(old.result.disposition) ||
+          old.result.disposition==='expired-unconfirmed' && disposition==='unknown';
+        if(!kept) store.put({command,disposition},keyForCommand);
       } catch {abortPending(tx);}
     };
   });
@@ -476,6 +478,8 @@ export async function markResolution(key:string,view:CheckpointView|undefined,to
     if(!isResolutionEntry(stored) || JSON.stringify(stored.command)!==JSON.stringify(entry.command)) throw new StaleCheckpointError();
     // A settled server answer is final. Later lookups cannot downgrade it.
     if(settledResolution.includes(stored.disposition)) return stored;
+    // A tab with an older list must not weaken a known expiry back to unknown before resending.
+    if(stored.disposition==='expired-unconfirmed' && disposition==='unknown') return stored;
     const next={...stored,disposition};
     tx.objectStore(storeName).put(next,slot);
     return next;

@@ -359,7 +359,8 @@ function Editor({ item, entry, token, onRevision }: {
   function change<K extends 'mode' | 'cartons' | 'loose'>(field: K, value: Draft[K]) {
     try { requireLease(); } catch { return; }
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
-    if (!dirty.current) { dirty.current = true; inputRevision.current = item.revision; }
+    // Editing input that is already stale keeps its revision: only an explicit Continue moves it on.
+    if (!dirty.current) { dirty.current = true; if (!staleInput) inputRevision.current = item.revision; }
     edit.current += 1;
     inputEpoch.current += 1;
     setStatus('');
