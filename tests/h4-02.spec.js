@@ -379,8 +379,12 @@ test('H4-02 decision 6: recovery after restart targets the selected item and sta
     expect(exchanged.status).toBe(200);
     const { recoveryKey, ...item } = await exchanged.json();
     expect(item.id).toBe(selected);
+    expect(item).not.toHaveProperty('count');
     const recovered = { ...enrolled, 'x-spectov-recovery-key': recoveryKey };
-    expect((await call(one, '/api/item?itemId=' + encodeURIComponent(selected), recovered)).status).toBe(200);
+    const reopened = await call(one, '/api/item?itemId=' + encodeURIComponent(selected), recovered);
+    expect(reopened.status).toBe(200);
+    // A recovery session receives no count-level state (status, return reason).
+    expect(await reopened.json()).not.toHaveProperty('count');
     // The recovered session reaches only its one verified item, and no count-level read.
     expect((await call(one, '/api/item?itemId=' + encodeURIComponent(countId + '/north-balls'), recovered)).status).toBe(404);
     expect((await call(one, '/api/paused?itemId=' + encodeURIComponent(selected), recovered)).status).toBe(403);
@@ -394,4 +398,39 @@ test('H4-02 decision 6: recovery after restart targets the selected item and sta
     for (const server of servers) await new Promise(resolve => server.close(resolve));
     await pool.end();
   }
+});
+
+// Slice 7 self-audit: a late reply for a screen that was replaced never overwrites the newer one (I2).
+test('H4-02 I2: a late count sheet reply never overwrites the sheet shown after it', async ({ browser, playwright }) => {
+  const first = await readyCount(playwright);
+  const second = await readyCount(playwright);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('h4counter') });
+  const page = await context.newPage();
+  let release;
+  const released = new Promise(resolve => { release = resolve; });
+  let held;
+  const heldRequest = new Promise(resolve => { held = resolve; });
+  await page.route(`**/api/counts/${first.countId}`, async route => {
+    const response = await route.fetch();
+    held();
+    await released;
+    await route.fulfill({ response });
+  });
+  await page.goto('/#/counts/' + first.countId);
+  await heldRequest;
+  await page.evaluate(id => { location.hash = '#/counts/' + id; }, second.countId);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(second.name);
+  // The older reply arrives now; the sheet keeps showing the newer count.
+  const late = page.waitForResponse(response => response.url().endsWith('/api/counts/' + first.countId));
+  release();
+  await late;
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(second.name);
+  await expect(review(page).getByRole('button', { name: 'Submit count' })).toBeEnabled();
+  // The view saved for the newer count belongs to it, not to the count shown before (I8).
+  await page.getByLabel('Show').selectOption('discrepancies');
+  const saved = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage)
+    .filter(key => key.startsWith('spectov-h4-sheet:')).map(key => [key, JSON.parse(localStorage.getItem(key))])));
+  expect(saved).toEqual({ ['spectov-h4-sheet:' + JSON.stringify([JSON.stringify(['north', 'h4-counter']), second.countId])]:
+    { schemaVersion: 1, countId: second.countId, filter: 'discrepancies', sort: 'shelf', anchor: null } });
+  await context.close();
 });

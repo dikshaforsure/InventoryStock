@@ -51,6 +51,14 @@ async function readJson(url: string) {
   return response.json();
 }
 
+// I2: only the newest load of an effect may update the screen. A reply that arrives after the effect was
+// replaced (a newer reload, another count) is dropped, so older data never overwrites newer data.
+function loadLatest<T>(url: string, apply: (value: T) => void, fail: (cause: unknown) => void) {
+  let live = true;
+  readJson(url).then(value => { if (live) apply(value); }, cause => { if (live) fail(cause); });
+  return () => { live = false; };
+}
+
 export function CountsApp() {
   const [hash, setHash] = useState(location.hash);
   const [home, setHome] = useState<Home>();
@@ -169,10 +177,11 @@ export function CountsApp() {
       const countId = crypto.randomUUID();
       start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
     }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
-    {current.view === 'report' && <Report countId={current.countId} />}
-    {current.view === 'sheet' && <Sheet countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
+    {current.view === 'report' && <Report key={current.countId} countId={current.countId} />}
+    {/* One instance per count, so no state or pending load carries from one count to another. */}
+    {current.view === 'sheet' && <Sheet key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
       act={(label, kind, details) => start(label, current.countId, `/api/counts/${encodeURIComponent(current.countId)}/${kind}`, details)} />}
-    {current.view === 'assign' && <Assign countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
+    {current.view === 'assign' && <Assign key={current.countId} countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
       assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
   </main></div>;
 }
@@ -195,7 +204,7 @@ function Setup({ busy, create }: { busy: boolean; create: (name: string, items: 
   const [name, setName] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [failure, setFailure] = useState('');
-  useEffect(() => { readJson('/api/setup').then(value => setCatalog(value.catalog)).catch(() => setFailure('The catalog is unavailable.')); }, []);
+  useEffect(() => loadLatest<{ catalog: CatalogEntry[] }>('/api/setup', value => setCatalog(value.catalog), () => setFailure('The catalog is unavailable.')), []);
   if (failure) return <p role="alert">{failure}</p>;
   if (!catalog) return <p role="status">Loading catalog…</p>;
   const valid = name.trim() !== '' && chosen.length > 0;
@@ -217,7 +226,7 @@ function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: b
   const [chosen, setChosen] = useState<string[]>([]);
   // Reload after every settled command so the table shows what the server committed.
   useEffect(() => {
-    readJson('/api/counts/' + encodeURIComponent(countId)).then(setDetail).catch(() => setFailure('This count is unavailable to you.'));
+    return loadLatest('/api/counts/' + encodeURIComponent(countId), setDetail, () => setFailure('This count is unavailable to you.'));
   }, [countId, reloadKey]);
   if (failure) return <p role="alert">{failure}</p>;
   if (!detail) return <p role="status">Loading count…</p>;
@@ -277,7 +286,7 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
     return next;
   });
   useEffect(() => {
-    readJson('/api/counts/' + encodeURIComponent(countId)).then(setDetail).catch(() => setFailure('This count is unavailable to you.'));
+    return loadLatest('/api/counts/' + encodeURIComponent(countId), setDetail, () => setFailure('This count is unavailable to you.'));
   }, [countId, reloadKey]);
   // Return to the anchored line once, or explain why it cannot be shown.
   const [anchored, setAnchored] = useState(false);
@@ -345,7 +354,7 @@ function Report({ countId }: { countId: string }) {
   const [report, setReport] = useState<FinalReport>();
   const [failure, setFailure] = useState('');
   useEffect(() => {
-    readJson('/api/counts/' + encodeURIComponent(countId) + '/report').then(setReport).catch(cause =>
+    return loadLatest('/api/counts/' + encodeURIComponent(countId) + '/report', setReport, cause =>
       setFailure((cause as { status?: number }).status === 409 ? 'This count is not approved yet, so it has no final report.' : 'This report is unavailable to you.'));
   }, [countId]);
   if (failure) return <p role="alert">{failure}</p>;

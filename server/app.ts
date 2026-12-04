@@ -103,7 +103,8 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
   function itemResponse(row: RecoveryItem & { count?: CountState | null }, request: Request, principal: Principal) {
     const { tenantId, userId, authenticatedAt: issued } = principal;
     const { count, ...item } = row;
-    return { ...item, ...(count ? { count: countView(count, issued) } : {}), scope: JSON.stringify([tenantId, userId]),
+    // A recovery principal is limited to its one verified item and receives no count-level state (I6).
+    return { ...item, ...(count && !principal.recoveryItem ? { count: countView(count, issued) } : {}), scope: JSON.stringify([tenantId, userId]),
       lease: { issued, serverNow: Date.now(), expires: issued + 86_400_000,
         qualified: qualifiedProfile(request, principal) } };
   }
@@ -177,7 +178,8 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       response.sendStatus(403);
       return;
     }
-    response.json({ ...itemResponse(item, request, principal), recoveryKey });
+    // The exchange starts a recovery session limited to this item: no count-level state (I6).
+    response.json({ ...itemResponse({ ...item, count: null }, request, principal), recoveryKey });
   });
 
   app.post('/api/recovery-validation', async (request, response) => {

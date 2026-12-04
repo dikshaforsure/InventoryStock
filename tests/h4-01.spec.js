@@ -166,14 +166,27 @@ test('H4-01 AC-08/AC-09: setup commands are authorized at commit, deduplicated a
   expect(await post(coordinator, `/api/counts/${body.countId}/assignments`, late)).toEqual({ status: 410, body: { disposition: 'expired', operationId: late.operationId } });
   expect(await effects(body.countId)).toEqual({ counts: 1, rows: 2, assignments: 0, receipts: 1 });
 
-  // Once the count is submitted, assignment is refused with a durable receipt that replays.
-  await db.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE tenant_id='north' AND count_id=$1`, [body.countId]);
+  // Once the count is submitted, assignment is refused with a durable receipt that replays. The count is
+  // submitted through the real commands (assign, record both lines, Submit) so its audit stays complete.
+  const bibs = body.countId + '/north-bibs';
+  const both = [line, bibs].map(itemId => ({ itemId, userId: 'h4-counter' }));
+  expect((await post(coordinator, `/api/counts/${body.countId}/assignments`, await assignBody(coordinator, body.countId, both))).status).toBe(200);
+  for (const [itemId, loose] of [[line, '30'], [bibs, '10']]) {
+    const { revision } = (await json(await counter.get('/api/item?itemId=' + encodeURIComponent(itemId)))).body;
+    const { grant: recordGrant } = (await json(await counter.get('/api/record-grant?itemId=' + encodeURIComponent(itemId)))).body;
+    expect((await post(counter, '/api/recordings', { itemId, baseRevision: revision, grant: recordGrant,
+      operationId: recordGrant.signature + '.' + randomUUID(), mode: 'units', cartons: '', loose })).body.disposition).toBe('recorded');
+  }
+  const submit = (await grant(counter, body.countId)).body.grant;
+  expect((await post(counter, `/api/counts/${body.countId}/submit`,
+    { revision: 1, grant: submit, operationId: submit.signature + '.' + randomUUID() })).body.disposition).toBe('submitted');
   const closed = await assignBody(coordinator, body.countId, [{ itemId: line, userId: 'h4-counter' }]);
   const refused = await post(coordinator, `/api/counts/${body.countId}/assignments`, closed);
   expect(refused).toEqual({ status: 409, body: expect.objectContaining({ disposition: 'closed', operationId: closed.operationId }) });
   expect(await post(coordinator, `/api/counts/${body.countId}/assignments`, closed)).toEqual(refused);
   expect((await json(await coordinator.get('/api/count-commands/' + closed.operationId))).body).toEqual(refused.body);
-  expect(await effects(body.countId)).toEqual({ counts: 1, rows: 2, assignments: 0, receipts: 2 });
+  // Create, Assign, Submit and the refused Assign: four receipts; the refused Assign added no assignment.
+  expect(await effects(body.countId)).toEqual({ counts: 1, rows: 2, assignments: 2, receipts: 4 });
   // Another actor cannot read the receipt; an unknown ID is reported as unknown.
   expect(await json(await counter.get('/api/count-commands/' + closed.operationId))).toEqual({ status: 404, body: { disposition: 'unknown' } });
   expect(await json(await coordinator.get('/api/count-commands/' + signature + '.' + randomUUID()))).toEqual({ status: 404, body: { disposition: 'unknown' } });
