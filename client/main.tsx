@@ -223,11 +223,20 @@ function Editor({ item, entry, token, onRevision }: {
   const looseInput = useRef<HTMLInputElement>(null);
   const focus = useRef<Focus | null>(initial?.focus ?? null);
   const edit = useRef(0);
+  // Increases on every input change and every replacement; never reset. An asynchronous operation
+  // may acknowledge or replace visible input only if the epoch it started with is still current.
+  const inputEpoch = useRef(0);
+  // The official revision at which the current unsaved input was started.
+  const inputRevision = useRef(item.revision);
+  const dirty = useRef(false);
 
   // D-02: the visible draft was saved against an earlier official revision.
   const staleHead = Boolean(local && local.itemVersion < item.revision);
   // Input typed since the last save or load. A review choice must never silently replace it.
   const unsaved = edit.current !== 0 && status !== 'Saved on this device';
+  // D-02 also covers unsaved input begun before the row changed, with or without a saved draft.
+  const staleInput = unsaved && inputRevision.current < item.revision;
+  const stale = staleHead || staleInput;
   const describeDraft = (d: Draft) => d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units';
   const editable = writable && !staleHead;
 
@@ -261,6 +270,7 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function continueReviewed(source: Draft | null) {
     if (!token || !writable) return;
+    const epoch = inputEpoch.current;
     setRecovering(true);
     setReviewStatus('');
     try {
@@ -274,11 +284,12 @@ function Editor({ item, entry, token, onRevision }: {
       setView(reviewed);
       setLostClaim(false);
       setParent(null);
-      showDraft(reviewed.head, true);
+      const replaced = replaceIfUnchanged(epoch, reviewed.head, true);
       setStaleDrafts([]);
       setShowEarlier(false);
-      setReviewStatus(source ? `Draft moved to revision ${item.revision}. Review it before recording.`
+      if (replaced) setReviewStatus(source ? `Draft moved to revision ${item.revision}. Review it before recording.`
         : `Started from the current official quantity. Earlier drafts remain on this device.`);
+      else setReviewStatus(`Continued as a draft at revision ${item.revision}. Your newer input is kept here and is not saved yet.`);
     } catch {
       setReviewStatus('Could not continue that draft. It is still saved on this device. If another tab changed this row, reload to compare again.');
     } finally {
@@ -336,7 +347,9 @@ function Editor({ item, entry, token, onRevision }: {
   function change<K extends 'mode' | 'cartons' | 'loose'>(field: K, value: Draft[K]) {
     try { requireLease(); } catch { return; }
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
+    if (!dirty.current) { dirty.current = true; inputRevision.current = item.revision; }
     edit.current += 1;
+    inputEpoch.current += 1;
     setStatus('');
     setRemoteStatus('');
     setDraft(current => ({ ...current, [field]: value }));
@@ -344,7 +357,7 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function save(independent = false) {
     if (!token || (!writable && !independent)) return;
-    const revision = edit.current;
+    const epoch = inputEpoch.current;
     setSaving(true);
     setStatus('');
     setRemoteStatus('');
@@ -357,9 +370,7 @@ function Editor({ item, entry, token, onRevision }: {
       setLocal(saved.head);
       setParent(null);
       const reachable = saved.head ? await isRecoverable(key, item, saved.head) : false;
-      if (revision === edit.current) {
-        setStatus(reachable ? 'Saved on this device' : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.');
-      }
+      acknowledgeSaved(epoch, reachable);
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);
       setStatus('Could not save on this device. Your inputs are still here.');
@@ -440,13 +451,35 @@ function Editor({ item, entry, token, onRevision }: {
     focus.current = checkpoint?.focus ?? null;
     setRestoreFocus(checkpoint?.focus);
     edit.current = 0;
+    inputEpoch.current += 1;
+    dirty.current = false;
+    inputRevision.current = item.revision;
     setStatus(savedOnDevice && checkpoint ? 'Saved on this device' : '');
     setRemoteStatus('');
     setChoices(undefined);
   }
 
+  // Replace visible input only if it has not changed since the operation began. Otherwise keep the
+  // newer input visibly unsaved; the stored draft stays available.
+  function replaceIfUnchanged(epoch: number, checkpoint: Checkpoint | undefined, savedOnDevice: boolean) {
+    if (epoch === inputEpoch.current) { showDraft(checkpoint, savedOnDevice); return true; }
+    setLocal(savedOnDevice ? checkpoint : undefined);
+    setStatus('');
+    setChoices(undefined);
+    setRecoveryStatus('Your newer input is kept here and is not saved yet.');
+    return false;
+  }
+  // Acknowledge a local save only for the exact input it saved.
+  function acknowledgeSaved(epoch: number, reachable: boolean) {
+    if (epoch !== inputEpoch.current) return;
+    dirty.current = false;
+    inputRevision.current = item.revision;
+    setStatus(reachable ? 'Saved on this device' : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.');
+  }
+
   async function takeOver() {
     if (!token || (edit.current !== 0 && status !== 'Saved on this device')) return;
+    const epoch = inputEpoch.current;
     setRecovering(true);
     setRecoveryStatus('');
     try {
@@ -457,7 +490,7 @@ function Editor({ item, entry, token, onRevision }: {
       setView(claimed);
       setLostClaim(false);
       setParent(null);
-      showDraft(claimed.head, true);
+      replaceIfUnchanged(epoch, claimed.head, true);
     } catch {
       setRecoveryStatus('Could not take ownership. Try again.');
     } finally {
@@ -467,6 +500,7 @@ function Editor({ item, entry, token, onRevision }: {
 
   async function openDraft(choice: DraftChoice, fromDevice: boolean) {
     if (!writable || !token) return;
+    const epoch = inputEpoch.current;
     setRecovering(true);
     setRecoveryStatus('');
     try {
@@ -484,11 +518,11 @@ function Editor({ item, entry, token, onRevision }: {
             throw new StaleCheckpointError();
           }
           setView(claimed);
-          showDraft(claimed.head, true);
+          replaceIfUnchanged(epoch, claimed.head, true);
         } else {
           const switched = await activateArchivedCheckpoint(key, view, token, item, choice);
           setView(switched);
-          showDraft(switched.head, true);
+          replaceIfUnchanged(epoch, switched.head, true);
         }
         setParent(null);
       } else {
@@ -498,7 +532,7 @@ function Editor({ item, entry, token, onRevision }: {
           throw new Error('Draft does not match');
         }
         await verifyCheckpoint(view, token);
-        showDraft(checkpoint, false);
+        replaceIfUnchanged(epoch, checkpoint, false);
         setParent(choice);
       }
     } catch {
@@ -544,12 +578,12 @@ function Editor({ item, entry, token, onRevision }: {
           <button type="button" aria-expanded={showEarlier} onClick={() => setShowEarlier(shown => !shown)}>
             {showEarlier ? 'Hide' : 'Show'} drafts from earlier revisions ({staleDrafts.length})</button>
         )}
-        {(staleHead || (!local && staleDrafts.length > 0) || (showEarlier && staleDrafts.length > 0)) && (
-          <section aria-label={staleHead || !local ? 'Changed since viewed' : 'Drafts from earlier revisions'}>
-            <p role="status">{staleHead || !local ? 'Changed since viewed. ' : ''}The official quantity is now {item.official_quantity ?? 'blank'} at
+        {(stale || (!local && staleDrafts.length > 0) || (showEarlier && staleDrafts.length > 0)) && (
+          <section aria-label={stale || !local ? 'Changed since viewed' : 'Drafts from earlier revisions'}>
+            <p role="status">{stale || !local ? 'Changed since viewed. ' : ''}The official quantity is now {item.official_quantity ?? 'blank'} at
               revision {item.revision}. Compare before recording.</p>
             <ul aria-label="Earlier drafts">
-              {staleHead && unsaved && <li>
+              {stale && unsaved && <li>
                 Your unsaved input: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
                 <button type="button" disabled={!writable || recovering || saving || syncing}
                   onClick={() => continueReviewed(draft)}>Continue my unsaved input at revision {item.revision}</button>
@@ -573,17 +607,17 @@ function Editor({ item, entry, token, onRevision }: {
         )}
         {reviewStatus && <p role="status" aria-label="Draft review">{reviewStatus}</p>}
         <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
-          stale={staleHead} onChanged={refreshItem}
+          stale={stale} onChanged={refreshItem}
           parent={parent} onConfirmed={confirmRecording}
-          headers={recoveryHeaders} read={receiveJson} onQueued={next=>{
+          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => inputEpoch.current} onQueued={(next, epoch)=>{
             setView(next);
             setLocal(next.head);
             setParent(null);
             setRemoteStatus('');
+            if (epoch !== inputEpoch.current) { setStatus(''); return; }
             setStatus('');
             void (next.head ? isRecoverable(key, item, next.head) : Promise.resolve(false)).catch(() => false)
-              .then(reachable => setStatus(reachable ? 'Saved on this device'
-                : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.'));
+              .then(reachable => acknowledgeSaved(epoch, reachable));
           }}/>
         {!writable && <p role="status">This draft is read-only in this tab.</p>}
         {!writable && token && (

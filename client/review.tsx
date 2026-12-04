@@ -97,6 +97,11 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
       if (outcome.operationId === entry.command.operationId)
         disposition = outcome.disposition === 'expired' ? 'expired-unconfirmed' : outcome.disposition;
     }
+    if (lookup && disposition === 'unknown') {
+      // No receipt yet: keep the previously known state, such as expired-unconfirmed.
+      setMessage('No receipt was found. The resolution outcome is still unknown.');
+      return;
+    }
     await markResolution(key, undefined, undefined, entry, disposition);
     setResolutions(await listResolutions(key));
     setMessage(disposition === 'resolved' ? 'Server confirmed the resolution.' : 'Resolution outcome: ' + disposition);

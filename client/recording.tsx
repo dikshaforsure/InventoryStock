@@ -13,7 +13,9 @@ type Props = {
   stale:boolean;
   headers:()=>Record<string,string>|undefined;
   read:(path:string)=>Promise<any>;
-  onQueued:(view:CheckpointView)=>void;
+  // The editor's input epoch; queue completion may acknowledge only the input it captured.
+  inputEpoch:()=>number;
+  onQueued:(view:CheckpointView,epoch:number)=>void;
   parent:CheckpointRef|null;
   onConfirmed:(command:PendingRecord, revision:number)=>Promise<void>;
   // The official row changed without advancing this draft. Reload it so the editor can compare.
@@ -29,7 +31,7 @@ type Conflict = {id:string;version:number;itemId:string;revision:number;quantity
 const settled=['recorded','contested','closed'];
 const settledResolution=['resolved','stale-conflict','payload-mismatch','closed'];
 
-export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,onQueued,parent,onConfirmed,onChanged}:Props) {
+export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,inputEpoch,onQueued,parent,onConfirmed,onChanged}:Props) {
   const [grant,setGrant]=useState<RecordGrant>();
   const [entries,setEntries]=useState<Awaited<ReturnType<typeof listRecords>>>([]);
   const [resolutions,setResolutions]=useState<ResolutionEntry[]>([]);
@@ -62,6 +64,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   const quantity=preview(draft.mode,draft.cartons,draft.loose,item.frozen_pack_size);
   async function queue(){
     if(!token || !writable || stale || !grant || quantity===null || quantity>2147483647)return;
+    const epoch=inputEpoch();
     // D-02: when online, compare with the shared row first. Offline, queue against the viewed revision.
     // The comparison is read-only: nothing is stored unless the command itself is queued.
     const seen=await read('/api/counts/'+encodeURIComponent(item.stocktake)+'/changes').catch(()=>undefined);
@@ -75,7 +78,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     const command:PendingRecord={operationId:grant.signature+'.'+crypto.randomUUID(),grant,itemId:item.id,
       baseRevision:item.revision,mode:draft.mode,cartons:draft.mode==='units'?'':draft.cartons,loose:draft.loose,reason:null};
     const updated=await enqueueRecord(storageKey,view,token,command,draft,parent);
-    onQueued(updated);
+    onQueued(updated,epoch);
     setEntries(await listRecords(storageKey));
     setMessage('Record Count queued on this device.');
   }
@@ -99,6 +102,10 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
         if(Number.isSafeInteger(outcome.revision)) revision=outcome.revision;
         if(outcome.conflict) contested=outcome.conflict;
       }
+    }
+    if(lookup && disposition==='unknown'){
+      // No receipt yet: the outcome stays as previously known.
+      setMessage('No receipt was found. The recording outcome is still unknown.');return;
     }
     await markRecord(storageKey,view,token,command,disposition);
     setEntries(await listRecords(storageKey));
@@ -156,6 +163,9 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
       const outcome=await response.json();
       if(outcome.operationId===entry.command.operationId)
         disposition=outcome.disposition==='expired'?'expired-unconfirmed':outcome.disposition;
+    }
+    if(lookup && disposition==='unknown'){
+      setMessage('No receipt was found. The resolution outcome is still unknown.');return;
     }
     await markResolution(storageKey,view,token,entry,disposition);
     setResolutions(await listResolutions(storageKey));

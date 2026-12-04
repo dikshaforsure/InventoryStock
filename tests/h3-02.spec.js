@@ -985,3 +985,121 @@ test('H3-02 N-g refreshing the review list clears a conflict that is no longer l
   await context.close();
   await Promise.all([a.dispose(), other.dispose(), resolver.dispose(), second.dispose()]);
 });
+
+// ---- One regression per defect class found in the 647ee3a review ----
+const scopeKey = JSON.stringify([JSON.stringify(['north', 'counter']), item]);
+const putRecord = (page, store, key, value) => page.evaluate(({ store, key, value }) => new Promise((resolve, reject) => {
+  const open = indexedDB.open('spectov-checkpoints', 2);
+  open.onerror = () => reject(open.error);
+  open.onupgradeneeded = () => open.transaction.abort();
+  open.onsuccess = () => {
+    const tx = open.result.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value, key);
+    tx.oncomplete = () => { open.result.close(); resolve(); };
+    tx.onabort = () => reject(tx.error);
+  };
+}), { store, key, value });
+
+test('H3-02 class A: queue completion never acknowledges input typed while it was pending', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '31');
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let reached = false;
+  await page.route('**/api/counts/*/changes*', async route => { reached = true; await gate; await route.continue(); });
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect.poll(() => reached).toBe(true);
+  await page.getByLabel('Loose units', { exact: true }).fill('99');
+  release();
+  await expect(status(page)).toHaveText('Record Count queued on this device.');
+  // The explicit command is 31; the visible 99 stays unsaved and is not acknowledged.
+  const command = (await stored(page)).find(entry => entry.value?.command)?.value.command;
+  expect(command.loose).toBe('31');
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('99');
+  await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('');
+  // Saving it explicitly keeps it, and a reload restores it.
+  await saveDraft(page);
+  await page.reload();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('99');
+  await context.close();
+});
+
+test('H3-02 class B: a newer draft in a nested archive slot also stops a continuation', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '5');
+  await saveDraft(page);
+  const revision = await advanceElsewhere(playwright, 9);
+  await page.reload();
+  const review = page.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toBeVisible();
+  const source = '70000000-0000-4000-8000-000000000007';
+  await putRecord(page, 'heads', [scopeKey, [source, 4]], { schemaVersion: 1, itemId: item, itemVersion: revision + 5,
+    source, generation: 4, parent: null, mode: 'units', cartons: '', loose: '888', focus: null });
+  const before = await snapshot(page);
+  await review.getByRole('button', { name: `Continue this draft at revision ${revision}` }).click();
+  await expect(page.getByRole('status', { name: 'Draft review' })).toContainText('reload to compare again');
+  expect(await snapshot(page)).toEqual(before);
+  await context.close();
+});
+
+test('H3-02 class C: an empty claimed revision slot does not hide the current base draft', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '42');
+  await saveDraft(page);
+  const revision = (await current(await client(playwright, 'a'))).revision;
+  const base = (await heads(page)).find(h => h.loose === '42');
+  expect(base.key).toBe(scopeKey);
+  await putRecord(page, 'claims', JSON.stringify([scopeKey, revision]), { token: '0c105ed0-7ab0-4000-8000-000000000001', epoch: 1 });
+  await page.reload();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('42');
+  await context.close();
+});
+
+test('H3-02 class D: unsaved first input begun before the row changed gets the comparison', async ({ browser, playwright }) => {
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('a') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await units(page, '7');
+  const revision = await advanceElsewhere(playwright, 9);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  const review = page.getByRole('region', { name: 'Changed since viewed' });
+  await expect(review).toContainText('Your unsaved input: 7 units');
+  await expect(page.getByRole('button', { name: 'Record Count', exact: true })).toBeDisabled();
+  expect((await stored(page)).filter(entry => entry.value?.command)).toEqual([]);
+  await review.getByRole('button', { name: `Continue my unsaved input at revision ${revision}` }).click();
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('7');
+  await expect(page.getByRole('button', { name: 'Record Count', exact: true })).toBeEnabled();
+  await context.close();
+});
+
+test('H3-02 class E: a receipt lookup that finds nothing keeps a known expired state', async ({ browser, playwright }) => {
+  const a = await client(playwright, 'a'), other = await client(playwright, 'otherUser');
+  const base = (await current(a)).revision;
+  await record(a, command(await grantFor(a), base, 151));
+  await record(other, command(await grantFor(other), base, 152));
+  const open = await openConflict();
+  await delegate('fixture-reviewer');
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('reviewer') });
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Conflict review', level: 1 })).toBeVisible();
+  await expect.poll(() => page.evaluate(async () =>
+    (await indexedDB.databases()).find(d => d.name === 'spectov-checkpoints')?.version)).toBe(2);
+  const reviewKey = JSON.stringify([JSON.stringify(['north', 'fixture-reviewer']), 'review']);
+  const signature = 'e'.repeat(64);
+  await putRecord(page, 'heads', [reviewKey, ['resolution', open.id, open.version]], { conflictId: open.id, disposition: 'expired-unconfirmed',
+    command: { operationId: signature + '.' + randomUUID(), grant: { issued: 1, signature }, version: open.version, selected: open.events[0] } });
+  await page.reload();
+  await page.getByRole('button', { name: 'Check resolution outcome' }).click();
+  await expect(page.getByRole('status', { name: 'Review status' })).toHaveText('No receipt was found. The resolution outcome is still unknown.');
+  const kept = (await stored(page)).filter(entry => JSON.stringify(entry.key).includes('"resolution"'));
+  expect(kept.map(entry => entry.value.disposition)).toEqual(['expired-unconfirmed']);
+  await context.close();
+  await Promise.all([a.dispose(), other.dispose()]);
+});

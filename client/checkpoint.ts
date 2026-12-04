@@ -228,14 +228,19 @@ export async function readCheckpoint(
 async function readNamedRecovery(key: string, item: ItemRevision) {
   const revisionKey = JSON.stringify([key, item.revision]);
   const revisionView = await readCheckpoint(revisionKey, item);
-  if (revisionView.head || revisionView.claim) return revisionView;
+  if (revisionView.head) return revisionView;
   try {
-    return await readCheckpoint(key, item);
+    // A current base draft wins over an empty revision slot, even a claimed one.
+    const base = await readCheckpoint(key, item);
+    return base.head || !revisionView.claim ? base : revisionView;
   } catch (error) {
     if (!(error instanceof StaleItemRevisionError)) throw error;
     return revisionView;
   }
 }
+
+// Every array key that starts with this item's key: siblings, archives and nested records.
+export function itemArrayRange(key: string) { return IDBKeyRange.bound([key], [key + '\u0000'], false, true); }
 
 // Revision-named slots are created when the base slot is stale, but a head in one can later
 // advance to a newer revision (a confirmed recording, a reviewed continuation). Recovery must
@@ -515,7 +520,7 @@ export async function advanceReviewedDraft(
     const prefix='['+JSON.stringify(key)+',';
     const named=heads.getAll(IDBKeyRange.bound(prefix,prefix+'\uffff')), base=heads.get(key);
     // Sibling and archived drafts too: every array-keyed slot of this item.
-    const siblings=heads.getAll(IDBKeyRange.bound([key],[key,[]]));
+    const siblings=heads.getAll(itemArrayRange(key));
     const existing=heads.get(target), owner=claims.get(target);
     owner.onsuccess=()=>{
       try {
