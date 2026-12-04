@@ -262,3 +262,93 @@ test('H4-01 AC-09: item selection never widens access, and readiness covers line
   expect(long.status).toBe(400);
   expect((await db.query('SELECT count(*)::int AS n FROM record_event WHERE item_id=$1', [cones])).rows).toEqual([{ n: 0 }]);
 });
+
+// Slice 4: navigation restore (AC-04, I8) and the v4 draft that keeps a partial reason.
+async function storedHeads(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('spectov-checkpoints');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const request = open.result.transaction('heads').objectStore('heads').getAll();
+      request.onsuccess = () => { open.result.close(); resolve(request.result); };
+      request.onerror = () => reject(request.error);
+    };
+  }));
+}
+async function official(countId) {
+  const { rows } = await db.query(`SELECT
+    (SELECT count(*)::int FROM record_event e JOIN shared_row r ON r.tenant_id=e.tenant_id AND r.item_id=e.item_id WHERE r.count_id=$1) AS events,
+    (SELECT json_agg(json_build_array(item_id,quantity,version_offset) ORDER BY item_id) FROM shared_row WHERE count_id=$1) AS rows,
+    (SELECT count(*)::int FROM count_command WHERE count_id=$1) AS receipts,
+    (SELECT cursor FROM shared_count WHERE count_id=$1) AS cursor`, [countId]);
+  return rows[0];
+}
+
+test('H4-01 AC-04: Back, reload, closure and a narrow layout restore filter, sort, anchor and a partial reason', async ({ browser, playwright }) => {
+  const countId = await seededCount(playwright, { 'north-cones': 'h4-counter', 'north-bibs': 'h4-counter', 'north-balls': 'h4-counter' });
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('h4counter') });
+  const page = await context.newPage();
+  await page.goto('/#/counts/' + countId);
+  await page.getByLabel('Show').selectOption('uncounted');
+  await page.getByLabel('Sort by').selectOption('item');
+  await page.getByRole('link', { name: 'Count Match balls' }).click();
+
+  // A partial reason is part of the saved and synced draft (schema version 4).
+  await page.getByLabel('Loose units', { exact: true }).fill('2');
+  await page.getByLabel('Variance reason').fill('Two balls fl');
+  await page.getByRole('button', { name: 'Save draft on this device' }).click();
+  await expect(page.getByRole('status', { name: 'Device save' })).toHaveText('Saved on this device');
+  await page.getByRole('button', { name: 'Sync saved draft' }).click();
+  await expect(page.getByRole('status', { name: 'Device sync' })).toHaveText('Synced and available on other devices');
+  const head = (await storedHeads(page)).find(value => value?.itemId === countId + '/north-balls');
+  expect(head).toMatchObject({ schemaVersion: 4, loose: '2', reason: 'Two balls fl' });
+  const { rows: [published] } = await db.query(`SELECT state FROM private_checkpoint WHERE item_id=$1`, [countId + '/north-balls']);
+  expect(published.state).toMatchObject({ schemaVersion: 4, reason: 'Two balls fl' });
+  const before = await official(countId);
+
+  await page.reload();
+  await expect(page.getByLabel('Variance reason')).toHaveValue('Two balls fl');
+  await expect(page.getByLabel('Loose units', { exact: true })).toHaveValue('2');
+
+  // Back returns to the same view with the anchored line focused.
+  await page.getByRole('link', { name: 'Back to count sheet' }).click();
+  await expect(page.getByLabel('Show')).toHaveValue('uncounted');
+  await expect(page.getByLabel('Sort by')).toHaveValue('item');
+  await expect(page.getByRole('link', { name: 'Count Match balls' })).toBeFocused();
+  await expect(page.getByRole('row').nth(1)).toContainText('Match balls');
+
+  // A narrow layout and a closed and reopened page restore the same position.
+  await page.setViewportSize({ width: 375, height: 700 });
+  await page.reload();
+  await expect(page.getByRole('link', { name: 'Count Match balls' })).toBeFocused();
+  await page.close();
+  const reopened = await context.newPage();
+  await reopened.goto('/#/counts/' + countId);
+  await expect(reopened.getByLabel('Show')).toHaveValue('uncounted');
+  await expect(reopened.getByRole('link', { name: 'Count Match balls' })).toBeFocused();
+  // I8: restoring navigation and drafts changed no official data.
+  expect(await official(countId)).toEqual(before);
+  await context.close();
+});
+
+test('H4-01 AC-04/I8: an anchor outside the view is explained, and a newer saved view is preserved', async ({ browser, playwright }) => {
+  const countId = await seededCount(playwright, { 'north-cones': 'h4-counter', 'north-bibs': 'h4-counter' });
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHeaders('h4counter') });
+  const page = await context.newPage();
+  await page.goto('/#/counts/' + countId);
+  await expect(page.getByLabel('Show')).toHaveValue('all');
+  const key = 'spectov-h4-sheet:' + JSON.stringify([JSON.stringify(['north', 'h4-counter']), countId]);
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [key, JSON.stringify(
+    { schemaVersion: 1, countId, filter: 'discrepancies', sort: 'shelf', anchor: countId + '/north-cones' })]);
+  await page.reload();
+  await expect(page.getByLabel('Show')).toHaveValue('discrepancies');
+  await expect(page.getByRole('status', { name: 'Sheet position' })).toHaveText('The line you were on is not shown in this view.');
+
+  const newer = JSON.stringify({ schemaVersion: 99, countId, view: 'future' });
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), [key, newer]);
+  await page.reload();
+  await expect(page.getByLabel('Show')).toHaveValue('all');
+  await page.getByLabel('Sort by').selectOption('variance');
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(newer);
+  await context.close();
+});

@@ -245,7 +245,7 @@ function Editor({ item, entry, token, onRevision }: {
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
-  const hasInput = draft.cartons !== '' || draft.loose !== '';
+  const hasInput = draft.cartons !== '' || draft.loose !== '' || (draft.reason ?? '') !== '';
   const facts = { itemRevision: item.revision, headRevision: local?.itemVersion, hasInput };
   // D-02: the visible draft, or input begun before the row changed, needs an explicit choice.
   const staleHead = isStaleHead(facts);
@@ -254,7 +254,8 @@ function Editor({ item, entry, token, onRevision }: {
   const staleInput = isStaleInput(input.current, facts);
   const stale = staleHead || staleInput;
   const operating = saving || syncing || recovering || recordingBusy;
-  const describeDraft = (d: Draft) => d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units';
+  const describeDraft = (d: Draft) => (d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units') +
+    (d.reason?.trim() ? ' · reason: ' + d.reason.trim() : '');
   const editable = writable && !staleHead;
 
   useEffect(() => {
@@ -266,6 +267,7 @@ function Editor({ item, entry, token, onRevision }: {
       const latest = new Map<string, Checkpoint>();
       const sent = (draft: Checkpoint) => outbox.some(({ command }) => draft.operations?.includes(command.operationId) &&
         command.baseRevision === draft.itemVersion && command.mode === draft.mode && command.loose === draft.loose &&
+        (draft.reason?.trim() || null) === command.reason &&
         command.cartons === (draft.mode === 'units' ? '' : draft.cartons));
       setSentHead(Boolean(local && sent(local)));
       for (const draft of found) {
@@ -296,7 +298,7 @@ function Editor({ item, entry, token, onRevision }: {
       const live = (held ?? []).map(lock => lock.name ?? '').filter(name => name.startsWith('spectov-editor-'))
         .map(name => name.slice('spectov-editor-'.length));
       const reviewed = await advanceReviewedDraft(key, view, token, item,
-        source ? { mode: source.mode, cartons: source.cartons, loose: source.loose, focus: null }
+        source ? { mode: source.mode, cartons: source.cartons, loose: source.loose, focus: null, reason: source.reason }
           : { mode: 'cartons', cartons: '', loose: '', focus: null }, live);
       setView(reviewed);
       setLostClaim(false);
@@ -314,7 +316,7 @@ function Editor({ item, entry, token, onRevision }: {
     }
   }
 
-  async function confirmRecording(command: PendingRecord, revision: number, reason: string | null) {
+  async function confirmRecording(command: PendingRecord, revision: number) {
     if (!token || !writable || revision !== item.revision + 1) return;
     const refreshed: Item = await receiveJson(withSelection('/api/item'));
     if (refreshed.id !== item.id || refreshed.scope !== item.scope ||
@@ -326,7 +328,7 @@ function Editor({ item, entry, token, onRevision }: {
     if (next !== current && viewRef.current === current) {
       setView(next);
       setLocal(next.head);
-      applyInput(recordingConfirmed(input.current, { ...draftRef.current, reason }, command, revision));
+      applyInput(recordingConfirmed(input.current, draftRef.current, command, revision));
     }
     onRevision(refreshed);
   }
@@ -365,7 +367,7 @@ function Editor({ item, entry, token, onRevision }: {
     focus.current = { field, start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
   }
 
-  function change<K extends 'mode' | 'cartons' | 'loose'>(field: K, value: Draft[K]) {
+  function change<K extends 'mode' | 'cartons' | 'loose' | 'reason'>(field: K, value: Draft[K]) {
     try { requireLease(); } catch { return; }
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
     applyInput(edited(input.current, facts));
@@ -593,6 +595,11 @@ function Editor({ item, entry, token, onRevision }: {
               onBlur={event => rememberFocus('loose', event.currentTarget)} />
           </label>
         </div>
+        <label>Variance reason
+          <input readOnly={!editable} disabled={recovering} maxLength={512} aria-describedby="reason-hint" value={draft.reason ?? ''}
+            onChange={event => change('reason', event.target.value)} />
+        </label>
+        <p id="reason-hint">Explain a difference from the expected quantity. It is saved with this draft and sent with Record Count.</p>
         <dl>
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>

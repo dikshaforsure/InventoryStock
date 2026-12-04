@@ -23,8 +23,7 @@ type Props = {
   blocked:boolean;
   onBusy:(busy:boolean)=>void;
   parent:CheckpointRef|null;
-  // reason: the variance reason visible when the recording was confirmed.
-  onConfirmed:(command:PendingRecord, revision:number, reason:string|null)=>Promise<void>;
+  onConfirmed:(command:PendingRecord, revision:number)=>Promise<void>;
   // The official row changed without advancing this draft. Reload it so the editor can compare.
   onChanged:()=>Promise<void>;
 };
@@ -41,9 +40,6 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   const [busy,setBusy]=useState(false);
   const [shared,setShared]=useState<Awaited<ReturnType<typeof cachedCount>>>();
   const [conflict,setConflict]=useState<Conflict>();
-  // H4: the variance reason belongs to the Record step and is sent with the command; drafts do not hold it yet.
-  const [reason,setReason]=useState('');
-  const reasonRef=useRef('');
   const active=useRef(false);
   const countKey=JSON.stringify([item.scope,item.stocktake,item.id]);
   const actor=(()=>{try{return JSON.parse(item.scope)[1] as string;}catch{return '';}})();
@@ -81,7 +77,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
       return;
     }
     const command:PendingRecord={operationId:grant.signature+'.'+crypto.randomUUID(),grant,itemId:item.id,
-      baseRevision:item.revision,mode:draft.mode,cartons:draft.mode==='units'?'':draft.cartons,loose:draft.loose,reason:sentReason(reasonRef.current)};
+      baseRevision:item.revision,mode:draft.mode,cartons:draft.mode==='units'?'':draft.cartons,loose:draft.loose,reason:sentReason(draft.reason)};
     const updated=await enqueueRecord(storageKey,view,token,command,draft,parent);
     onQueued(updated,epoch,view);
     setEntries(await listRecords(storageKey));
@@ -129,7 +125,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
       // Announce only once the local draft reflects the confirmed recording, so the visible
       // status never describes a state that has not been written yet.
       const advanced=revision===command.baseRevision+1 && command.baseRevision===item.revision;
-      const settled=await (advanced ? onConfirmed(command,revision,reasonRef.current) : onChanged()).then(()=>true,()=>false);
+      const settled=await (advanced ? onConfirmed(command,revision) : onChanged()).then(()=>true,()=>false);
       setMessage(settled?announced:'Server confirmed Record Count. Reopen the editor to refresh the row.');
       await refresh().catch(()=>{});
     } else setMessage(announced);
@@ -230,12 +226,9 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     {latest && latest.revision>item.revision && <p role="status">Changed since viewed. Review the current row before recording.</p>}
     {latest?.conflict && <p role="status" aria-label="Conflict status">Official quantity contested · conflict version {latest.conflict.version}
       <button type="button" disabled={busy} onClick={()=>void perform(()=>inspect(latest.conflict!.id))}>Inspect conflict</button></p>}
-    <label>Variance reason<input value={reason} maxLength={512} aria-describedby="reason-hint" disabled={busy||!writable}
-      onChange={event=>{reasonRef.current=event.target.value;setReason(event.target.value);}}/></label>
-    <p id="reason-hint">Explain a difference from the expected quantity. It is sent with Record Count and is not saved in drafts.</p>
     <button type="button" disabled={busy||blocked||!writable||stale||!grant||quantity===null||quantity>2147483647||
       entries.some(entry=>!isSettled('record',entry.disposition))||
-      Boolean(latest && latest.revision>item.revision)||reason.length>512} onClick={()=>void perform(queue)}>Record Count</button>
+      Boolean(latest && latest.revision>item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(async()=>{await refresh();})}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>
       {command.mode==='units'?command.loose:command.cartons+' cartons + '+command.loose}{command.reason?' · reason: '+command.reason:''} · {disposition}

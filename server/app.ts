@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import { fileURLToPath } from 'node:url';
 import { commandGrant, registerRecordings } from './recordings.js';
 import { registerCounts } from './counts.js';
+import { validVersionFields } from './checkpoint-schema.js';
 
 type RecoveryItem = { id: string; revision: number };
 export type Principal = { tenantId: string; userId: string; authenticatedAt: number; recoveryItem?: RecoveryItem };
@@ -41,9 +42,8 @@ function textField(value: unknown): value is string {
 }
 
 function checkpointFrom(input: unknown) {
-  const { schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose, focus, parent, operations } = record(input);
-  if (!(schemaVersion === 1 || schemaVersion === 3 && Array.isArray(operations) &&
-      operations.length <= 32 && operations.every(id => typeof id === 'string' && /^[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(id))) ||
+  const { schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose, focus, parent, operations, reason } = record(input);
+  if (!validVersionFields({ schemaVersion, operations, reason }) ||
       !textField(itemId) || !itemId || !positiveInteger(itemVersion) ||
       typeof source !== 'string' || !uuid.test(source) || !positiveInteger(generation) ||
       (mode !== 'cartons' && mode !== 'units') || !textField(cartons) || !textField(loose)) return null;
@@ -59,7 +59,8 @@ function checkpointFrom(input: unknown) {
 
   return {
     schemaVersion, itemId, itemVersion, source, generation, mode, cartons, loose,
-    ...(schemaVersion === 3 ? { operations } : {}),
+    ...(schemaVersion === 3 || schemaVersion === 4 && operations !== undefined ? { operations } : {}),
+    ...(schemaVersion === 4 ? { reason } : {}),
     focus: focus === null ? null : { field, start, end },
     parent: parent == null ? null : { source: parentSource as string, generation: parentGeneration as number },
   };

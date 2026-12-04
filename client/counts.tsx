@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
+import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
 
 // H4 My Counts and Setup. Setup commands need connectivity. A command whose reply was lost stays
 // recorded on this device under its original ID until its outcome is known, and no other setup
@@ -153,7 +154,7 @@ export function CountsApp() {
       const countId = crypto.randomUUID();
       start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
     }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
-    {current.view === 'sheet' && <Sheet countId={current.countId} />}
+    {current.view === 'sheet' && <Sheet countId={current.countId} scope={home.scope} />}
     {current.view === 'assign' && <Assign countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
       assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
   </main></div>;
@@ -221,8 +222,6 @@ function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: b
 // The count sheet. Readiness covers the whole count; a counter sees and counts its own lines.
 const blockerText: Record<Blocker['kind'], string> = {
   empty: 'The count has no lines.', missing: 'not counted', unexplained: 'variance needs a reason', conflict: 'open conflict' };
-type Filter = 'all' | 'uncounted' | 'discrepancies' | 'conflicts';
-type Sort = 'shelf' | 'item' | 'variance';
 const filters: Record<Filter, (line: Line) => boolean> = {
   all: () => true,
   uncounted: line => line.official === null,
@@ -242,20 +241,43 @@ function lineState(line: Line) {
   return line.reason?.trim() ? 'Variance explained' : 'Variance needs a reason';
 }
 
-function Sheet({ countId }: { countId: string }) {
+function Sheet({ countId, scope }: { countId: string; scope: string }) {
+  const key = contextKey(scope, countId);
+  // Restore the saved view first; restoring only reads (I8).
+  const [{ context: restored, writable }] = useState(() => decodeContext(localStorage.getItem(key), countId));
   const [detail, setDetail] = useState<Detail>();
   const [failure, setFailure] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
-  const [sort, setSort] = useState<Sort>('shelf');
+  const [context, setContext] = useState<SheetContext>(restored ?? defaults(countId));
+  const [notice, setNotice] = useState('');
+  const anchorRow = useRef<HTMLTableRowElement>(null);
+  const update = (change: Partial<SheetContext>) => setContext(previous => {
+    const next = { ...previous, ...change };
+    if (writable) localStorage.setItem(key, encodeContext(next));
+    return next;
+  });
   useEffect(() => {
     readJson('/api/counts/' + encodeURIComponent(countId)).then(setDetail).catch(() => setFailure('This count is unavailable to you.'));
   }, [countId]);
+  // Return to the anchored line once, or explain why it cannot be shown.
+  const [anchored, setAnchored] = useState(false);
+  useLayoutEffect(() => {
+    if (!detail || anchored) return;
+    setAnchored(true);
+    if (!restored?.anchor) return;
+    if (!anchorRow.current) { setNotice('The line you were on is not shown in this view.'); return; }
+    anchorRow.current.scrollIntoView({ block: 'center' });
+    (anchorRow.current.querySelector('a') ?? anchorRow.current.querySelector('th'))?.focus();
+  }, [detail, anchored, restored]);
   if (failure) return <p role="alert">{failure}</p>;
   if (!detail) return <p role="status">Loading count sheet…</p>;
+  const { filter, sort } = context;
+  const setFilter = (value: Filter) => update({ filter: value });
+  const setSort = (value: Sort) => update({ sort: value });
   const counting = detail.status === 'open' || detail.status === 'returned';
   const shown = detail.lines.filter(filters[filter]).sort(sorts[sort]);
   return <section aria-labelledby="sheet"><h1 id="sheet">{detail.name}</h1>
     <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    <p role="status" aria-label="Sheet position">{notice}</p>
     <section aria-label="Submission readiness">{detail.blockers.length
       ? <><p>Not ready to submit.</p><ul>{detail.blockers.map(blocker => <li key={blocker.kind + (blocker.itemId ?? '')}>
           {blocker.item ? blocker.item + ': ' + blockerText[blocker.kind] : blockerText[blocker.kind]}</li>)}</ul></>
@@ -268,9 +290,10 @@ function Sheet({ countId }: { countId: string }) {
     <table><caption>{shown.length} of {detail.lines.length} lines</caption>
       <thead><tr><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Official</th>
         <th scope="col">Variance</th><th scope="col">Reason</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
-      <tbody>{shown.map(line => <tr key={line.itemId}>
-        <th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.official ?? '—'}</td>
+      <tbody>{shown.map(line => <tr key={line.itemId} ref={line.itemId === restored?.anchor ? anchorRow : undefined}>
+        <th scope="row" tabIndex={-1}>{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.official ?? '—'}</td>
         <td>{line.variance === null ? '—' : signed(line.variance)}</td><td>{line.reason ?? ''}</td><td>{lineState(line)}</td>
-        <td>{line.mine && counting && <a href={'/?item=' + encodeURIComponent(line.itemId)}>{'Count ' + line.item}</a>}</td></tr>)}</tbody></table>
+        <td>{line.mine && counting && <a href={'/?item=' + encodeURIComponent(line.itemId)}
+          onClick={() => update({ anchor: line.itemId })}>{'Count ' + line.item}</a>}</td></tr>)}</tbody></table>
   </section>;
 }

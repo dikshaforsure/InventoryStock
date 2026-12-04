@@ -1,13 +1,15 @@
 import { abortPending, guardWrite, requireLease } from './lease';
 import { isReplaceableResolution, mergeOutcome } from './outcome-state';
+import { isKnownVersion, validVersionFields, withSchema, type SchemaVersion } from '../server/checkpoint-schema';
 
 export type Mode = 'cartons' | 'units';
 export type Focus = { field: 'cartons' | 'loose'; start: number; end: number };
-export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus | null };
+// H4: reason is the partial variance reason; stored only when not blank (schema version 4).
+export type Draft = { mode: Mode; cartons: string; loose: string; focus: Focus | null; reason?: string };
 export type CheckpointRef = { source: string; generation: number };
 type ItemRevision = { id: string; revision: number };
 export type Checkpoint = Draft & CheckpointRef & {
-  schemaVersion: 1 | 3;
+  schemaVersion: SchemaVersion;
   operations?: string[];
   itemId: string;
   itemVersion: number;
@@ -116,9 +118,7 @@ function isCheckpoint(value: unknown, itemId: string): value is Checkpoint {
   if (!isRecord(value) || !isCheckpointRef(value)) return false;
   const { schemaVersion, itemVersion, mode, cartons, loose, focus, parent } = value;
   const operations = value.operations;
-  return (schemaVersion === 1 || schemaVersion === 3 && Array.isArray(operations) &&
-    operations.length <= 32 && operations.every(operationId => typeof operationId === 'string' &&
-      /^[a-f0-9]{64}\.[a-f0-9-]{36}$/.test(operationId))) &&
+  return validVersionFields({ schemaVersion, operations, reason: value.reason }) &&
     value.itemId === itemId && isPositiveInteger(itemVersion) &&
     (mode === 'cartons' || mode === 'units') && isOperand(cartons) && isOperand(loose) &&
     isFocus(focus, mode, cartons, loose) &&
@@ -165,7 +165,7 @@ function eligibleCheckpoint(value: unknown, item: ItemRevision): value is Checkp
 }
 
 function decodeSlot(slot: CheckpointSlot, item: ItemRevision, raw: unknown, claim: unknown): CheckpointView {
-  if (isRecord(raw) && 'schemaVersion' in raw && raw.schemaVersion !== 1 && raw.schemaVersion !== 3) {
+  if (isRecord(raw) && 'schemaVersion' in raw && !isKnownVersion(raw.schemaVersion)) {
     throw new IncompatibleCheckpointError();
   }
   let head: Checkpoint | undefined;
@@ -333,12 +333,12 @@ export async function enqueueRecord(
     // Earlier confirmed recordings have advanced the row revision. This generation
     // depends on its own recording and on the selected fork parent.
     const operations = [command.operationId];
-    const next: Checkpoint = {
-      ...draft, schemaVersion: 3, operations, itemId: command.itemId, itemVersion: command.baseRevision,
+    const next: Checkpoint = withSchema({
+      ...draft, operations, itemId: command.itemId, itemVersion: command.baseRevision,
       source: forkFrom ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),
       generation: forkFrom ? 1 : (previous?.generation ?? 0) + 1,
       parent: forkFrom ?? previous?.parent ?? null,
-    };
+    }, 3);
     if (!isCheckpoint(next, command.itemId)) throw new Error('Invalid recording checkpoint');
     const store = transaction.objectStore(storeName);
     store.add({command, disposition:'queued'}, commandKey(key,command.operationId));
@@ -397,7 +397,8 @@ export async function advanceRecordedCheckpoint(
         revision !== command.baseRevision + 1) return view;
     // Only the draft whose values were recorded becomes the recorded draft.
     if (previous.mode !== command.mode || previous.loose !== command.loose ||
-        (previous.mode === 'units' ? '' : previous.cartons) !== command.cartons) return view;
+        (previous.mode === 'units' ? '' : previous.cartons) !== command.cartons ||
+        (previous.reason?.trim() || null) !== command.reason) return view;
     const store = tx.objectStore(storeName);
     const archived = parentKey(key, previous);
     const existing = store.get(archived);
@@ -508,8 +509,8 @@ export async function advanceReviewedDraft(
   const target=JSON.stringify([key,item.revision]);
   return readSlot(view.slot,'readwrite',(head,claim,tx)=>{
     assertOwner(view,token,head,claim);
-    const next:Checkpoint={...draft,source:crypto.randomUUID(),generation:1,schemaVersion:1,
-      itemId:item.id,itemVersion:item.revision,parent:null};
+    const next:Checkpoint=withSchema({...draft,source:crypto.randomUUID(),generation:1,
+      itemId:item.id,itemVersion:item.revision,parent:null},1);
     if(!isCheckpoint(next,item.id))throw new Error('Invalid reviewed draft');
     const heads=tx.objectStore(storeName), claims=tx.objectStore(claimStore);
     const result:CheckpointView={slot:target,head:next,claim:{token,epoch:1}};
@@ -588,13 +589,13 @@ export async function writeCheckpoint(
     if (previous && !eligibleCheckpoint(previous, item)) throw new IncompatibleCheckpointError();
 
     const fork = independent || forkFrom !== null;
-    const saved: Checkpoint = {
-      ...draft, itemId, itemVersion, schemaVersion: previous?.schemaVersion ?? 1,
+    const saved: Checkpoint = withSchema({
+      ...draft, itemId, itemVersion,
       ...(previous?.operations ? { operations: previous.operations } : {}),
       source: fork ? crypto.randomUUID() : previous?.source ?? crypto.randomUUID(),
       generation: fork ? 1 : (previous?.generation ?? 0) + 1,
       parent: fork ? forkFrom ?? (previous ? { source: previous.source, generation: previous.generation } : null) : previous?.parent ?? null,
-    };
+    }, previous?.schemaVersion ?? 1);
     if (!isCheckpoint(saved, itemId)) throw new Error('Invalid checkpoint');
     const store = transaction.objectStore(storeName);
     if (independent && !forkFrom && previous) {
