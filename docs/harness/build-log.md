@@ -999,3 +999,24 @@ The owner ran work/h4-qual/RUN-H4-QUALIFICATION.cmd at 1bbecad on a quiet machin
 - N-5: the kit asserts no test:db count; there is no re-seed gate; there is no conflict_observation race test.
 
 Not done: owner acceptance of the follow-up, and the owner's decision on SF-1. h4 stays at the accepted 2ecf87e. Nothing pushed or deployed.
+
+### H5-01 slice 6, eb35efb
+
+**Tests only, no product change.** New Edge tests in tests/h5-01.spec.js:
+- B1: a server lease that expires while the editor is open locks it; an offline reopen loads the shell and opens nothing; the draft returns after a fresh sign-in.
+- B3 and B9: a session revoked while the device is offline: the device is unaware until it reconnects, then a queued recording is refused and the page locks. No recording is stored. The revoked session cannot read the synced checkpoint (401), and the server keeps it. A reopen opens nothing. After a fresh sign-in the draft and the queued recording are back, and the recording is not sent on its own.
+- B4 and B9: a withdrawn assignment: the queued recording is not delivered and the page locks. The line's checkpoint is no longer listed or readable, the server keeps it, and the reopened line is unavailable while the draft stays on the device.
+- B6 and B8: a tenant switch (north to south, same user ID): an old north tab cannot record. Nothing reaches either tenant. A south page cannot open the north line, and the north work stays on the device under the north scope only.
+- B10: after save, sync, record, count sheet and sign-out, Cache Storage holds one shell cache whose entries are all in the build manifest.
+- The retried sign-out (D-05 a): the first attempt never reaches the server and the reply to the second is lost. The page says the sign-out is unconfirmed, and keeps it. On reopen, it is sent again with the same command ID and settled. The session ended exactly once.
+- Covered elsewhere: B2 is the slice 5 A10 test, B5 the account-switch test, B7 the sign-out test. The withdrawn-delegation part of B4 is H3-02 "a Reviewer whose delegation is revoked". The old service-worker part of B8 is H2-A.
+
+**Observation.** Reopening a page whose session was revoked shows "Could not load the count sheet or recover its draft.", not the locked wording. It shows no data and keeps the work, and it is the same message H2-E asserts for a reopen without reauthentication. The B3 test asserts that accepted message. The test first expected the locked wording; this was my assumption, not a product change.
+
+**Mutation check (run).** Not keeping the pending sign-out on the device (client/session.tsx) fails the retried sign-out test. The source was restored and rebuilt afterwards.
+
+**Evidence.** Build 0; unit 30/30; routes 2/2; db 9/9; full Edge suite 121/121 on a fresh database (work/h5-dev/s6-full.log); H4 invariants 14/14 true. SPEC.md and PLAN.md unchanged.
+
+**Base.** The owner accepted the H4 follow-up at 1bbecad (bb0aab6). h5 is still based on 2ecf87e and does not contain it yet.
+
+Not run: kit, physical step, independent review. Nothing pushed or deployed.
