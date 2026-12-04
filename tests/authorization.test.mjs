@@ -1,0 +1,25 @@
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+import { permits } from '../server/authorization.ts';
+
+const none = { session: true, recovery: false, coordinator: false, counter: false, reviewer: false, recordedInCount: false };
+const actions = ['create', 'assign', 'read-count', 'submit', 'return', 'approve'];
+const allowed = facts => actions.filter(action => permits(action, { ...none, ...facts }));
+
+test('I6 each role grants only its own actions', () => {
+  assert.deepEqual(allowed({}), []);
+  assert.deepEqual(allowed({ coordinator: true }), ['create', 'assign', 'read-count']);
+  assert.deepEqual(allowed({ counter: true }), ['read-count', 'submit']);
+  assert.deepEqual(allowed({ reviewer: true }), ['read-count', 'return', 'approve']);
+});
+
+test('I6 decision 4: a Reviewer who recorded in the count may not review it', () => {
+  assert.deepEqual(allowed({ reviewer: true, recordedInCount: true }), ['read-count']);
+  assert.deepEqual(allowed({ reviewer: true, counter: true, recordedInCount: true }), ['read-count', 'submit']);
+});
+
+test('I6 a stale session or a recovery principal is refused every count action', () => {
+  const everything = { coordinator: true, counter: true, reviewer: true };
+  assert.deepEqual(allowed({ ...everything, session: false }), []);
+  assert.deepEqual(allowed({ ...everything, recovery: true }), []);
+});

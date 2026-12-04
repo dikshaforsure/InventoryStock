@@ -1,0 +1,95 @@
+// Database invariants of db/008-lifecycle.sql against a freshly seeded disposable database.
+// Every mutation runs inside a transaction that is rolled back, so the database is left as seeded.
+import { strict as assert } from 'node:assert';
+import { readFile } from 'node:fs/promises';
+import { after, test } from 'node:test';
+import pg from 'pg';
+
+if (!process.env.DATABASE_URL) throw new Error('Set DATABASE_URL to a freshly seeded disposable database');
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+after(() => pool.end());
+const count = `tenant_id='north' AND count_id='Equipment room'`;
+
+async function inRollback(work) {
+  const db = await pool.connect();
+  try { await db.query('BEGIN'); return await work(db); } finally { await db.query('ROLLBACK'); db.release(); }
+}
+const refused = (work, message) => inRollback(db => assert.rejects(work(db), { message }));
+
+test('008 is additive and can be applied again without changing data', async () => {
+  const before = (await pool.query('SELECT status,revision,is_open,cursor FROM shared_count ORDER BY tenant_id,count_id')).rows;
+  await pool.query(await readFile(new URL('../db/008-lifecycle.sql', import.meta.url), 'utf8'));
+  assert.deepEqual((await pool.query('SELECT status,revision,is_open,cursor FROM shared_count ORDER BY tenant_id,count_id')).rows, before);
+  assert.ok(before.length > 0 && before.every(row => row.status === 'open' && row.revision === 1));
+});
+
+test('I7 baseline and pack size stay frozen when the catalog or the line is changed', async () => {
+  await inRollback(async db => {
+    await db.query(`UPDATE catalog_item SET pack_size=20 WHERE id='training-cones'`);
+    const { rows } = await db.query(`SELECT expected_quantity,frozen_pack_size FROM stocktake_item WHERE id='fixture-item'`);
+    assert.deepEqual(rows, [{ expected_quantity: 30, frozen_pack_size: 12 }]);
+  });
+  await refused(db => db.query(`UPDATE stocktake_item SET expected_quantity=31 WHERE id='fixture-item'`), /frozen/);
+  await refused(db => db.query(`UPDATE stocktake_item SET frozen_pack_size=20 WHERE id='fixture-item'`), /frozen/);
+  // Fields outside the baseline still change as before (H2 revision and closure fixtures).
+  await inRollback(db => db.query(`UPDATE stocktake_item SET revision=2, stocktake_open=false WHERE id='fixture-item'`));
+});
+
+test('I4 the database accepts only legal transitions that advance the revision by one', async () => {
+  await refused(db => db.query(`UPDATE shared_count SET status='approved',revision=2,is_open=false WHERE ${count}`), /Illegal count transition/);
+  await refused(db => db.query(`UPDATE shared_count SET status='submitted',revision=3,is_open=false WHERE ${count}`), /by one/);
+  await refused(db => db.query(`UPDATE shared_count SET revision=2 WHERE ${count}`), /only with a transition/);
+  await refused(db => db.query(`UPDATE shared_count SET status='submitted',revision=2 WHERE ${count}`), /shared_count_h4_status/);
+  await inRollback(async db => {
+    await db.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE ${count}`);
+    await assert.rejects(db.query(`SAVEPOINT s; UPDATE shared_count SET status='returned',revision=3,is_open=true WHERE ${count}`),
+      /shared_count_h4_status/);
+    await db.query('ROLLBACK TO SAVEPOINT s');
+    await db.query(`UPDATE shared_count SET status='returned',revision=3,is_open=true,return_reason='Recount shelf B' WHERE ${count}`);
+    const { rows } = await db.query(`SELECT status,revision,is_open,invalidated_at IS NOT NULL AS fenced FROM shared_count WHERE ${count}`);
+    assert.deepEqual(rows, [{ status: 'returned', revision: 3, is_open: true, fenced: true }]);
+  });
+  // H3 closure fixtures that toggle is_open without a transition keep working.
+  await inRollback(db => db.query(`UPDATE shared_count SET is_open=false WHERE ${count}; UPDATE shared_count SET is_open=true,invalidated_at=NULL WHERE ${count}`));
+});
+
+test('I4 an approved count and its rows, observations and conflicts are immutable', async () => {
+  await inRollback(async db => {
+    await db.query(`UPDATE shared_count SET status='submitted',revision=2,is_open=false WHERE ${count}`);
+    await db.query(`UPDATE shared_count SET status='approved',revision=3 WHERE ${count}`);
+    for (const [sql, message] of [
+      [`UPDATE shared_count SET is_open=true WHERE ${count}`, /immutable/],
+      [`UPDATE shared_count SET cursor=cursor+1 WHERE ${count}`, /immutable/],
+      [`UPDATE shared_row SET quantity=1 WHERE tenant_id='north' AND item_id='fixture-item'`, /immutable/],
+      [`INSERT INTO record_event(tenant_id,actor,operation_id,item_id,observation,recorded_at)
+        VALUES ('north','counter','x','fixture-item','{"quantity":1}',now())`, /immutable/],
+      [`INSERT INTO count_conflict(tenant_id,item_id,version) VALUES ('north','fixture-item',2)`, /immutable/],
+    ]) {
+      await db.query('SAVEPOINT s');
+      await assert.rejects(db.query(sql), { message });
+      await db.query('ROLLBACK TO SAVEPOINT s');
+    }
+    // Another tenant's count is unaffected.
+    await db.query(`UPDATE shared_row SET quantity=1 WHERE tenant_id='south' AND item_id='fixture-item'`);
+  });
+});
+
+test('I3 one receipt and one audited transition per command ID', async () => {
+  await inRollback(async db => {
+    const receipt = `INSERT INTO count_command(tenant_id,actor,operation_id,kind,count_id,fingerprint,outcome,available_until)
+      VALUES ('north','counter','op','submit','Equipment room','f','{}',now())`;
+    await db.query(receipt);
+    await db.query('SAVEPOINT s');
+    await assert.rejects(db.query(receipt), /count_command_pkey/);
+    await db.query('ROLLBACK TO SAVEPOINT s');
+    const audit = `INSERT INTO count_transition(tenant_id,count_id,actor,operation_id,kind,from_status,to_status,revision)
+      VALUES ('north','Equipment room','counter','op','submit','open','submitted',1)`;
+    await db.query(audit);
+    await assert.rejects(db.query(audit), /count_transition_tenant_id_actor_operation_id_key/);
+  });
+});
+
+test('Decision 4: with no seeded roles every setup and review role is absent', async () => {
+  const { rows } = await pool.query('SELECT (SELECT count(*) FROM count_coordinator)::int AS c,(SELECT count(*) FROM count_reviewer)::int AS r');
+  assert.deepEqual(rows, [{ c: 0, r: 0 }]);
+});

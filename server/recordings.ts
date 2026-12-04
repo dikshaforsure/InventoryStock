@@ -2,8 +2,8 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Express, Request } from 'express';
 import type { Pool } from 'pg';
 import type { Principal } from './app.js';
+import { availableUntil, classify } from './commands.js';
 
-const day = 86_400_000;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -64,16 +64,14 @@ export function registerRecordings(app: Express, pool: Pool,
       if(!row.stocktake_open && !historical.rows[0]?.enabled){res.sendStatus(403);return;}
       const existing=await db.query(`SELECT fingerprint,outcome FROM command_outcome
         WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`,[p.tenantId,p.userId,operationId]);
-      if(existing.rowCount) {
-        if(existing.rows[0].fingerprint!==fingerprint) res.status(409).json({ disposition:'payload-mismatch' });
-        else res.json(existing.rows[0].outcome);
-        return;
-      }
-      if (Date.now() >= grant.issued + 30*day) { res.status(410).json({ disposition:'expired',operationId }); return; }
+      const command=classify(existing.rows[0],fingerprint,grant.issued,Date.now());
+      if(command.kind==='mismatch') { res.status(409).json({ disposition:'payload-mismatch' }); return; }
+      if(command.kind==='replay') { res.json(command.outcome); return; }
+      if(command.kind==='expired') { res.status(410).json({ disposition:'expired',operationId }); return; }
       if (!row.stocktake_open || row.invalidated_at && grant.issued<=row.invalidated_at.getTime()) {
         const outcome={ disposition:'closed',operationId };
         await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
-          [p.tenantId,p.userId,operationId,itemId,fingerprint,outcome,new Date(grant.issued+60*day)]);
+          [p.tenantId,p.userId,operationId,itemId,fingerprint,outcome,availableUntil(grant.issued)]);
         if(!await current(req,p)){res.sendStatus(403);return;}
         await db.query('COMMIT'); res.status(409).json(outcome); return;
       }
@@ -107,7 +105,7 @@ export function registerRecordings(app: Express, pool: Pool,
       const outcome={operationId,disposition:conflict?'contested':'recorded',...state,cursor,variance:quantity-row.expected_quantity};
       await db.query('INSERT INTO count_change VALUES($1,$2,$3,$4,$5)',[p.tenantId,row.count_id,cursor,itemId,state]);
       await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
-        [p.tenantId,p.userId,operationId,itemId,fingerprint,outcome,new Date(grant.issued+60*day)]);
+        [p.tenantId,p.userId,operationId,itemId,fingerprint,outcome,availableUntil(grant.issued)]);
       if (!await current(req,p)) { res.sendStatus(403); return; }
       await db.query('COMMIT');
       res.json(outcome);
@@ -203,16 +201,14 @@ export function registerRecordings(app: Express, pool: Pool,
       if(!access?.enabled){res.sendStatus(403);return;}
       const {rows:[previous]}=await db.query(`SELECT outcome,fingerprint FROM command_outcome
         WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3 AND available_until>clock_timestamp()`,operationScope);
-      if(previous){
-        if(previous.fingerprint!==fingerprint)res.status(409).json({disposition:'payload-mismatch',operationId});
-        else res.status(previous.outcome.disposition==='resolved'?200:409).json(previous.outcome);
-        return;
-      }
-      if(Date.now()>=grant.issued+30*day){res.status(410).json({disposition:'expired',operationId});return;}
+      const command=classify(previous,fingerprint,grant.issued,Date.now());
+      if(command.kind==='mismatch'){res.status(409).json({disposition:'payload-mismatch',operationId});return;}
+      if(command.kind==='replay'){res.status(previous.outcome.disposition==='resolved'?200:409).json(previous.outcome);return;}
+      if(command.kind==='expired'){res.status(410).json({disposition:'expired',operationId});return;}
       // Settled refusals are durable receipts, so a lost reply recovers them by the same ID.
       const settle=async(outcome:Record<string,unknown>,status:number)=>{
         await db.query('INSERT INTO command_outcome VALUES($1,$2,$3,$4,$5,$6,$7)',
-          [...operationScope,row.item_id,fingerprint,outcome,new Date(grant.issued+60*day)]);
+          [...operationScope,row.item_id,fingerprint,outcome,availableUntil(grant.issued)]);
         if(!await current(req,p)){res.sendStatus(403);return;}
         await db.query('COMMIT');
         res.status(status).json(outcome);

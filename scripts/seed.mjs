@@ -40,6 +40,7 @@ try {
   `);
   await pool.query(await readFile(new URL('../db/006-recordings.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../db/007-conflicts.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../db/008-lifecycle.sql', import.meta.url), 'utf8'));
   await pool.query(`INSERT INTO conflict_resolver(tenant_id,count_id,actor,delegated_by)
     VALUES ('north','Equipment room','another-counter','fixture-coordinator') ON CONFLICT DO NOTHING`);
   await pool.query(`INSERT INTO receipt_reader(tenant_id,actor,item_id)
