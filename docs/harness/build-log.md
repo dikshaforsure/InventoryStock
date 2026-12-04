@@ -536,3 +536,11 @@ Developmental run by Claude on the owner's Windows machine, clean worktree at th
 - Full Edge browser suite: 73 of 73 passed, 0 skipped, unexpected or flaky, exit 0 (71 existing plus the 2 new H4 I2/I3 tests).
 
 No slice 0 regression found. Not run: separate focused H3-01 and H3-02 runs on their own databases, the qualification kit, physical gate and independent review. SPEC.md and PLAN.md hashes unchanged (4bb67873, 268ee124).
+
+### H4 slice 1 (05189c4)
+
+Paths and tests. I3: record and resolve receipts now use server/commands.ts classify (order and 30/60-day bounds unchanged; existing H3 browser tests), count command grant binding, replay, mismatch and expiry (commands.test.mjs), one receipt and one audit row per ID (h4-schema.test.mjs). I4: legal transitions on the exact revision, stale approval and both race orders by revision, blockers for empty, missing, unexplained and conflict, nonblank Return reason (lifecycle.test.mjs); database refuses illegal transitions, revision jumps and any change to an approved count, its rows, observations or conflicts (h4-schema.test.mjs). I5: Submitted and Approved accept no recording and an H3-closed count cannot be submitted (lifecycle.test.mjs); Return keeps the closure fence stamp so older grants stay refused (h4-schema.test.mjs). I6: role matrix, decision 4 recorder exclusion, stale session and recovery principal refused (authorization.test.mjs); commit-time use arrives with the endpoints in slices 2 and 5. I7: baseline and pack size frozen against catalog and direct updates (h4-schema.test.mjs).
+
+Developmental evidence on Windows (PostgreSQL 17.5 disposable cluster on 127.0.0.1:55461, Edge 158, Playwright 1.65.2, one worker, retries 0): build exit 0; unit 23 of 23; new npm run test:db 6 of 6; 008 applied twice over 7ef3609-seeded data with a recording, an open conflict and an H3-closed count, with rows, cursors, fences and event count unchanged; full Edge suite 73 of 73, 0 skipped, unexpected or flaky.
+
+Logged, not blocking: H3 endpoints keep their own access checks and authorize() governs H4 paths only; the recording path does not call acceptsRecording because the constraint makes Submitted and Approved closed, so the unchanged fence is equivalent. Not run: kit probes, focused runs, physical gate, independent review. Kit counts to update in slice 7: unit 23, new test:db gate 6.

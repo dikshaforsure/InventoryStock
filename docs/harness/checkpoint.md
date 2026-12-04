@@ -78,3 +78,5 @@ H3 accepted by owner exception at 7ef3609e89e300f39c80737907727b3ca93ca6d3, LATE
 H4 slice 0 committed at 3f0d205de582c8772ec09dc1bbe2038b45d8cb10 on h4. Browser gates not run. Next: slice 1.
 
 H4 slice 0 gates at 3f0d205 (developmental, Windows Edge): build exit 0, unit 13/13, full browser 73/73. No regression. Next: slice 1.
+
+H4 slice 1 committed at 05189c4 on h4 (migration 008, lifecycle, commands, authorization). Developmental: unit 23/23, test:db 6/6, full browser 73/73. Next: slice 2.
