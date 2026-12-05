@@ -17,6 +17,7 @@ import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
 import { CountsApp, isCountsRoute } from './counts';
 import { Framed } from './shell';
+import { recallLive, remember } from './offline';
 import { announceLine, ArrivalNote, deviceName, serverEntries, useCountName, useHosted, when } from './workspace';
 import { selectedItem, sheetLink, withSelection } from './selection';
 import { Paused, type PausedState } from './paused';
@@ -197,13 +198,17 @@ function App() {
     window.addEventListener('pageshow', check);
     document.addEventListener('visibilitychange', visibility);
     const timer = window.setInterval(check, 500);
+    // Hosted: offline, the line opens from what this device last received, while its 24-hour lease lasts.
+    const keptKey = 'item' + location.search;
+    let offlineItem: Item | null = null;
     fetch(withSelection('/api/item'), { cache: 'no-store' })
       .catch(() => {
-        if (!cancelled) setError(lockedMessage);
+        offlineItem = recallLive<Item>(keptKey);
+        if (!offlineItem && !cancelled) setError(lockedMessage);
         return null;
       })
       .then(async response => {
-        if (!response) return null;
+        if (!response) return offlineItem as Item | null;
         if (response.status === 428) {
           const exchanged = await fetch(withSelection('/api/recovery-exchange'), { method: 'POST', signal: recovery.signal });
           if (!exchanged.ok) throw new Error(lockedMessage);
@@ -248,6 +253,7 @@ function App() {
         if (!response.ok) throw new Error('Item unavailable');
         const item: Item = await response.json();
         if (!cancelled) await validateRecovery(item, { signal: recovery.signal });
+        remember(keptKey, item);
         return item;
       })
       .then(async item => {

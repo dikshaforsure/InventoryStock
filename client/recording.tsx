@@ -8,6 +8,7 @@ import { preview } from './preview';
 import { absentReceipt, blocksNewRecord, isSettled, maySend, refusedSend } from './outcome-state';
 import { sentReason } from './draft-state';
 import { withSelection } from './selection';
+import { recall, remember } from './offline';
 
 type Props = {
   // Hosted server: queued recordings send by themselves when online (owner decision, December 5, 2026).
@@ -50,7 +51,10 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     async function load(){
       const [pending,staged]=await Promise.all([listRecords(storageKey),listResolutions(storageKey)]);
       if(live){setEntries(pending);setResolutions(staged);}
-      const answer=await read(withSelection('/api/record-grant'));
+      // Hosted: offline, Record Count queues under the grant this device last received for this line.
+      const answer=await read(withSelection('/api/record-grant')).then(
+        value=>{remember('grant:'+item.id,value);return value;},
+        error=>{const kept=navigator.onLine?null:recall<{itemId:string;grant:RecordGrant}>('grant:'+item.id);if(!kept)throw error;return kept.body;});
       if(live && answer.itemId===item.id)setGrant(answer.grant);
     }
     void load().catch(()=>{if(live)setMessage('Recording authority unavailable. Pending work is retained.');});

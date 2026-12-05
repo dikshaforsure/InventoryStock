@@ -321,3 +321,5 @@ Asked while building role-based screens, the owner chose, for the hosted product
 Also: the product is shown as **InventoryStocks**. Internal identifiers (cookie names, storage keys, database, repository) keep the SpectoV name so existing sessions and device work survive.
 
 This supersedes, for the hosted product only, decision 3's fresh sign-in after Return and the 24-hour session. SPEC.md and PLAN.md are not edited.
+
+Follow-up the same day (owner request): **offline means offline for the whole 24-hour lease, on every device.** The app shell's install fetch is no longer redirected to sign-in (it never installed on the hosted site, so nothing opened offline). Each screen keeps its last server answer on the device (`client/offline.ts`) and opens from it offline, with the lease counting down by the device's clock to the same deadline; an open page that loses its connection keeps working instead of locking. A clock set back, a passed deadline, sign-out (which clears what was kept) or another account still end it. Queued recordings and drafts send by themselves once online, under the unchanged server checks.

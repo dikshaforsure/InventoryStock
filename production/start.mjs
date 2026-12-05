@@ -111,7 +111,10 @@ upstream.get('/login/callback', async (req, res) => {
 // serves the entry page from its cache and this redirect no longer fires: a client link to /login
 // is due after H5-02 merges (it changes the same client files).
 upstream.get(['/', '/index.html'], async (req, res, next) => {
-  if (req.get('sec-fetch-mode') !== 'navigate' && !req.accepts('html')) return next();
+  // Only a page navigation is sent to sign-in. The shell worker's install fetch (no cookies, Accept */*) must get
+  // the static entry page itself, or the worker never installs and nothing opens offline.
+  const mode = req.get('sec-fetch-mode');
+  if (mode ? mode !== 'navigate' : !/text\/html/.test(req.get('accept') ?? '')) return next();
   const principal = session.read(req);
   try {
     if (principal && await admit(pool, principal)) return next();

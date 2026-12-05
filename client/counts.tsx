@@ -4,6 +4,7 @@ import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requ
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
 import { adoptScope, signOut, SignOutButton } from './session';
 import { Profile, Shell, useMe, type Role as AccountRole } from './shell';
+import { isNetworkError, offlineNote, recall, recallLive, remember } from './offline';
 import { ArrivalNote, autoResume, finishWorkspace, SyncedDrafts, useWorkspace, type WorkspaceEntry } from './workspace';
 
 // H4 My Counts and Setup. Setup commands need connectivity. A command whose reply was lost stays
@@ -63,12 +64,21 @@ const refusals: Record<string, string> = {
 };
 const unknownMessage = (label: string) => `${label}: the outcome is unknown. Check its outcome before retrying.`;
 
+// Hosted: the screens' reads (not grants or commands) are kept on this device, so they open offline too.
+const keptRead = (url: string) => /^\/api\/counts(\/[^/?]+(\/report)?)?$/.test(url) && !url.endsWith('/grant');
 async function readJson(url: string) {
-  const response = await fetch(url, { cache: 'no-store' });
+  const response = await fetch(url, { cache: 'no-store' }).catch(error => {
+    const kept = keptRead(url) && isNetworkError(error) ? recall<unknown>(url) : null;
+    if (!kept) throw error;
+    return null;
+  });
   requireLease();
+  if (!response) return recall<unknown>(url)!.body;
   if (response.status === 401) { lockWork(); throw new Error(lockedMessage); }
   if (!response.ok) throw Object.assign(new Error('Unavailable'), { status: response.status });
-  return response.json();
+  const body = await response.json();
+  if (keptRead(url)) remember(url, body);
+  return body;
 }
 
 // I2: only the newest load of an effect may update the screen. A reply that arrives after the effect was
@@ -87,6 +97,14 @@ export function CountsApp() {
   const [pending, setPending] = useState<Pending>();
   const [busy, setBusy] = useState(false);
   const me = useMe();
+  // When this page opened from what the device last saw (offline); cleared once the server answers again.
+  const [offline, setOffline] = useState<number>();
+  useEffect(() => {
+    if (offline === undefined) return;
+    const back = () => { if (navigator.onLine) location.reload(); };
+    addEventListener('online', back);
+    return () => removeEventListener('online', back);
+  }, [offline]);
 
   useEffect(() => {
     const start = sample();
@@ -103,12 +121,25 @@ export function CountsApp() {
       if (!live) return;
       if (response.status === 401) { setError(lockedMessage); return; }
       if (!response.ok) { setError('My Counts is unavailable.'); return; }
-      const { lease, ...next }: Home & { lease: Grant } = await response.json();
+      const body: Home & { lease: Grant } = await response.json();
+      remember('/api/counts', body);
+      const { lease, ...next } = body;
       beginLease(start, lease, locked);
       if (!adoptScope(next.scope, lease.issued)) return;
       setHome(next);
       setPending(readPending(next.scope));
-    }).catch(() => { if (live) setError('My Counts needs a connection.'); });
+    }).catch(() => {
+      if (!live) return;
+      // Hosted: offline, open from what this device last saw while its 24-hour lease lasts.
+      const kept = recallLive<Home & { lease: Grant }>('/api/counts');
+      if (!kept) { setError('My Counts needs a connection.'); return; }
+      const { lease, offlineSince, ...next } = kept;
+      try { beginLease(sample(), lease, locked); } catch { return; }
+      if (!adoptScope(next.scope, lease.issued)) return;
+      setOffline(offlineSince);
+      setHome(next);
+      setPending(readPending(next.scope));
+    });
     return () => {
       live = false; clearInterval(timer); window.removeEventListener('hashchange', changed);
       window.removeEventListener('pagehide', end); document.removeEventListener('freeze', end);
@@ -234,6 +265,7 @@ export function CountsApp() {
   const homeView = role === 'counter' ? <CounterHome home={home} /> : role === 'reviewer' ? <ReviewerHome home={home} />
     : role === 'resolver' ? <ResolverHome home={home} /> : home.coordinator ? <Dashboard home={home} /> : <MyCounts home={home} />;
   return frame(<>
+    {offline !== undefined && <p role="note" aria-label="Offline">{offlineNote(offline)}</p>}
     <ArrivalNote />
     <p role="status" aria-label="Setup status">{message}</p>
     {pending && <section aria-label="Unconfirmed command">
