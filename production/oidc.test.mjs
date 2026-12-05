@@ -91,9 +91,12 @@ test('authorization code with PKCE, state and nonce maps only the verified issue
   assert.equal(params.get('nonce'), attempt.nonce);
   assert.equal(params.get('code_challenge_method'), 'S256');
   assert.equal(params.get('code_challenge'), createHash('sha256').update(attempt.verifier).digest('base64url'));
-  const { sessionId, ...principal } = await complete();
+  const before = Date.now();
+  const { sessionId, authenticatedAt, ...principal } = await complete();
   assert.match(sessionId, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(principal, { tenantId: 'local-tenant', userId: 'local-user', authenticatedAt: now * 1000 });
+  assert.deepEqual(principal, { tenantId: 'local-tenant', userId: 'local-user' });
+  // The app session starts at the verified callback, not at the provider's earlier sign-in.
+  assert.ok(authenticatedAt >= before && authenticatedAt <= Date.now());
   await assert.rejects(complete(), /^Error: OIDC login rejected$/);
   assert.deepEqual(counts(), { exchanges: 1, lookups: 1 });
 });
@@ -131,8 +134,6 @@ const rejectedTokens = {
   'missing ID token': { missingToken: true },
   'missing subject': { claims: { sub: undefined } },
   'wrong nonce': { claims: { nonce: 'wrong-nonce' } },
-  'missing authentication time': { claims: { auth_time: undefined } },
-  'stale authentication time': { claims: { auth_time: 1 } },
   'token endpoint denial': { tokenError: true },
 };
 for (const [name, options] of Object.entries(rejectedTokens)) {
@@ -140,6 +141,18 @@ for (const [name, options] of Object.entries(rejectedTokens)) {
     const flow = await fixture(options);
     await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
     assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
+  });
+}
+
+// Google answers max_age=0 with the user's earlier sign-in on the device, or with no auth_time at all.
+for (const [name, claims] of Object.entries({
+  'an earlier provider sign-in (stale auth_time)': { auth_time: 1 },
+  'no auth_time': { auth_time: undefined },
+})) {
+  test(`accepts ${name}; the session starts now`, async () => {
+    const flow = await fixture({ claims });
+    const { authenticatedAt } = await flow.complete();
+    assert.ok(Math.abs(authenticatedAt - Date.now()) < 5000);
   });
 }
 
@@ -158,8 +171,9 @@ test('an unknown identity with a provider-verified email claims its invite; scop
   const flow = await fixture({ registered: false, claims: { email_verified: true },
     claimInvite: async request => { claimed.push(request); return { tenantId: 'pilot', userId: 'counter-1' }; } });
   assert.equal(flow.authorizationUrl.searchParams.get('scope'), 'openid email');
-  const { sessionId, ...principal } = await flow.complete();
-  assert.deepEqual(principal, { tenantId: 'pilot', userId: 'counter-1', authenticatedAt: flow.now * 1000 });
+  const { sessionId, authenticatedAt, ...principal } = await flow.complete();
+  assert.deepEqual(principal, { tenantId: 'pilot', userId: 'counter-1' });
+  assert.ok(Math.abs(authenticatedAt - Date.now()) < 5000);
   assert.deepEqual(claimed, [{ issuer, subject: 'IdP-Subject-Preserves-Case', email: 'ignored@example.test' }]);
 });
 

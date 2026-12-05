@@ -47,38 +47,53 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
     },
 
     async completeLogin(callbackUrl, takeAttempt) {
+      let stage = 'callback';
+      const fail = reason => { stage = reason; throw new Error(); };
       try {
         const callback = httpsUrl(callbackUrl, 'OIDC callback', { query: true });
-        if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname) throw new Error();
+        if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname) fail('callback-url');
         const params = callback.searchParams;
         // Reject ambiguous callbacks before choosing a server-side attempt.
         for (const name of ['state', 'code', 'iss', 'error']) {
-          if (params.getAll(name).length > 1) throw new Error();
+          if (params.getAll(name).length > 1) fail('callback-duplicate-parameter');
         }
+        if (params.has('error')) fail('provider-error');
         const state = params.get('state');
-        if (!state || state.length > 128) throw new Error();
+        if (!state || state.length > 128) fail('callback-state');
         const attempt = await takeAttempt(state);
-        if (!attempt || attempt.state !== state || !Number.isFinite(attempt.expiresAt) ||
-            attempt.expiresAt <= Date.now() || !attempt.nonce || !attempt.verifier ||
-            !params.get('code') || params.has('error')) throw new Error();
+        if (!attempt || attempt.state !== state || !attempt.nonce || !attempt.verifier) fail('no-attempt-for-this-browser');
+        if (!Number.isFinite(attempt.expiresAt) || attempt.expiresAt <= Date.now()) fail('attempt-expired');
+        if (!params.get('code')) fail('callback-code');
 
+        stage = 'token-exchange-or-id-token';
+        // max_age=0 is requested, but a provider may answer with its earlier device sign-in (Google does):
+        // auth_time is not enforced here, and the app session starts at this verified callback.
         const tokens = await oidc.authorizationCodeGrant(config, callback, {
           expectedState: attempt.state, expectedNonce: attempt.nonce, pkceCodeVerifier: attempt.verifier,
-          idTokenExpected: true, maxAge: 0,
+          idTokenExpected: true,
         });
         const claims = tokens.claims();
-        if (!claims || claims.iss !== issuer || typeof claims.sub !== 'string' || !/^[\x21-\x7e]{1,255}$/.test(claims.sub) ||
-            !Number.isSafeInteger(claims.auth_time) || claims.auth_time <= 0) throw new Error();
+        if (!claims || claims.iss !== issuer || typeof claims.sub !== 'string' || !/^[!-~]{1,255}$/.test(claims.sub)) {
+          fail('id-token-claims');
+        }
+        stage = 'account-lookup';
         const result = await pool.query(`SELECT tenant_id AS "tenantId", user_id AS "userId"
           FROM public.production_account WHERE issuer=$1 AND subject=$2 AND enabled`, [claims.iss, claims.sub]);
         // An unknown identity may claim an open invite with its provider-verified email, once.
-        const account = result.rowCount === 1 ? result.rows[0]
-          : claimInvite && claims.email_verified === true && typeof claims.email === 'string'
-            ? await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email }) : null;
-        if (!account) throw new Error();
-        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt: claims.auth_time * 1000, sessionId: randomUUID() };
-      } catch {
-        // Do not propagate provider responses, URLs, tokens, or database errors into a future HTTP handler.
+        let account = result.rowCount === 1 ? result.rows[0] : null;
+        if (!account) {
+          if (!claimInvite) fail('no-account');
+          if (claims.email_verified !== true || typeof claims.email !== 'string') fail('no-account-and-no-verified-email');
+          stage = 'invite-claim';
+          account = await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email });
+          if (!account) fail('no-account-and-no-open-invite-for-email');
+        }
+        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt: Date.now(), sessionId: randomUUID() };
+      } catch (error) {
+        // The caller learns nothing. The operator log gets the stage and the library's error code or message,
+        // never tokens, codes, URLs or email addresses.
+        const detail = error?.message ? `: ${[error.code, error.message].filter(Boolean).join(" ").slice(0, 200)}` : '';
+        console.warn(`OIDC login rejected at ${stage}${detail}`);
         throw new Error('OIDC login rejected');
       }
     },
