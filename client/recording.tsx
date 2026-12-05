@@ -10,7 +10,7 @@ import { sentReason } from './draft-state';
 import { withSelection } from './selection';
 
 type Props = {
-  item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number};
+  item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number;lease:{issued:number}};
   storageKey:string;draft:Draft;view:CheckpointView;token?:string;writable:boolean;
   // The visible draft was saved against an earlier revision and has not been reviewed.
   stale:boolean;
@@ -132,13 +132,17 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   }
   async function refresh(){
     const old=await cachedCount(countKey);
+    // H5-02 Q2: a cached view is continued only within the sign-in that wrote it. After reauthentication
+    // it is replaced from a snapshot before use, so nothing cached under an earlier session is carried over.
+    const session=item.lease.issued;
+    const base=old?.session===session?old:undefined;
     const path='/api/counts/'+encodeURIComponent(item.stocktake)+'/changes';
-    let batch=await read(path+(old?'?after='+old.cursor+'&visibility='+old.visibility:''));
-    if(!batch.snapshot && (!old || batch.after!==old.cursor || batch.rows.length!==batch.cursor-old.cursor ||
-      batch.rows.some((entry:{cursor:number},i:number)=>entry.cursor!==old.cursor+i+1))) batch=await read(path);
-    const rows=new Map((batch.snapshot?[]:old?.rows??[]).map(row=>[row.itemId,row] as const));
+    let batch=await read(path+(base?'?after='+base.cursor+'&visibility='+base.visibility:''));
+    if(!batch.snapshot && (!base || batch.after!==base.cursor || batch.rows.length!==batch.cursor-base.cursor ||
+      batch.rows.some((entry:{cursor:number},i:number)=>entry.cursor!==base.cursor+i+1))) batch=await read(path);
+    const rows=new Map((batch.snapshot?[]:base?.rows??[]).map(row=>[row.itemId,row] as const));
     for(const entry of batch.rows){const row=batch.snapshot?entry:entry.state;rows.set(row.itemId,row);}
-    const next={cursor:batch.cursor,visibility:batch.visibility,rows:[...rows.values()]};
+    const next={cursor:batch.cursor,visibility:batch.visibility,rows:[...rows.values()],session};
     await applyCount(countKey,old,next);setShared(next);
     return next;
   }

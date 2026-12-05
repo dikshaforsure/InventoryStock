@@ -384,3 +384,46 @@ test('H5-02 D-06: concurrent duplicates near the edge have one effect, and a ret
   expect((await post(counter, '/api/recordings', record)).status).toBe(403);
   expect(await effects()).toEqual(after);
 });
+
+// ---- Slice 3 (approved Q2): cursors are a freshness hint, never an authority ------------------------------
+test('H5-02 Q2: an old cursor after an assignment change, and a forged cursor, get a snapshot of what is visible now', async ({ playwright }) => {
+  const coordinator = await signIn(playwright, 'h5coordinator');
+  const other = await signIn(playwright, 'h5other');
+  const countId = randomUUID();
+  const [bibs, cones] = [countId + '/north-bibs', countId + '/north-cones'];
+  const run = async (url, data) => {
+    const { grant } = (await get(coordinator, `/api/counts/${countId}/grant`)).body;
+    expect((await post(coordinator, url, { ...data, grant, operationId: operation(grant) })).status).toBe(200);
+  };
+  await run('/api/counts', { countId, name: 'H5-02 cursor ' + countId.slice(0, 8), items: ['north-bibs', 'north-cones'] });
+  await run(`/api/counts/${countId}/assignments`, { assignments: [bibs, cones].map(itemId => ({ itemId, userId: 'h5-other' })) });
+  const changes = query => get(other, `/api/counts/${countId}/changes${query}`);
+
+  const first = (await changes('')).body;
+  expect(first).toMatchObject({ snapshot: true, after: null });
+  expect(first.rows.map(row => row.itemId)).toEqual([bibs, cones]);
+  // With access unchanged, the cursor is continued: only the newer change is sent.
+  const body = await recordBody(other, bibs, '10');
+  const { grant } = (await get(other, '/api/record-grant?itemId=' + encodeURIComponent(bibs))).body;
+  expect((await post(other, '/api/recordings', { ...body, reason: null, grant, operationId: operation(grant) })).status).toBe(200);
+  const delta = (await changes(`?after=${first.cursor}&visibility=${first.visibility}`)).body;
+  expect(delta).toMatchObject({ snapshot: false, after: first.cursor, cursor: first.cursor + 1, visibility: first.visibility });
+  expect(delta.rows.map(entry => entry.state.itemId)).toEqual([bibs]);
+
+  // The assignment to cones is withdrawn. The old cursor and digest now get a snapshot of bibs alone.
+  await db.query(`UPDATE count_assignment SET assignment_active=false WHERE tenant_id='north' AND item_id=$1 AND user_id='h5-other'`, [cones]);
+  const after = (await changes(`?after=${first.cursor}&visibility=${first.visibility}`)).body;
+  expect(after).toMatchObject({ snapshot: true, cursor: delta.cursor });
+  expect(after.visibility).not.toBe(first.visibility);
+  expect(after.rows.map(row => row.itemId)).toEqual([bibs]);
+  expect(after.rows[0]).toMatchObject({ quantity: 10 });
+
+  // A cursor past the head, even with the current digest, gets a snapshot; a malformed one is refused.
+  const forged = (await changes(`?after=${after.cursor + 100}&visibility=${after.visibility}`)).body;
+  expect(forged).toMatchObject({ snapshot: true, cursor: after.cursor, visibility: after.visibility });
+  expect(forged.rows).toEqual(after.rows);
+  for (const bad of ['-1', '1.5', 'x']) expect((await changes(`?after=${bad}&visibility=${after.visibility}`)).status).toBe(400);
+  // Without any visible line the count is refused outright.
+  await db.query(`UPDATE count_assignment SET assignment_active=false WHERE tenant_id='north' AND item_id=$1 AND user_id='h5-other'`, [bibs]);
+  expect((await changes(`?after=${after.cursor}&visibility=${after.visibility}`)).status).toBe(403);
+});

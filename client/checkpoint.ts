@@ -435,7 +435,8 @@ export async function advanceRecordedCheckpoint(
 
 export type ConflictRef = {id:string;version:number};
 type SharedRow = {itemId:string;revision:number;quantity:number|null;conflict?:ConflictRef|null};
-type SharedView = {cursor:number;visibility:string;rows:SharedRow[]};
+// session: the sign-in time of the session that wrote this view (H5-02 Q2). A view without it is from an earlier client.
+type SharedView = {cursor:number;visibility:string;rows:SharedRow[];session?:number};
 export async function cachedCount(key:string):Promise<SharedView|undefined> {
   return readSlot([key,['shared']], 'readonly', value=>value as SharedView|undefined);
 }
