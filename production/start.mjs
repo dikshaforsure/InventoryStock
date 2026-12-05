@@ -95,14 +95,13 @@ upstream.get(['/', '/index.html'], async (req, res, next) => {
   noStore(res).redirect(303, '/login');
 });
 
-// Device policy is an open owner decision. Until it is made no device is qualified, which keeps every
-// protected route closed. 'staging-all' qualifies every signed-in browser and is refused off loopback.
+// Device policy (owner decision 2026-12-05): online only. No device is qualified for protected offline
+// work, so no physical device qualification applies; any browser holding a live session may work, and
+// every write is still re-checked against the session registry at commit. 'locked' refuses every
+// protected route and is the default when the policy is not configured.
 const devicePolicy = process.env.DEVICE_POLICY ?? 'locked';
-if (!['locked', 'staging-all'].includes(devicePolicy)) throw new Error('Invalid DEVICE_POLICY');
-if (devicePolicy === 'staging-all' && !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) {
-  throw new Error('DEVICE_POLICY=staging-all is limited to a loopback PUBLIC_ORIGIN');
-}
-const qualified = () => devicePolicy === 'staging-all';
+if (!['locked', 'online'].includes(devicePolicy)) throw new Error('Invalid DEVICE_POLICY');
+const qualified = () => devicePolicy === 'online';
 const app = createApp(pool, session.read, qualified, session.read);
 app.set('trust proxy', ip => ip === loopback);
 upstream.use(app);

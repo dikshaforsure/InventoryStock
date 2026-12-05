@@ -12,7 +12,7 @@ import { once } from 'node:events';
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('Set DATABASE_URL to a migrated disposable database');
-const devicePolicy = process.argv[2] ?? 'staging-all';
+const devicePolicy = process.argv[2] ?? 'online';
 const here = new URL('.', import.meta.url);
 const origin = 'https://127.0.0.1:4184';
 const issuer = 'https://127.0.0.1:4185';
@@ -87,10 +87,12 @@ async function admin(...args) {
 
 const run = randomBytes(3).toString('hex');
 const coordinator = `coord-${run}`;
+const counter = `counter-${run}`;
 const catalogFile = join(dir, 'catalog.json');
 writeFileSync(catalogFile, JSON.stringify([{ id: `item-${run}`, name: 'Bins', shelf: 'Store A', packSize: 6, onHand: 24 }]));
 for (const args of [['tenant', 'pilot'], ['user', 'pilot', coordinator, issuer, `sub-${run}`],
-  ['role', 'pilot', coordinator, 'coordinator'], ['catalog', 'pilot', catalogFile]]) {
+  ['role', 'pilot', coordinator, 'coordinator'], ['catalog', 'pilot', catalogFile],
+  ['user', 'pilot', counter, issuer, `sub-counter-${run}`]]) {
   assert.equal((await admin(...args)).code, 0, `bootstrap ${args[0]}`);
 }
 
@@ -108,15 +110,21 @@ await new Promise((resolve, reject) => {
   server.once('exit', () => reject(new Error(`Server exited: ${log}`)));
 });
 
-function request(url, { headers = {} } = {}) {
+function request(url, { headers = {}, method = 'GET', body } = {}) {
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  const all = payload ? { ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : headers;
   return new Promise((resolve, reject) => {
-    https.get(url, { ca, headers }, res => {
-      let body = '';
-      res.on('data', d => { body += d; });
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
-    }).on('error', reject);
+    const req = https.request(url, { ca, headers: all, method }, res => {
+      let text = '';
+      res.on('data', d => { text += d; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: text,
+        json: () => JSON.parse(text) }));
+    });
+    req.on('error', reject);
+    req.end(payload);
   });
 }
+const api = (cookie, path, options = {}) => request(`${origin}${path}`, { ...options, headers: { cookie, ...options.headers } });
 const cookieOf = (res, name) => res.headers['set-cookie']?.find(c => c.startsWith(`${name}=`))?.split(';')[0];
 const navigate = { accept: 'text/html', 'sec-fetch-mode': 'navigate' };
 
@@ -163,13 +171,54 @@ try {
   });
   await check(`API with the session (device policy ${devicePolicy})`, async () => {
     const res = await request(`${origin}/api/counts`, { headers: { cookie: session } });
-    if (devicePolicy === 'locked') return assert.equal(res.status, 403);
+    if (devicePolicy !== 'online') return assert.equal(res.status, 403);
     assert.equal(res.status, 200);
     assert.equal(JSON.parse(res.body).coordinator, true);
     const setup = await request(`${origin}/api/setup`, { headers: { cookie: session } });
     assert.equal(setup.status, 200);
     assert.ok(JSON.parse(setup.body).catalog.some(item => item.id === `item-${run}`));
   });
+  if (devicePolicy === 'online') {
+    const countId = randomUUID();
+    const itemId = `${countId}/item-${run}`;
+    const command = async (path, body) => {
+      const { grant } = (await api(session, `/api/counts/${countId}/grant`)).json();
+      return api(session, path, { method: 'POST', body: { ...body, grant, operationId: `${grant.signature}.${randomUUID()}` } });
+    };
+    await check('Coordinator creates a count from the imported catalog', async () => {
+      const res = await command('/api/counts', { countId, name: `Pilot ${run}`, items: [`item-${run}`] });
+      assert.equal(res.status, 200, res.body);
+      assert.equal(res.json().disposition, 'created');
+    });
+    await check('Coordinator assigns the line to a counter', async () => {
+      const res = await command(`/api/counts/${countId}/assignments`, { assignments: [{ itemId, userId: counter }] });
+      assert.equal(res.status, 200, res.body);
+    });
+    const source = randomUUID();
+    await check('counter signs in on device A, opens the assigned line and saves a draft', async () => {
+      const deviceA = (await signIn(`sub-counter-${run}`)).session;
+      const item = (await api(deviceA, '/api/item')).json();
+      assert.equal(item.id, itemId);
+      const { receipt } = (await api(deviceA, '/api/item-ack', { method: 'POST',
+        body: { itemId, itemVersion: item.revision } })).json();
+      const saved = await api(deviceA, '/api/checkpoints', { method: 'PUT', body: { receipt, checkpoint: {
+        schemaVersion: 1, itemId, itemVersion: item.revision, source, generation: 1, mode: 'units',
+        cartons: '', loose: '17', focus: null, parent: null } } });
+      assert.ok(saved.status < 300, `checkpoint save ${saved.status} ${saved.body}`);
+    });
+    await check('counter signs in on device B and resumes the draft online', async () => {
+      const deviceB = (await signIn(`sub-counter-${run}`)).session;
+      const list = (await api(deviceB, '/api/checkpoints')).json();
+      assert.ok(list.some(entry => entry.source === source && entry.itemId === itemId));
+      const draft = await api(deviceB, `/api/checkpoints/${source}/1`);
+      assert.equal(draft.status, 200);
+      assert.equal(draft.json().loose, '17');
+    });
+    await check('the counter cannot reach Coordinator setup', async () => {
+      const deviceC = (await signIn(`sub-counter-${run}`)).session;
+      assert.equal((await api(deviceC, '/api/setup')).status, 403);
+    });
+  }
   await check('a replayed callback is refused', async () => {
     assert.equal((await request(callback, { headers: { cookie: binding } })).status, 403);
   });

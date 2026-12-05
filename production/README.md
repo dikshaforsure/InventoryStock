@@ -1,6 +1,6 @@
 # SpectoV production foundation
 
-This package starts the compiled shell and the existing fail-closed API behind a single-origin HTTPS listener, with OIDC sign-in wired in (see Sign-in below). Device policy and recovery are not wired yet: device policy waits for an owner decision, and recovery waits for H5-02.
+This package starts the compiled shell and the existing fail-closed API behind a single-origin HTTPS listener, with OIDC sign-in wired in (see Sign-in below). Devices are online-only. Recovery is not wired; it waits for H5-02.
 
 ## Build and start templates
 
@@ -45,8 +45,8 @@ Install the isolated dependency with `npm install --prefix production` and run `
 
 `node production/bootstrap.mjs disable TENANT USER` refuses future sign-ins for that account and ends every session it has open.
 
-`DEVICE_POLICY` defaults to `locked`: no device is qualified, so every protected API route is refused even after sign-in. `staging-all` qualifies every signed-in browser and is accepted only with a loopback `PUBLIC_ORIGIN`. Real device enrollment replaces this once the owner decides the device policy.
+`DEVICE_POLICY` is `online` for the pilot (owner decision, 2026-12-05): devices only resume work online, so none is qualified for protected offline work and no device qualification applies. Any browser with a live session may work, and every write is re-checked against the session registry. The editor still saves drafts on the device during a brief disconnection, within the sign-in's 24-hour lease. Those drafts reach the server only through a live session. If the policy is not set it defaults to `locked`, which refuses every protected route even after sign-in.
 
 ## Local staging check
 
-`node production/staging-check.mjs [staging-all|locked]` runs the server against a synthetic HTTPS identity provider and checks sign-in, the redirect, the binding and replay refusals, unprovisioned identities, cookie tampering and account disabling. It needs `openssl`, a build, ports 4183 to 4185 and a migrated disposable database in `DATABASE_URL` (for example on port 55481).
+`node production/staging-check.mjs [online|locked]` runs the server against a synthetic HTTPS identity provider and checks sign-in, the redirect, the binding and replay refusals, unprovisioned identities, cookie tampering account disabling, and (online) the first vertical slice: a Coordinator creates and assigns a count, a counter saves a draft on one device and resumes it after signing in on another. It needs `openssl`, a build, ports 4183 to 4185 and a migrated disposable database in `DATABASE_URL` (for example on port 55481).
