@@ -201,3 +201,16 @@ The project owner wrote: "As project owner, I accept the H4 follow-up candidate 
 4. **Priority:** continue H5 and prepare the hackathon demonstration.
 
 No push or deployment. SPEC.md and PLAN.md are unchanged. H3 remains accepted by owner exception, LATER CHECK REQUIRED.
+
+## H5 D-05 (c) retention deadline deferred by the owner (December 5, 2026)
+
+The H5-01 review of 3db00ef (work/h5-qual/INDEPENDENT-REVIEW-3db00ef.md, finding R-6) found that no retention deadline is written down for H5 decision 3 (c). To the question "What should the D-05 (c) retention deadline be?", the project owner answered: "Defer it explicitly".
+
+1. **Deferred.** No retention deadline value is set for H5. Item 3 (c) is satisfied for H5-01 by this explicit deferral. It is not met by a value.
+2. **Unchanged, and still binding:**
+   - H5 deletes no data on the server.
+   - The H5 tables keep refusing DELETE and TRUNCATE.
+   - Any deletion job, now or later, needs separate owner authorization.
+3. **Later.** A retention deadline must be set as written policy before any deletion job is proposed. It may be set at any time.
+
+This records the deferral only. It is not an acceptance of H5-01. No push or deployment. SPEC.md and PLAN.md are unchanged.

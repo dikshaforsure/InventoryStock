@@ -1207,3 +1207,7 @@ The new notes:
 - **R-6.** D-05 (c) is not written. This is the only thing between 3db00ef and acceptance.
 
 Next: the owner writes the D-05 (c) value or an explicit deferral, then decides on acceptance of H5-01 at 3db00ef. R-1 to R-4 are candidates for H5-02 or a later fix. Nothing pushed or deployed.
+
+### D-05 (c) deferred by the owner
+
+The owner explicitly deferred the D-05 (c) retention deadline ("Defer it explicitly"). It is recorded in decisions.md. With R-6 resolved, H5-01 at 3db00ef has no open item before acceptance: it is qualified, and its review found nothing BLOCKING or SHOULD-FIX. Next: the owner's acceptance decision. Nothing pushed or deployed.
