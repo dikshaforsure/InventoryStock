@@ -136,3 +136,5 @@ H5-01 slice 7: self-audit done and the work/h5-qual kit built; preflight PASS an
 H5-01 owner kit run at 5b2f4e4: automated gates complete (run-1796441665); physical step failed after the crash, with the offline shell not serving the reopened page (physical-1796442179; cause not established). Next: physical-step rerun (run-physical-h5.ps1). Still open: D-05 (c) retention value.
 
 H5-01 second owner kit run at 5b2f4e4: automated complete again (run-1796443371); physical failed again (physical-1796443919). Diagnosis: the physical step fails under the load right after the automated run (Edge discards its service worker database after the crash, or the startup lease check fails); my standalone diagnostic physical run passed. Next: the owner runs the physical step alone on a settled machine.
+
+H5-01 physical step passed (owner-launched, standalone): physical-1796446053 at 5b2f4e4. With automated runs run-1796441665 and run-1796443371, the candidate is qualified. Next: a separately launched, read-only independent review, then owner acceptance. Still open: D-05 (c) retention value.

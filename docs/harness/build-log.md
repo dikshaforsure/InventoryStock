@@ -1106,3 +1106,17 @@ Disposition under the owner reporting rule: this is a physical-step failure, rep
   - No evidence points to an H5 defect. The kit's sequence (physical directly after the automated gates) is the same as the H4 kit's, so why load now tips it over is not established.
 
 Disposition: the physical gate is still unmet for 5b2f4e4. No owner run has passed it. Proposed next step for the owner: run the physical step alone on a settled machine (run-physical-h5.ps1), as the owner did for the H4 follow-up. Nothing pushed or deployed.
+
+### H5-01 physical step passed (owner-launched, standalone) at 5b2f4e4
+
+Following the diagnosis above, the owner ran run-physical-h5.ps1 alone on a settled machine. work/h5-qual/physical-1796446053: **PHYSICAL QUALIFICATION COMPLETE** for 5b2f4e4c0b69f860c0479b82e88f991e5947372c.
+- All 12 log lines are bound to the candidate. The stages, in order: offline-queued, offline-locked, authorized-recovery, delivered-once.
+- physical.log SHA-256 c0aedd2237961894109c64dce472a49640952cb8902e5601cd6fd11e4e838abd, matching physical.sha256.
+- The previous profile is kept as work/h5/.local/h2d-physical-edge.before-physical-1796446053.
+
+**Qualification evidence for 5b2f4e4:**
+- Automated: run-1796441665 and run-1796443371, both complete.
+- Physical: physical-1796446053, complete.
+- The two earlier physical failures (physical-1796442179, physical-1796443919) and their diagnosis are recorded above. They are not hidden by this pass.
+
+Next: a separately launched, read-only independent review of 5b2f4e4. Then owner acceptance. Still open: the D-05 (c) retention deadline value. Nothing pushed or deployed.
