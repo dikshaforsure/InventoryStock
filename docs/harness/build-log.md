@@ -1445,3 +1445,62 @@ SPEC.md and PLAN.md unchanged. Committed SHA-256 (LF):
 - tests/h5-migrations.test.mjs 5de16d9b692ccc91dac2924483d5492b3863e7dd175237c0ef04cc1fff9c5978
 
 Next: slice 5 on the owner's word. Nothing pushed or deployed.
+
+### H5-02 slice 5, 1176222: offline sign-out and carried notes (Q6, Q7; R-1, R-2, R-4, N-8)
+
+**Product changes (disclosed)**
+- **Q6 offline sign-out** (`client/session.tsx`): when the grant cannot be fetched (no connection), sign-out writes a local marker `{scope, held: <sign-in time>}` with no grant, locks every tab of the account at once through the existing broadcast, and the signed-out page says "Locked on this device. The server has not been told yet." On reconnect (the `online` event, or any later page load) the marker is turned into a normal pending sign-out only if the browser still presents the same account (scope header) with the same sign-in time; then it is sent with one operation ID. A later sign-in of the account unlocks instead: the held marker is dropped when the app loads under it and is never sent under that session. The sign-in time is the identity the server's `sameSession()` compares; the page learns it from its own lease, so no clock comparison is made.
+  - Interpretation disclosed: Q6's "otherwise it waits for an explicit sign-out" is read as: the earlier, held session is not ended by the server; the account's next explicit sign-out ends the session the browser presents then.
+- **R-1**: `ending`/`ended` broadcasts now carry the sign-in time they end. A page leaves for a sign-out of its own sign-in or of a later one of the same account (which the browser presents for it too), never for an earlier session's sign-out. `resume()` announces only when the pending sign-out is the page's own sign-in. The handoff named only `ending`; the same defect existed for `ended` after an earlier session's sign-out was confirmed, and is fixed with it.
+- **R-4**: the signed-out page's unconfirmed notice adds "A sign-out made by another account on this device is sent when that account signs in here again." The first sentence is unchanged (H5-01 tests match it).
+- **Q7 discard after lost access** (`client/main.tsx` `UnavailableLine`, `client/checkpoint.ts` `readLineWork`/`discardLine`): when the server reports a selected line unavailable, the page shows how much of this account's work for that line the device holds and offers "Discard this line's work on this device", with a confirmation. Identity proof only: `/api/session/grant` must answer for the same scope immediately before the discard; item access is not needed. All records of the line's key go in one transaction; refused while any tab holds a live claim on the line. Server records untouched. Shown only for a server "Item unavailable", never for storage errors.
+  - Server change: `/api/session/grant` also returns the caller's own `scope` and `lease` (same lease shape as the count routes). No authorization change.
+- **N-8**: both discard confirmations (the editor's existing one and the new one) state the number of drafts (one per draft line of descent), of commands the server has not confirmed, and of those with an unknown outcome ("sent and may already have been carried out"), never their contents.
+- **R-2 refactor**: session grant signing and verification moved unchanged into `server/commands.ts` (`sessionGrantFor`, `verifySessionSignature`) so a unit test can call them; `sessions.ts` uses them.
+
+**Tests added**
+- `tests/session-grant.test.mjs` (unit, 2): R-2 — an altered `session` with the same `issued` and signature is refused; also issued, user, tenant and secret changes; session and count grants never collide.
+- `tests/h5-02-signout.spec.js` (Edge, 5):
+  1. Q6: offline sign-out locks two awake tabs at once; a tab frozen through the page lifecycle (CDP `Page.setWebLifecycleState`) locks when it wakes; the marker holds no grant; the server session stays live while offline; a page opened offline shows nothing of the account; on reconnect the session ends once (one `session_command` row) and the ended session reaches nothing.
+  2. Q6: after an offline sign-out and a later sign-in, reconnecting sends nothing, the app unlocks under the later sign-in, the held marker is dropped, and the later session stays live until its own sign-out.
+  3. R-1: with an earlier session's sign-out pending and neither the session check nor the sign-out reachable, a newly opened tab does not end the later session's tab; when connected, only the earlier session ends.
+  4. R-4: the wording after another account's refusal.
+  5. Q7, N-8: a line with a draft and a sent recording of unknown outcome; the editor's confirmation and the lost-access panel both say "1 draft and 1 command … 1 has an unknown outcome"; after the session ends the discard is refused and nothing changes; after a fresh sign-in "Keep my work" keeps it, then the discard removes every record of that line only; server checkpoint, event and receipt counts unchanged; no upload.
+
+**Disclosed assertion change in an existing test**
+- `tests/h5-02.spec.js:505` (slice 3, withdrawn assignment) asserted no buttons on the lost-access page. Slice 3 recorded that the Q7 discard would come in slice 5; that page now offers exactly that one control. The assertion now requires exactly the one discard button (still nothing that sends).
+
+**Test defect found during development and fixed before the commit**
+- My Q6 test expected a page opened while offline to redirect to the signed-out page; offline it gets no server reply and shows "My Counts needs a connection." with nothing of the account. The assertion was corrected to that.
+
+**Mutation checks** (each applied, rebuilt, run time-limited, restored, `cmp` checked and rebuilt):
+| Mutation | Caught by |
+|---|---|
+| session key left out of the session HMAC | R-2 unit test |
+| broadcast sign-in filter removed | R-1 test |
+| `resume()` treats any pending sign-out as its own | H5-01 S-1 and R-1 tests |
+| held sign-out not dropped under a later sign-in | Q6 later-sign-in test |
+| held sign-out promoted under any sign-in | Q6 later-sign-in test |
+| offline sign-out throws (old behaviour) | Q6 offline test |
+| no send on `online` | Q6 offline test |
+| discard without identity proof | Q7 test |
+| unknown-outcome count wrong | Q7/N-8 test |
+| R-4 sentence removed | R-4 test |
+
+Runs not counted: one mutation run whose build failed (it would have run the previous mutant's build; the runner now stops on a build failure and rebuilds after every restore), and three runs where port 4173 was held by the work/prod session (EADDRINUSE or never free); each was rerun.
+
+**Not covered, logged**
+- No test exercises the refusal of `discardLine` while another tab holds a live claim on the line.
+- Pre-existing (H5-01): if an earlier session's sign-out is still pending, pressing Sign out on a later session sends that earlier one only; the later session is not ended by that press.
+
+**Developmental results** (not owner evidence):
+- build 0; unit 33/33; routes 2/2; test:db 14/14;
+- full Edge 146 passed on fresh database h502s5full_1796472218;
+- H4 invariants 14/14 true.
+
+SPEC.md and PLAN.md unchanged. Committed SHA-256 (LF):
+- tests/h5-02-signout.spec.js 63ea1a6cefdcc44acf6ee7ba262bce8588997866a6081e9262f5f1414bb25e44
+- tests/session-grant.test.mjs 3cec68cd784de02058f6c36b4924d724db5f96f59f19a9f78560598acd340c24
+- tests/h5-02.spec.js d9b4660bd40c830c64d056885c57708d47b83949da2f1f3b44b701754246c9dd
+
+Next: by the owner's instruction of December 5, 2026, the work is combined into `main` in E:\SpectoV and pushed; then slice 6 on the owner's word.

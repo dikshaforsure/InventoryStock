@@ -162,3 +162,5 @@ H5-02 slice 2 committed at 702819d (31-day browser return; disclosed product cha
 H5-02 slice 3 committed at ce57649 (7-day return and rebase; disclosed product changes: snapshot after reauthentication (Q2), Q4 wording, and the paused view now shows an earlier-revision draft instead of saying none; full 138 passed; invariants 14/14; 6 mutations detected). Next: slice 4 (migration suite).
 
 H5-02 slice 4 committed at 7186b09 (migration suite and Q8 notice; disclosed product changes: VersionError shows the update message, storage-loss notice with Find drafts on request; full 141 passed; db 14/14; invariants 14/14; 7 mutations detected; one failed full run and one stalled mutation batch recorded). Next: slice 5 on the owner's word.
+
+H5-02 slice 5 committed at 1176222 (offline sign-out Q6, R-1 fix incl. `ended`, R-2 test, R-4 wording, Q7 discard with identity proof, N-8 counts; disclosed: /api/session/grant returns scope and lease; one slice 3 assertion changed for the Q7 button; full 146 passed; unit 33; invariants 14/14; 10 mutations caught). Next: combine into main and push (owner instruction), then slice 6 on the owner's word.
