@@ -54,7 +54,7 @@ function openDatabase(): Promise<IDBDatabase> {
     };
     request.onblocked = () => {
       blocked = true;
-      reject(new Error('Close older SpectoV tabs and try again'));
+      reject(new Error('Close older InventoryStocks tabs and try again'));
     };
     request.onsuccess = () => {
       const database = request.result;
@@ -105,7 +105,7 @@ function transactionDone(transaction: IDBTransaction) {
 
 export class IncompatibleCheckpointError extends Error {
   constructor() {
-    super('Update SpectoV to a compatible version to open this draft. It is still saved on this device.');
+    super('Update InventoryStocks to a compatible version to open this draft. It is still saved on this device.');
   }
 }
 

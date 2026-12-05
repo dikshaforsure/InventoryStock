@@ -11,12 +11,15 @@ const connected = () => typeof navigator === 'undefined' || navigator.onLine !==
 // A large unobserved gap or clock disagreement ends continuity early.
 export function liveBudget(start: Sample, grant: Grant, isConnected: () => boolean = connected) {
   const onlineOnly = grant.qualified === 'online';
-  const duration = grant.expires - grant.issued;
+  // The remaining offline window this server contact grants. Hosted, the lease is renewed on each contact, so
+  // it is measured from serverNow; it is never longer than 24 hours (owner decision, December 5, 2026, third).
+  const duration = Math.min(grant.expires - grant.issued, grant.expires - grant.serverNow);
+  const remaining = grant.expires - grant.serverNow;
   const deadline = start.ticks + (grant.expires - grant.serverNow) - 1000;
   let last = start;
   let live = (grant.qualified === true || onlineOnly) && Number.isSafeInteger(grant.issued) &&
     Number.isSafeInteger(grant.serverNow) && grant.serverNow >= grant.issued &&
-    Number.isSafeInteger(grant.expires) && duration > 0 && duration <= maximumLease;
+    Number.isSafeInteger(grant.expires) && duration > 0 && remaining <= maximumLease;
   return (now: Sample) => {
     const elapsed = now.ticks - start.ticks;
     live = live && (!onlineOnly || isConnected()) && now.ticks >= last.ticks && now.ticks - last.ticks <= 5000 &&
@@ -64,9 +67,45 @@ export function lockWork() {
   }
 }
 
+// Owner decision, December 5, 2026 (third), hosted server only. Background tabs, sleeping laptops and phones
+// that freeze a page pause this page's timers, which the continuity check above reads as a gap and used to lock
+// within minutes although the session was live. On the hosted server, while the device is online and the lease
+// deadline (24 h from the last server contact) has not passed, such a lock is settled with the server instead:
+// the live session is checked again and a fresh lease replaces the old one. A refusal, no connection or a passed
+// deadline still locks and needs a fresh sign-in, as before; so does a server 401 or a displaced editor.
+let deadlineWall = 0;
+let renewing = false;
+const hostedDevice = () => { try { return localStorage.getItem('spectov-hosted') === '1'; } catch { return false; } };
+const mayRenew = () => hostedDevice() && connected() && Date.now() < deadlineWall;
+
+function renew(): boolean {
+  if (!valid || !mayRenew()) return false;
+  if (renewing) return true;
+  renewing = true;
+  const start = sample();
+  fetch('/api/session/grant', { cache: 'no-store' })
+    .then(response => response.ok ? response.json() : Promise.reject(new Error('refused')))
+    .then(({ lease }: { lease: Grant }) => {
+      renewing = false;
+      if (!valid) return;
+      valid = liveBudget(start, lease);
+      deadlineWall = Date.now() + (lease.expires - lease.serverNow) - 1000;
+    }, () => { renewing = false; if (valid) lockWork(); });
+  return true;
+}
+
+// A page frozen or put in the back-forward cache locked itself on the way out (pagehide, freeze). On return,
+// a hosted device that is online inside its lease reloads, so the server checks the session again.
+if (typeof window !== 'undefined') {
+  const reopen = () => { if (mayRenew()) location.reload(); };
+  window.addEventListener('pageshow', event => { if (event.persisted) reopen(); });
+  document.addEventListener('resume', reopen);
+}
+
 export function beginLease(start: Sample, grant: Grant, locked: () => void) {
   onLock = locked;
   valid = liveBudget(start, grant);
+  deadlineWall = Date.now() + (grant.expires - grant.serverNow) - 1000;
   online = grant.qualified === 'online';
   clearInterval(heartbeat);
   heartbeat = online ? setInterval(() => {
@@ -77,7 +116,8 @@ export function beginLease(start: Sample, grant: Grant, locked: () => void) {
 }
 
 export function requireLease() {
-  if (valid?.(sample())) return;
+  if (valid?.(sample()) || renewing && valid) return;
+  if (renew()) return;
   lockWork();
   throw new Error(lockedMessage);
 }

@@ -1,8 +1,9 @@
 import { reportCsv, type FinalReport } from './report-csv';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
-import { adoptScope, SignOutButton } from './session';
+import { adoptScope, signOut, SignOutButton } from './session';
+import { Profile, Shell, useMe, type Role as AccountRole } from './shell';
 import { ArrivalNote, autoResume, finishWorkspace, SyncedDrafts, useWorkspace, type WorkspaceEntry } from './workspace';
 
 // H4 My Counts and Setup. Setup commands need connectivity. A command whose reply was lost stays
@@ -19,13 +20,13 @@ type Detail = { countId: string; name: string; status: string; revision: number;
   blockers: Blocker[]; actions: Action[]; signInRequired: boolean };
 type Pending = { label: string; url: string; body: { operationId: string } & Record<string, unknown>; countId: string };
 type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string } | { view: 'sheet'; countId: string }
-  | { view: 'report'; countId: string } | { view: 'reports' };
+  | { view: 'report'; countId: string } | { view: 'reports' } | { view: 'profile' };
 
-export const isCountsRoute = (hash: string) => /^#\/(counts|setup|reports)(\/|$)/.test(hash);
+export const isCountsRoute = (hash: string) => /^#\/(counts|setup|reports|profile)(\/|$)/.test(hash);
 // Production pilot: what each screen is called when another device resumes it.
 const screenLabel: Record<Route['view'], string> = { home: 'Viewing My Counts', setup: 'Setting up a count',
   assign: 'Assigning lines and delegations', sheet: 'Working on a count sheet', report: 'Reading a final report',
-  reports: 'Viewing reports' };
+  reports: 'Viewing reports', profile: 'Viewing your profile' };
 // A resumed count-sheet entry also carries the sheet's view (filter, sort, line), kept in the sheet's own storage.
 function takeSheetView(scope: string, entry: WorkspaceEntry) {
   if (!entry.key.startsWith('sheet:')) return;
@@ -43,6 +44,7 @@ function route(hash: string): Route {
   const sheet = /^#\/counts\/(.+)$/.exec(hash);
   if (sheet) return { view: 'sheet', countId: decodeURIComponent(sheet[1]) };
   if (hash.startsWith('#/reports')) return { view: 'reports' };
+  if (hash.startsWith('#/profile')) return { view: 'profile' };
   return hash.startsWith('#/setup') ? { view: 'setup' } : { view: 'home' };
 }
 const statusName: Record<string, string> = { open: 'Open', submitted: 'Submitted', returned: 'Returned', approved: 'Approved' };
@@ -84,6 +86,7 @@ export function CountsApp() {
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState<Pending>();
   const [busy, setBusy] = useState(false);
+  const me = useMe();
 
   useEffect(() => {
     const start = sample();
@@ -213,22 +216,32 @@ export function CountsApp() {
     {error === lockedMessage && <p><a href="/login">Sign in</a></p>}</>;
   if (!home) return <main role="status">Loading My Counts…</main>;
   const current = route(hash);
-  const section = current.view === 'setup' ? 'setup' : current.view === 'reports' || current.view === 'report' ? 'reports' : 'dashboard';
+  const section = current.view === 'setup' ? 'setup' : current.view === 'reports' || current.view === 'report' ? 'reports'
+    : current.view === 'profile' ? 'profile' : 'dashboard';
+  // Hosted: the account role chooses the home and the navigation. Elsewhere (no /api/me) the H-phase layout stays.
+  const role: AccountRole | undefined = me ? (home.coordinator ? 'coordinator' : me.role) : undefined;
   const links: [string, string, string][] = home.coordinator ? sections : [['dashboard', '#/counts', 'My Counts']];
-  return <div className="protected-editor shell">
-    <header className="topbar"><a className="brand" href="#/counts">SpectoV<small>Stock counts</small></a>
+  const frame = (body: ReactNode) => role
+    ? <div className="protected-editor"><Shell me={me} role={role} active={section}>{body}</Shell></div>
+    : <div className="protected-editor shell">
+    <header className="topbar"><a className="brand" href="#/counts">InventoryStocks<small>Stock counts</small></a>
       <span className="who">{home.coordinator ? 'Coordinator' : 'Team member'}</span></header>
     <div className="layout"><aside className="sidebar"><nav aria-label="Counts">{links.map(([id, href, label], index) => <span key={id}>
       {home.coordinator && groupTitle[index] && <span className="group">{groupTitle[index]}</span>}
       <a href={href} className={id === section ? 'active' : undefined} aria-current={id === section ? 'page' : undefined}>{label}</a></span>)}</nav></aside>
-    <div className="content"><main>
+    <div className="content"><main>{body}</main><footer>InventoryStocks · Your work saves on this device and follows you to your other devices automatically.</footer>
+  </div></div></div>;
+  const homeView = role === 'counter' ? <CounterHome home={home} /> : role === 'reviewer' ? <ReviewerHome home={home} />
+    : role === 'resolver' ? <ResolverHome home={home} /> : home.coordinator ? <Dashboard home={home} /> : <MyCounts home={home} />;
+  return frame(<>
     <ArrivalNote />
     <p role="status" aria-label="Setup status">{message}</p>
     {pending && <section aria-label="Unconfirmed command">
       <p>{pending.label} has not been confirmed.</p>
       <button disabled={busy} onClick={check}>Check outcome</button> <button disabled={busy} onClick={retry}>Retry with the same command</button>
     </section>}
-    {current.view === 'home' && (home.coordinator ? <Dashboard home={home} /> : <MyCounts home={home} />)}
+    {current.view === 'home' && homeView}
+    {current.view === 'profile' && <Profile me={me} signOut={<button type="button" onClick={() => void signOut().catch(() => undefined)}>Sign out of this browser</button>} />}
     {current.view === 'reports' && <Reports home={home} />}
     {current.view === 'setup' && (home.coordinator ? <Setup scope={home.scope} busy={busy || Boolean(pending)} create={(name, items) => {
       const countId = crypto.randomUUID();
@@ -245,8 +258,7 @@ export function CountsApp() {
         `${enabled ? 'Delegate' : 'Withdraw'} ${roleName[role].toLowerCase()} ${userId}`, current.countId,
         `/api/counts/${encodeURIComponent(current.countId)}/delegations`, { role, userId, enabled })} />}
     <SignOutButton />
-  </main><footer>SpectoV stock counts · Your work saves on this device and follows you to your other devices automatically.</footer>
-  </div></div></div>;
+  </>);
 }
 
 // Production pilot: the Coordinator's sections, shared with the server-rendered pages.
@@ -290,6 +302,90 @@ function Dashboard({ home }: { home: Home }) {
   </section>;
 }
 
+// Role homes (owner decision, December 5, 2026, third). Each explains what the role does and lists only its work.
+const sheetHref = (count: Summary) => '#/counts/' + encodeURIComponent(count.countId);
+const Tile = ({ label, value, tone }: { label: string; value: number | string; tone: string }) =>
+  <div className={'tile ' + tone}><span>{label}</span><b>{value}</b></div>;
+function CountList({ counts, action, empty, detail }: { counts: Summary[]; action: string; empty: string; detail: (count: Summary) => ReactNode }) {
+  return counts.length ? <ul className="attention">{counts.map(count => <li key={count.countId}>
+    <b>{count.name}</b> <Badge status={count.status} /> {detail(count)} <a className="button-link" href={sheetHref(count)}>{action}</a></li>)}</ul>
+    : <p className="muted">{empty}</p>;
+}
+
+function CounterHome({ home }: { home: Home }) {
+  const mine = home.counts.filter(count => count.roles.includes('counter'));
+  const returned = mine.filter(count => count.status === 'returned');
+  const open = mine.filter(count => count.status === 'open');
+  const done = mine.filter(count => count.status === 'submitted' || count.status === 'approved');
+  const lines = mine.reduce((sum, count) => sum + count.mine, 0);
+  const progress = (count: Summary) => <><Progress done={count.counted} total={count.lines} /> · {count.mine} line{count.mine === 1 ? '' : 's'} yours</>;
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">My lines</h1>
+    <p className="muted">Count the lines assigned to you. Each line saves as you type and syncs to your other devices, also after working
+      offline. When the quantity differs from the expected one, give a reason before you record it. Submit the count when every line is counted;
+      after that it waits for a Reviewer, who approves it or returns it to you for corrections.</p>
+    <div className="tiles"><Tile label="Lines assigned to you" value={lines} tone="lines" /><Tile label="Counts to do" value={open.length} tone="open" />
+      <Tile label="Returned to you" value={returned.length} tone="submitted" /><Tile label="Submitted" value={done.length} tone="approved" /></div>
+    <SyncedDrafts />
+    <div className="card"><h2>Returned to you</h2><CountList counts={returned} action="Correct" empty="Nothing has been returned."
+      detail={count => <>{progress(count)}</>} /></div>
+    <div className="card"><h2>Lines to count</h2><CountList counts={open} action="Continue counting" empty="No open counts are assigned to you."
+      detail={count => <>{progress(count)}</>} /></div>
+    <div className="card"><h2>Submitted</h2><CountList counts={done} action="View" empty="You have not submitted a count yet."
+      detail={count => <span className="muted">{count.status === 'approved' ? 'approved' : 'waiting for review'}</span>} /></div>
+  </section>;
+}
+
+function ReviewerHome({ home }: { home: Home }) {
+  const mine = home.counts.filter(count => count.roles.includes('reviewer'));
+  const queue = mine.filter(count => count.status === 'submitted');
+  const waiting = mine.filter(count => count.status === 'open' || count.status === 'returned');
+  const history = mine.filter(count => count.status === 'approved');
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Review queue</h1>
+    <p className="muted">Open a submitted count and check its variances: choose <b>Show: Discrepancies</b> on the sheet to see only lines that
+      differ from the expected quantity, each with the counter's reason. Then approve the count, or return it with a reason so the counter
+      can correct it. Approving makes the final report.</p>
+    <div className="tiles"><Tile label="Waiting for you" value={queue.length} tone="submitted" /><Tile label="Still being counted" value={waiting.length} tone="open" />
+      <Tile label="Approved" value={history.length} tone="approved" /></div>
+    <div className="card"><h2>Submitted counts</h2><CountList counts={queue} action="Review" empty="Nothing is waiting for your review."
+      detail={count => <Progress done={count.counted} total={count.lines} />} /></div>
+    <div className="card"><h2>Still being counted</h2><CountList counts={waiting} action="View" empty="None."
+      detail={count => <Progress done={count.counted} total={count.lines} />} /></div>
+    <div className="card"><h2>History</h2>{history.length ? <ul className="attention">{history.map(count => <li key={count.countId}>
+      <b>{count.name}</b> <Badge status={count.status} /> <a className="button-link" href={sheetHref(count) + '/report'}>Final report</a></li>)}</ul>
+      : <p className="muted">You have not approved a count yet.</p>}</div>
+  </section>;
+}
+
+type OpenConflict = { id: string; itemId: string; countId: string; countName?: string; shelf: string; item: string };
+function ResolverHome({ home }: { home: Home }) {
+  const [conflicts, setConflicts] = useState<OpenConflict[]>();
+  const [counts, setCounts] = useState(0);
+  useEffect(() => {
+    let live = true;
+    fetch('/api/review', { cache: 'no-store' }).then(async response => {
+      const value = response.ok ? await response.json() : { counts: [], conflicts: [] };
+      if (live) { setConflicts(value.conflicts ?? []); setCounts((value.counts ?? []).length); }
+    }, () => { if (live) setConflicts([]); });
+    return () => { live = false; };
+  }, []);
+  const groups = new Map<string, OpenConflict[]>();
+  for (const conflict of conflicts ?? []) {
+    const name = conflict.countName ?? home.counts.find(count => count.countId === conflict.countId)?.name ?? 'A count';
+    groups.set(name, [...(groups.get(name) ?? []), conflict]);
+  }
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Open conflicts</h1>
+    <p className="muted">A conflict opens when two counters record different quantities for the same line. Compare what each one recorded
+      and choose the right quantity; the count can only be submitted once its conflicts are resolved.</p>
+    <div className="tiles"><Tile label="Open conflicts" value={conflicts?.length ?? '…'} tone="submitted" />
+      <Tile label="Counts you resolve for" value={counts} tone="open" /></div>
+    <div className="card">{!conflicts ? <p role="status">Loading conflicts…</p> : groups.size ? [...groups].map(([name, list]) =>
+      <div key={name}><h2>{name}</h2><ul className="attention">{list.map(conflict => <li key={conflict.id}>
+        {conflict.item} <span className="muted">· shelf {conflict.shelf}</span></li>)}</ul></div>)
+      : <p className="muted">No open conflicts. You will see them here when counters disagree.</p>}
+      {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/">Resolve conflicts</a></p>}</div>
+  </section>;
+}
+
 // Reports: every count's progress and outcome in one place, with the final report of each approved count.
 function Reports({ home }: { home: Home }) {
   const approved = home.counts.filter(count => count.status === 'approved').length;
@@ -308,7 +404,10 @@ function Reports({ home }: { home: Home }) {
 }
 
 // The people a Coordinator can give work to, for the assign screen's pickers. Empty where the server has none.
-type Person = { userId: string; email: string | null; roles: string[] };
+// The account role (hosted server) decides who appears in each picker: counters for lines, Reviewers and
+// conflict resolvers for delegations. People without a role (H-phase server) appear everywhere.
+type Person = { userId: string; email: string | null; roles: string[]; role?: AccountRole };
+const withRole = (people: Person[], role: AccountRole) => people.filter(person => !person.role || person.role === role);
 function usePeople(enabled: boolean) {
   const [people, setPeople] = useState<Person[]>([]);
   useEffect(() => {
@@ -417,7 +516,7 @@ function Assign({ countId, scope, busy, reloadKey, assign, people: pick = false 
         <td>{line.assignees?.join(', ') || 'Nobody'}</td></tr>)}</tbody></table>
     {pick && <p><button type="button" className="secondary" onClick={() => setChosen(detail.lines.map(line => line.itemId))}>Select all lines</button></p>}
     <label>Counter<input value={counter} list={pick ? 'people-counter' : undefined} onChange={event => setCounter(event.target.value.trim())} /></label>
-    {pick && <PeopleList id="people-counter" people={people} />}
+    {pick && <PeopleList id="people-counter" people={withRole(people, 'counter')} />}
     <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'assign:' + countId); assign(chosen.map(itemId => ({ itemId, userId: counter }))); }}>Assign</button>
   </section>;
 }
@@ -462,7 +561,7 @@ function Delegations({ countId, scope, busy, reloadKey, change, people: pick = f
       <label>Role<select value={role} onChange={event => setRole(event.target.value as Role)}>
         <option value="reviewer">Reviewer</option><option value="resolver">Conflict resolver</option></select></label>
       <label>Person<input value={person} list={pick ? 'people-delegate' : undefined} onChange={event => setPerson(event.target.value.trim())} /></label>
-      {pick && <PeopleList id="people-delegate" people={people} />}
+      {pick && <PeopleList id="people-delegate" people={withRole(people, role)} />}
       <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'delegate:' + countId); change(role, person, true); }}>Delegate</button></fieldset>}
     <table><caption>Delegation history</caption>
       <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">Change</th><th scope="col">By</th><th scope="col">Source</th><th scope="col">At (UTC)</th></tr></thead>

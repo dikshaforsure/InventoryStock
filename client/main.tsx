@@ -16,6 +16,7 @@ import './style.css';
 import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
 import { CountsApp, isCountsRoute } from './counts';
+import { Framed } from './shell';
 import { announceLine, ArrivalNote, deviceName, serverEntries, useCountName, useHosted, when } from './workspace';
 import { selectedItem, sheetLink, withSelection } from './selection';
 import { Paused, type PausedState } from './paused';
@@ -790,7 +791,7 @@ function Editor({ item, entry, token, empty, onRevision }: {
           <input readOnly={!editable} disabled={recovering} maxLength={512} aria-describedby="reason-hint" value={draft.reason ?? ''}
             onChange={event => change('reason', event.target.value)} />
         </label>
-        <p id="reason-hint">Explain a difference from the expected quantity. It is saved with this draft and sent with Record Count.</p>
+        <p id="reason-hint">{hosted ? 'Required when your quantity differs from the expected one. ' : ''}Explain a difference from the expected quantity. It is saved with this draft and sent with Record Count.</p>
         <dl>
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
@@ -899,7 +900,10 @@ function Editor({ item, entry, token, empty, onRevision }: {
 }
 
 // H4 My Counts and Setup live on their own routes; the item editor stays the default.
-createRoot(document.getElementById('root')!).render(isSignedOutPage() ? <SignedOut /> : isCountsRoute(location.hash) ? <CountsApp /> : <App />);
+// Hosted: the line editor and the conflict screen sit in the same shell as every other screen (Framed renders
+// the page alone where the server has no /api/me, as on the H-phase server).
+createRoot(document.getElementById('root')!).render(isSignedOutPage() ? <SignedOut /> : isCountsRoute(location.hash) ? <CountsApp />
+  : <Framed active={new URLSearchParams(location.search).has('item') ? 'dashboard' : 'conflicts'}><App /></Framed>);
 // The choice above is made once per load, so moving between My Counts and the item editor reloads the page.
 const startedOnCounts = isCountsRoute(location.hash);
 addEventListener('hashchange', () => { if (isCountsRoute(location.hash) !== startedOnCounts) location.reload(); });

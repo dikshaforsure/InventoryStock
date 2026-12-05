@@ -5,6 +5,7 @@ import https from 'node:https';
 import { once } from 'node:events';
 import express from 'express';
 import { createApp } from '../dist/server/app.js';
+import { hostedPolicy } from '../dist/server/policy.js';
 import { admit } from '../dist/server/sessions.js';
 import { database, httpsUrl, required, secret } from './config.mjs';
 import { registerCatalogPage } from './catalog.mjs';
@@ -71,7 +72,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='015-production-workspace.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='016-production-roles.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.
@@ -83,7 +84,7 @@ const attempts = loginAttempts();
 const login = await productionOidc(pool, inviteClaimer(pool));
 const noStore = res => res.set('Cache-Control', 'no-store');
 const rejected = res => noStore(res).status(403).type('html')
-  .send('<!doctype html><title>SpectoV</title><p>Sign-in was not completed. <a href="/login">Try again</a></p>');
+  .send('<!doctype html><title>InventoryStocks</title><p>Sign-in was not completed. <a href="/login">Try again</a></p>');
 
 upstream.get('/login', async (req, res) => {
   try {
@@ -93,21 +94,10 @@ upstream.get('/login', async (req, res) => {
     noStore(res).sendStatus(503);
   }
 });
-// Where sign-in lands: My Counts, except for a conflict resolver with nothing to count, whose screen is the
-// review list at '/' (My Counts lists counts by counter, Reviewer and Coordinator roles only).
-async function landing({ tenantId, userId }) {
-  try {
-    const { rows: [who] } = await pool.query(`SELECT
-      EXISTS (SELECT 1 FROM conflict_resolver d JOIN shared_count c USING (tenant_id,count_id)
-        WHERE d.tenant_id=$1 AND d.actor=$2 AND d.enabled AND c.is_open) AS resolver,
-      EXISTS (SELECT 1 FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
-        JOIN shared_count c ON c.tenant_id=r.tenant_id AND c.count_id=r.count_id
-        WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.assignment_active AND a.can_count AND c.is_open) AS counter,
-      EXISTS (SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled) AS coordinator`, [tenantId, userId]);
-    return who.resolver && !who.counter && !who.coordinator ? '/' : '/#/counts';
-  } catch {
-    return '/#/counts';
-  }
+// Where sign-in lands: the dashboard of the person's role (owner decision, December 5, 2026, third). Every
+// role's dashboard lives at /#/counts; the conflict resolver's lists open conflicts by count name.
+async function landing() {
+  return '/#/counts';
 }
 upstream.get('/login/callback', async (req, res) => {
   try {
@@ -185,15 +175,17 @@ thead th{font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:#6
 .badge.invited{background:#fff3d6;color:#7a5600}.badge.disabled{background:#f6e0dc;color:#8a2c1b}
 .chip{display:inline-block;margin:.1rem 0;padding:.15rem .5rem;border-radius:.35rem;background:#eef3f8;color:#2a4766;font-size:.82rem}
 [role=status]{padding:.7rem .9rem;background:#e8f5ec;border-left:4px solid #1f6b4a;border-radius:.4rem}[role=note]{padding:.6rem .9rem;background:#eef3f8;border-radius:.4rem}
-@media (max-width:760px){.layout{grid-template-columns:1fr}.sidebar{display:flex;flex-wrap:wrap;border-right:0;border-bottom:1px solid #dbe5dd}.sidebar .group{display:none}}`;
+.scroll{overflow-x:auto}
+@media (max-width:760px){.topbar{padding:0 1rem}.layout{grid-template-columns:1fr}.sidebar{display:flex;flex-wrap:wrap;gap:.2rem;border-right:0;border-bottom:1px solid #dbe5dd;padding:.5rem}
+.sidebar nav{display:flex;flex-wrap:wrap;gap:.2rem}.sidebar a{padding:.45rem .7rem}.sidebar .group{display:none}main{margin:1rem auto}label{margin-right:.5rem}}`;
 const sections = [['dashboard', '/#/counts', 'Dashboard'], ['setup', '/#/setup', 'Set up a count'], ['reports', '/#/reports', 'Reports'],
-  ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
+  ['people', '/admin/invites', 'People and roles'], ['catalog', '/admin/catalog', 'Catalog'], ['profile', '/#/profile', 'Profile']];
 const sidebar = active => `<aside class="sidebar"><nav aria-label="Sections">${sections.map(([id, href, label], index) =>
-  `${index === 0 ? '<div class="group">Work</div>' : index === 3 ? '<div class="group">Manage</div>' : ''}<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav></aside>`;
-const footer = '<footer>SpectoV stock counts · Your work saves on this device and follows you to your other devices automatically.</footer>';
+  `${index === 0 ? '<div class="group">Work</div>' : index === 3 ? '<div class="group">Manage</div>' : index === 5 ? '<div class="group">You</div>' : ''}<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav></aside>`;
+const footer = '<footer>InventoryStocks · Your work saves on this device and follows you to your other devices automatically.</footer>';
 const page = (res, status, body, active) => noStore(res).status(status).type('html')
-  .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>SpectoV</title><style>${pageStyle}</style>
-<header class="topbar"><a class="brand" href="/#/counts">SpectoV<small>Stock counts</small></a>${active ? '<span class="who">Coordinator</span>' : ''}</header>
+  .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>InventoryStocks</title><style>${pageStyle}</style>
+<header class="topbar"><a class="brand" href="/#/counts">InventoryStocks<small>Stock counts</small></a>${active ? '<span class="who">Coordinator</span>' : ''}</header>
 ${active ? `<div class="layout">${sidebar(active)}<div class="content"><main>${body}</main>${footer}</div></div>`
     : `<div class="plain"><main>${body}</main></div>`}<script>${keepDrafts}</script>`);
 const liveSession = async req => {
@@ -235,6 +227,9 @@ upstream.post('/device/enroll', express.urlencoded({ extended: false, limit: '1k
 // gets the same 24-hour offline lease, with the unchanged lease, revocation, recovery and conflict rules. No
 // device needs enrolling. The enrollment routes stay only so existing links answer; they no longer change anything.
 const qualified = () => true;
+// Owner decisions, December 5, 2026 (third): 7-day sign-in with a 24-hour lease from the last server contact,
+// no fresh sign-in after a Return, and a reason for any variance at Record Count (server/policy.ts).
+hostedPolicy.enabled = true;
 const app = createApp(pool, session.read, qualified, session.read);
 app.set('trust proxy', trust);
 upstream.use(app);
@@ -291,7 +286,7 @@ try {
   await Promise.all([pool.end(), healthPool.end()]);
   throw error;
 }
-console.log('SpectoV HTTPS foundation listening');
+console.log('InventoryStocks HTTPS foundation listening');
 
 function shutdown() {
   const deadline = setTimeout(() => process.exit(1), 10000);

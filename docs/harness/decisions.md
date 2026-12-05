@@ -309,3 +309,15 @@ This supersedes, for the hosted product only, SPEC.md's "Synchronization require
 - competing recordings are kept for a resolver.
 
 SPEC.md and PLAN.md are not edited. Verified by `production/pilot-auto.spec.mjs`, which replaces `pilot-devices.spec.mjs`.
+
+## Production pilot: roles, 7-day sessions and submission rules (December 5, 2026, third decision)
+
+Asked while building role-based screens, the owner chose, for the hosted production server only (`server/policy.ts`, switched on by `production/start.mjs`; the H-phase test server keeps every accepted H1 to H5 rule):
+1. **Account roles.** The Coordinator picks a role at invite (Counter by default, Reviewer, Conflict resolver or Coordinator) and can change it on People; it applies at the person's next request. The role decides the interface (dashboard and navigation) and who appears in each picker. Per-count assignment and delegation still decide which counts a person works on, and every server authorization check is unchanged. The Coordinator role is kept in step with `count_coordinator`. Migration `016-production-roles.sql`.
+2. **Re-editing after Submit.** Only after the Reviewer returns the count, and with no fresh sign-in after a Return. Record and resolution grants carry their own minting time, so a grant fetched after the Return passes the closure fence, while commands queued before the count closed are still refused as closed.
+3. **Sessions and the offline lease.** The sign-in lasts 7 days in the same browser. The offline lease runs 24 hours from the last server contact, never past the session's end. Cause of the reported 2 to 3 minute "logout": not the cookie (24 h), but the client's continuity check, which locked protected work when a background tab, a sleeping device or a frozen phone page paused its timers. While online and inside the lease, such a lock is now re-checked with the server (`/api/session/grant`) instead of asking for a sign-in. Still needing a fresh sign-in: offline beyond the lease, a server refusal, sign-out, revocation and a device displaced as the active editor.
+4. **Variance reasons.** The server refuses Record Count for a quantity that differs from the expected one without a reason (422 `reason-required`), and still blocks Submit. The Reviewer gives a reason only when returning a count; Approve needs none.
+
+Also: the product is shown as **InventoryStocks**. Internal identifiers (cookie names, storage keys, database, repository) keep the SpectoV name so existing sessions and device work survive.
+
+This supersedes, for the hosted product only, decision 3's fresh sign-in after Return and the 24-hour session. SPEC.md and PLAN.md are not edited.
