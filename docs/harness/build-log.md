@@ -1393,3 +1393,47 @@ SPEC.md and PLAN.md unchanged. Working-copy SHA-256 (LF):
 - tests/h5-02-api.spec.js 77ecd89333bf2f6b67644fc8fc90d3d57785bb3a1795a4255dee81b4fdc56da8
 
 Next: slice 4, the migration suite. Nothing pushed or deployed.
+
+### H5-02 slice 4, 7186b09: migration suite and storage-loss notice (Q8)
+
+**Product changes (disclosed)**
+- `client/checkpoint.ts`: an IndexedDB `VersionError` (the database was written by a newer client) now maps to `IncompatibleCheckpointError`. The app shows "Update SpectoV to a compatible version to open this draft. It is still saved on this device." and keeps the bytes. New read-only `hasLocalWork(scope)`.
+- `client/main.tsx`: when this device holds no saved work for the account, the editor shows a status notice: drafts never synced and recordings never sent from a cleared browser are gone, and Find drafts lists the drafts synced to the server.
+- Q8 interpretation: "lists synced drafts" is met by Find drafts on request, not by an automatic fetch. An automatic fetch on an empty device was tried and broke `tests/h2-d.spec.js:163` (Find drafts blocked); it was removed. The H2 test is unchanged.
+
+**Tests added**
+- `tests/h5-migrations.test.mjs` (added to `npm run test:db`; each case in its own schema, left in place, never dropped):
+  1. The H4 state at 1bbecad, with approved, unaudited, open and returned counts, upgraded through 001–011: every H4 row unchanged; `approved_report` holds exactly the two approved counts with their literal lines, approver, operation and audit time; `delegation_event` holds the 2 seed rows; the snapshot refuses an update; re-running 001–011 changes no data and no object.
+  2. 010, then 011, sent without the final COMMIT and terminated while `idle in transaction`: nothing written; each then completes with correct rows.
+- `tests/h5-02-migration.spec.js` (3 Edge tests):
+  1. An interrupted IndexedDB upgrade (version 1 held open by an older tab) is abandoned with version, stores, every record and localStorage value equal; after reload it completes to version 2 with every record kept, nothing uploaded.
+  2. A version-3 database and an unknown schema-9 draft are both refused with the update message, no Save button, bytes unchanged, nothing uploaded.
+  3. Q8: the notice shows on a first visit and is absent when the account has local work; after cleared data, the official quantity is from the server, Find drafts lists the synced draft only, the device-only draft does not appear, nothing uploaded.
+
+**Test defects found during development and fixed before the commit**
+1. The automatic Find drafts list broke H2-D (above); product change reverted, not the H2 test.
+2. `interrupted()` did not close its connection when a migration failed. During the mutation batch this left a session `idle in transaction (aborted)`, kept `node --test` alive, and stalled the batch for about 57 minutes (no time limit, output buffered). Recovery: only this session's processes were stopped; the mutated `db/010` line was restored from the saved copy (cmp equal, `git diff db/` clean). The helper is now try/finally. Remaining mutations were then run one at a time, time-limited, with visible output.
+3. The Q8 assertion `not.toContainText('77')` matched a random count ID on the first full gate run (140 passed, 1 failed; counted as a failed run). It was narrowed to "77 units" and the two quantity field values. Legitimate assertion change.
+- One mutation retry was inconclusive (port 4173 held by the work/prod session; the runner misreported exit 0). The runner now reports from the log; the retry was rerun and not counted.
+
+**Mutation checks** (each applied, rebuilt, run time-limited, restored and checked with `cmp`):
+| Mutation | Caught by |
+|---|---|
+| VersionError mapping removed | newer-client Edge test |
+| `hasLocalWork` always true | Q8 test |
+| `hasLocalWork` always false | Q8 test |
+| abandoned-upgrade guard removed | interrupted-upgrade test |
+| 010 tenant filter removed | both db tests (the migration errors; caught by failure, not by row comparison) |
+| 010 without BEGIN | interrupted test ("is still uncommitted", got `idle`) |
+| 011 backfill not idempotent | re-run no-op assertion |
+
+**Developmental results** (not owner evidence):
+- build 0; unit 31/31; routes 2/2; test:db 14/14;
+- full Edge 141 passed on fresh database h502s4full_1796466639;
+- H4 invariants 14/14 true.
+
+SPEC.md and PLAN.md unchanged. Committed SHA-256 (LF):
+- tests/h5-02-migration.spec.js 6673130ccf56630618210a1da757bee364b4875a76bc4eb6fb2cfb044eb19150
+- tests/h5-migrations.test.mjs 5de16d9b692ccc91dac2924483d5492b3863e7dd175237c0ef04cc1fff9c5978
+
+Next: slice 5 on the owner's word. Nothing pushed or deployed.
