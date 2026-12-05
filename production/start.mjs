@@ -7,6 +7,7 @@ import express from 'express';
 import { createApp } from '../dist/server/app.js';
 import { admit } from '../dist/server/sessions.js';
 import { database, httpsUrl, required, secret } from './config.mjs';
+import { inviteClaimer, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { loginAttempts, readCookie, sessions } from './session.mjs';
 
@@ -19,13 +20,17 @@ function port(value, name) {
   return Number(value);
 }
 
-const appPort = port(process.env.APP_PORT ?? '4183', 'APP_PORT');
-const tlsPort = port(process.env.TLS_PORT ?? (origin.port || '443'), 'TLS_PORT');
+// INGRESS=platform: a hosting platform (Render) terminates HTTPS and forwards plain HTTP to PORT.
+// INGRESS=tls (default): this process terminates HTTPS itself in front of a loopback application port.
+const platform = process.env.INGRESS === 'platform';
+if (!platform && process.env.INGRESS !== undefined && process.env.INGRESS !== 'tls') throw new Error('Invalid INGRESS');
+const appPort = port(process.env.APP_PORT ?? process.env.PORT ?? '4183', 'APP_PORT');
+const tlsPort = platform ? 0 : port(process.env.TLS_PORT ?? (origin.port || '443'), 'TLS_PORT');
 if (appPort === tlsPort) throw new Error('APP_PORT and TLS_PORT must differ');
-const [cert, key] = await Promise.all([
-  readFile(required('TLS_CERT_FILE')), readFile(required('TLS_KEY_FILE')),
-  access(new URL('../dist/client/index.html', import.meta.url)),
-]);
+const [cert, key] = platform
+  ? await access(new URL('../dist/client/index.html', import.meta.url)).then(() => [])
+  : await Promise.all([readFile(required('TLS_CERT_FILE')), readFile(required('TLS_KEY_FILE')),
+    access(new URL('../dist/client/index.html', import.meta.url))]);
 
 const pool = await database();
 const healthPool = await database({ max: 1, statement_timeout: 1500, query_timeout: 2500 });
@@ -35,8 +40,19 @@ for (const db of [pool, healthPool]) db.on('error', () => console.error('Idle da
 const proof = randomBytes(32).toString('hex');
 const upstream = express();
 upstream.disable('x-powered-by');
-upstream.set('trust proxy', ip => ip === loopback);
+const trust = platform ? 1 : ip => ip === loopback;
+upstream.set('trust proxy', trust);
 upstream.use((req, res, next) => {
+  if (platform) {
+    // The platform's proxy is the one trusted hop. Health probes may arrive without forwarding headers.
+    if (req.path.startsWith('/health/')) return next();
+    if (req.protocol !== 'https' || req.get('host') !== origin.host) {
+      res.set('Cache-Control', 'no-store').sendStatus(400);
+      return;
+    }
+    res.set({ 'Strict-Transport-Security': 'max-age=31536000', 'X-Content-Type-Options': 'nosniff' });
+    return next();
+  }
   const presented = Buffer.from(req.get('x-spectov-ingress') ?? '');
   if (req.socket.remoteAddress !== loopback || presented.length !== proof.length ||
       !timingSafeEqual(presented, Buffer.from(proof))) {
@@ -51,7 +67,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='013-production-devices.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='014-production-invites.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.
@@ -60,7 +76,7 @@ upstream.get('/health/ready', async (_req, res) => {
 });
 const session = sessions(await secret('SESSION_SECRET'));
 const attempts = loginAttempts();
-const login = await productionOidc(pool);
+const login = await productionOidc(pool, inviteClaimer(pool));
 const noStore = res => res.set('Cache-Control', 'no-store');
 const rejected = res => noStore(res).status(403).type('html')
   .send('<!doctype html><title>SpectoV</title><p>Sign-in was not completed. <a href="/login">Try again</a></p>');
@@ -107,6 +123,8 @@ const liveSession = async req => {
   return principal && await admit(pool, principal) ? principal : null;
 };
 
+registerInvitePage(upstream, { pool, origin, liveSession, page });
+
 upstream.get('/device/enroll', (req, res) => {
   const code = typeof req.query.code === 'string' && /^[A-Za-z0-9_-]{24}$/.test(req.query.code) ? req.query.code : '';
   page(res, code ? 200 : 400, code ? `<h1>Qualify this device for offline work</h1>
@@ -148,7 +166,7 @@ upstream.use('/api', async (req, _res, next) => {
 });
 const qualified = req => req.spectovQualified === true ? true : 'online';
 const app = createApp(pool, session.read, qualified, session.read);
-app.set('trust proxy', ip => ip === loopback);
+app.set('trust proxy', trust);
 upstream.use(app);
 
 const hopByHop = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -161,7 +179,7 @@ function endToEnd(headers) {
 }
 
 const backend = http.createServer(upstream);
-const proxy = https.createServer({ cert, key, minVersion: 'TLSv1.2' }, (req, res) => {
+const proxy = platform ? null : https.createServer({ cert, key, minVersion: 'TLSv1.2' }, (req, res) => {
   res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (req.headers.host !== origin.host || !req.url.startsWith('/') || req.url.startsWith('//')) {
@@ -195,11 +213,11 @@ const proxy = https.createServer({ cert, key, minVersion: 'TLSv1.2' }, (req, res
 });
 
 try {
-  await once(backend.listen(appPort, loopback), 'listening');
-  await once(proxy.listen(tlsPort, process.env.TLS_BIND ?? loopback), 'listening');
+  await once(backend.listen(appPort, platform ? '0.0.0.0' : loopback), 'listening');
+  if (proxy) await once(proxy.listen(tlsPort, process.env.TLS_BIND ?? loopback), 'listening');
 } catch (error) {
   backend.close();
-  proxy.close();
+  proxy?.close();
   await Promise.all([pool.end(), healthPool.end()]);
   throw error;
 }
@@ -208,10 +226,11 @@ console.log('SpectoV HTTPS foundation listening');
 function shutdown() {
   const deadline = setTimeout(() => process.exit(1), 10000);
   deadline.unref();
-  proxy.close(() => backend.close(async () => {
+  const closeBackend = () => backend.close(async () => {
     await Promise.all([pool.end(), healthPool.end()]);
     clearTimeout(deadline);
-  }));
+  });
+  if (proxy) proxy.close(closeBackend); else closeBackend();
 }
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);

@@ -32,6 +32,7 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
   const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const codes = new Map();
   let subject;
+  let email;
   const provider = https.createServer({ cert: ca, key: readFileSync(keyFile) }, async (req, res) => {
     const url = new URL(req.url, issuer);
     const json = (status, body) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -45,7 +46,7 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
       const p = url.searchParams;
       assert.equal(p.get('client_id'), clientId);
       const code = randomUUID();
-      codes.set(code, { nonce: p.get('nonce'), challenge: p.get('code_challenge'), sub: subject });
+      codes.set(code, { nonce: p.get('nonce'), challenge: p.get('code_challenge'), sub: subject, email });
       const back = new URL(p.get('redirect_uri'));
       back.searchParams.set('code', code);
       back.searchParams.set('state', p.get('state'));
@@ -65,7 +66,8 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
       }
       const now = Math.floor(Date.now() / 1000);
       const payload = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ iss: issuer, aud: clientId, sub: grant.sub,
-        iat: now, exp: now + 300, auth_time: now, nonce: grant.nonce })}`;
+        iat: now, exp: now + 300, auth_time: now, nonce: grant.nonce,
+        ...(grant.email ? { email: grant.email.address, email_verified: grant.email.verified } : {}) })}`;
       const id_token = `${payload}.${sign('RSA-SHA256', Buffer.from(payload), privateKey).toString('base64url')}`;
       return json(200, { access_token: 'unused', token_type: 'Bearer', id_token });
     }
@@ -118,8 +120,9 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
   const cookieOf = (res, name) => res.headers['set-cookie']?.find(c => c.startsWith(`${name}=`))?.split(';')[0];
   const navigate = { accept: 'text/html', 'sec-fetch-mode': 'navigate' };
 
-  async function signIn(sub, { keepBinding = true } = {}) {
+  async function signIn(sub, { keepBinding = true, mail, verified = true } = {}) {
     subject = sub;
+    email = mail ? { address: mail, verified } : undefined;
     const start = await request(`${origin}/login`);
     assert.equal(start.status, 303);
     const binding = cookieOf(start, '__Host-spectov-login');
@@ -130,11 +133,12 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
     const done = await request(callback, { headers: keepBinding ? { cookie: binding } : {} });
     return { done, callback, binding, session: cookieOf(done, '__Host-spectov-session') };
   }
-  const setSubject = sub => { subject = sub; };
+  const setSubject = (sub, mail) => { subject = sub; email = mail ? { address: mail, verified: true } : undefined; };
   const stop = async () => {
     server.kill();
     provider.close();
     await once(server, 'exit').catch(() => {});
   };
-  return { origin, issuer, ca, dir, admin, request, api, cookieOf, navigate, signIn, setSubject, stop, log: () => log };
+  return { origin, issuer, ca, dir, node, certFile, secretFile, clientId, clientSecret, admin, request, api, cookieOf, navigate, signIn,
+    setSubject, stop, log: () => log };
 }

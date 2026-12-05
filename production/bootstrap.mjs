@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { database, httpsUrl, transaction } from './config.mjs';
+import { createInvite } from './invites.mjs';
 
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
@@ -119,6 +120,7 @@ const valid = slug.test(tenant ?? '') && (
   (command === 'catalog' && args.length === 1 && user.length > 0) ||
   (command === 'user' && args.length === 3 && slug.test(user)) ||
   (command === 'disable' && args.length === 1 && slug.test(user)) ||
+  (command === 'invite' && [2, 3].includes(args.length) && (args[2] === undefined || args[2] === 'coordinator')) ||
   (['device', 'device-revoke'].includes(command) && args.length === 1 && slug.test(user)) ||
   (command === 'role' && Object.hasOwn(roleArgs, role) && args.length === roleArgs[role] && slug.test(user) &&
     (target === undefined || text(target, 160)) && (delegator === undefined || slug.test(delegator))));
@@ -138,6 +140,8 @@ try {
     if (command === 'user') return account(db, tenant, ...args);
     if (command === 'disable') return disable(db, tenant, user);
     if (command === 'device') return device(db, tenant, user);
+    if (command === 'invite') return createInvite(db, { tenantId: tenant, email: args[0], userId: args[1],
+      coordinator: args[2] === 'coordinator', invitedBy: 'production-admin' });
     if (command === 'device-revoke') return deviceRevoke(db, tenant, user);
     return provisionRole(db, tenant, ...args);
   });

@@ -54,3 +54,16 @@ Enroll a device: `node production/bootstrap.mjs device TENANT LABEL` prints a on
 ## Local staging check
 
 `node production/staging-check.mjs` runs the server against a synthetic HTTPS identity provider and checks sign-in, the redirect, the binding and replay refusals, unprovisioned identities, cookie tampering account disabling, device enrollment and revocation, and the first vertical slice: a Coordinator creates and assigns a count, a counter saves a draft on one device and resumes it after signing in on another. It needs `openssl`, a build, ports 4183 to 4185 and a migrated disposable database in `DATABASE_URL` (for example on port 55481).
+
+## Deploy the hackathon pilot on Render (free)
+
+Render terminates HTTPS and forwards plain HTTP to `PORT`; `INGRESS=platform` runs the server that way (trusting one proxy hop, requiring the forwarded HTTPS scheme and the configured host). `render.yaml` at the repository root is a blueprint for the web service and a free PostgreSQL database. Every start runs the migrations and `production/setup.mjs`, which creates the tenant, invites `PILOT_COORDINATOR_EMAIL` as Coordinator (user ID `coordinator`) and imports `production/demo-catalog.json` (or `PILOT_CATALOG`). Re-running changes nothing that already exists.
+
+1. Google Cloud console → APIs & Services → Credentials → Create OAuth client ID → Web application. Authorized redirect URI: `https://<your-service>.onrender.com/login/callback`. Configure the consent screen (External, Testing) and add your pilot users' Gmail addresses as test users.
+2. Render → New → Blueprint → this repository. Fill `PUBLIC_ORIGIN`, `OIDC_REDIRECT_URI`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `PILOT_COORDINATOR_EMAIL`.
+3. Open the site and sign in with the Coordinator's Google account. Open `/admin/invites` to invite people by their Google email with a user ID, then create a count, assign lines to those user IDs and delegate a Reviewer or conflict resolver in the app.
+4. Laptop A: run `node production/bootstrap.mjs device pilot laptop-a` with `DATABASE_URL` set to the database's external URL (add `?sslmode=require`), then open the printed link on the laptop while signed in. Tablet B needs nothing: every other browser is online-only.
+
+Suggested demo roles: one Coordinator (you), two counters (`counter-1`, `counter-2`), one Reviewer who is also the conflict resolver (`reviewer-1`).
+
+Free-plan limits: the service sleeps after about 15 minutes idle (open it a minute before a demo), and the free database is temporary and has no backups. For a manual backup run `pg_dump "<external database URL>" > spectov-backup.sql`.

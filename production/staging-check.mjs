@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import http from 'node:http';
+import { once } from 'node:events';
 import { startStaging } from './harness.mjs';
 
-const { origin, issuer, dir, admin, request, api, cookieOf, navigate, signIn, stop, log } = await startStaging();
+const staging = await startStaging();
+const { origin, issuer, dir, admin, request, api, cookieOf, navigate, signIn, stop, log } = staging;
 const run = randomBytes(3).toString('hex');
 const coordinator = `coord-${run}`;
 const counter = `counter-${run}`;
@@ -116,6 +119,61 @@ try {
     assert.equal((await api(session, '/api/counts')).json().lease.qualified, 'online');
     assert.equal((await admin('device-revoke', 'pilot', `laptop-${run}`)).code, 0);
     assert.equal((await api(both, '/api/counts')).json().lease.qualified, 'online');
+  });
+  await check('invites: the first Coordinator joins by verified email and invites a counter in-app', async () => {
+    const boss = `boss-${run}@example.test`;
+    assert.equal((await admin('invite', 'pilot', boss, `boss-${run}`, 'coordinator')).code, 0);
+    assert.equal((await signIn(`google-boss-${run}`, { mail: boss, verified: false })).done.status, 403);
+    const joined = await signIn(`google-boss-${run}`, { mail: boss.toUpperCase() });
+    assert.equal(joined.done.status, 303);
+    const home = (await api(joined.session, '/api/counts')).json();
+    assert.equal(home.coordinator, true);
+    assert.equal((await api(joined.session, '/admin/invites')).status, 200);
+    const counterMail = `counter2-${run}@example.test`;
+    const forged = await api(joined.session, '/admin/invites', { method: 'POST', headers: { origin: 'https://evil.test' },
+      form: { email: counterMail, userId: `counter2-${run}` } });
+    assert.equal(forged.status, 403);
+    const sent = await api(joined.session, '/admin/invites', { method: 'POST', headers: { origin },
+      form: { email: counterMail, userId: `counter2-${run}` } });
+    assert.equal(sent.status, 200, sent.body);
+    assert.match(sent.body, new RegExp(`counter2-${run}`));
+    const clash = await api(joined.session, '/admin/invites', { method: 'POST', headers: { origin },
+      form: { email: `other-${run}@example.test`, userId: `boss-${run}` } });
+    assert.equal(clash.status, 400);
+    const member = await signIn(`google-counter2-${run}`, { mail: counterMail });
+    assert.equal(member.done.status, 303);
+    const memberHome = (await api(member.session, '/api/counts')).json();
+    assert.equal(memberHome.coordinator, false);
+    assert.equal(memberHome.scope, JSON.stringify(['pilot', `counter2-${run}`]));
+    assert.equal((await api(member.session, '/admin/invites')).status, 403);
+    // The invite is used up: another Google account with the same email gets nothing.
+    assert.equal((await signIn(`google-impostor-${run}`, { mail: counterMail })).done.status, 403);
+    assert.match((await api(joined.session, '/admin/invites')).body, /Joined/);
+  });
+  await check('platform mode (Render): plain HTTP on PORT behind the platform proxy', async () => {
+    const platform = staging.node(['production/start.mjs'], { INGRESS: 'platform', PORT: '4186', PUBLIC_ORIGIN: origin,
+      SESSION_SECRET_FILE: staging.secretFile, OIDC_ISSUER: issuer, OIDC_CLIENT_ID: staging.clientId,
+      OIDC_CLIENT_SECRET: staging.clientSecret, OIDC_REDIRECT_URI: `${origin}/login/callback`, NODE_EXTRA_CA_CERTS: staging.certFile });
+    try {
+      await new Promise((resolve, reject) => {
+        platform.stdout.on('data', d => { if (String(d).includes('listening')) resolve(); });
+        platform.once('exit', () => reject(new Error('platform server exited')));
+      });
+      const get = (path, headers = {}) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: 4186, path, headers },
+        res => { res.resume(); res.on('end', () => resolve(res)); }).on('error', reject));
+      const host = new URL(origin).host;
+      assert.equal((await get('/health/ready')).statusCode, 200);
+      assert.equal((await get('/login', { host })).statusCode, 400);
+      assert.equal((await get('/login', { host: 'evil.test', 'x-forwarded-proto': 'https' })).statusCode, 400);
+      const login = await get('/login', { host, 'x-forwarded-proto': 'https' });
+      assert.equal(login.statusCode, 303);
+      assert.ok(login.headers.location.startsWith(`${issuer}/authorize`));
+      assert.match(login.headers['strict-transport-security'], /max-age/);
+      assert.equal((await get('/api/counts', { host, 'x-forwarded-proto': 'https' })).statusCode, 401);
+    } finally {
+      platform.kill();
+      await once(platform, 'exit').catch(() => {});
+    }
   });
   await check('a replayed callback is refused', async () => {
     assert.equal((await request(callback, { headers: { cookie: binding } })).status, 403);

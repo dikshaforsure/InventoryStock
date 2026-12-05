@@ -1,0 +1,10 @@
+[
+  {"id":"demo-bins","name":"Storage bins","shelf":"Aisle 1","packSize":6,"onHand":24},
+  {"id":"demo-gloves","name":"Nitrile gloves","shelf":"Aisle 1","packSize":10,"onHand":120},
+  {"id":"demo-tape","name":"Packing tape","shelf":"Aisle 2","packSize":12,"onHand":36},
+  {"id":"demo-labels","name":"Shipping labels","shelf":"Aisle 2","packSize":50,"onHand":500},
+  {"id":"demo-boxes","name":"Cardboard boxes","shelf":"Aisle 3","packSize":20,"onHand":80},
+  {"id":"demo-markers","name":"Permanent markers","shelf":"Aisle 3","packSize":12,"onHand":48},
+  {"id":"demo-cutters","name":"Box cutters","shelf":"Aisle 4","packSize":5,"onHand":15},
+  {"id":"demo-wrap","name":"Bubble wrap rolls","shelf":"Aisle 4","packSize":4,"onHand":16}
+]

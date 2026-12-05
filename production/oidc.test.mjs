@@ -13,7 +13,7 @@ const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS2
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 async function fixture({ claims = {}, wrongSignature = false, missingToken = false, registered = true,
-  discoveryIssuer = issuer, tokenError = false } = {}) {
+  discoveryIssuer = issuer, tokenError = false, claimInvite } = {}) {
   const metadata = {
     issuer: discoveryIssuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
     jwks_uri: `${issuer}/jwks`, id_token_signing_alg_values_supported: ['RS256'],
@@ -32,7 +32,7 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
         : { rowCount: 0, rows: [] };
     },
   };
-  const login = await createLogin({ issuer, redirectUri, clientId, clientSecret, pool,
+  const login = await createLogin({ issuer, redirectUri, clientId, clientSecret, pool, claimInvite,
     async fetch(url, options) {
       switch (String(url)) {
         case `${issuer}/.well-known/openid-configuration`:
@@ -152,3 +152,26 @@ test('valid ID token for an unknown or disabled account is denied', async () => 
 test('discovery refuses an issuer mismatch', async () => {
   await assert.rejects(fixture({ discoveryIssuer: 'https://elsewhere.example.test' }), /issuer/i);
 });
+
+test('an unknown identity with a provider-verified email claims its invite; scope asks for email', async () => {
+  const claimed = [];
+  const flow = await fixture({ registered: false, claims: { email_verified: true },
+    claimInvite: async request => { claimed.push(request); return { tenantId: 'pilot', userId: 'counter-1' }; } });
+  assert.equal(flow.authorizationUrl.searchParams.get('scope'), 'openid email');
+  const { sessionId, ...principal } = await flow.complete();
+  assert.deepEqual(principal, { tenantId: 'pilot', userId: 'counter-1', authenticatedAt: flow.now * 1000 });
+  assert.deepEqual(claimed, [{ issuer, subject: 'IdP-Subject-Preserves-Case', email: 'ignored@example.test' }]);
+});
+
+for (const [name, options] of Object.entries({
+  'an unverified email': { claims: { email_verified: false }, result: { tenantId: 'pilot', userId: 'x' } },
+  'a verified email with no open invite': { claims: { email_verified: true }, result: null },
+})) {
+  test(`${name} is denied`, async () => {
+    let calls = 0;
+    const flow = await fixture({ registered: false, claims: options.claims,
+      claimInvite: async () => { calls++; return options.result; } });
+    await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+    assert.equal(calls, options.claims.email_verified ? 1 : 0);
+  });
+}

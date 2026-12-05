@@ -23,11 +23,11 @@ test.afterAll(async () => {
   await db?.end();
 });
 
-async function device(name) {
+async function device(name, options = {}) {
   const profile = mkdtempSync(join(tmpdir(), `spectov-${name}-`));
   const context = await chromium.launchPersistentContext(profile, {
     channel: process.env.H1_BROWSER_CHANNEL || 'msedge', ignoreHTTPSErrors: true, args: ['--ignore-certificate-errors'],
-    baseURL: staging.origin,
+    baseURL: staging.origin, ...options,
   });
   return { context, page: context.pages()[0] ?? await context.newPage() };
 }
@@ -86,7 +86,9 @@ test('Laptop A (qualified) -> Tablet B (online-only) -> Laptop A with explicit s
   expect((await staging.admin('role', 'pilot', resolver, 'resolver', countId, coordinator)).code).toBe(0);
 
   const laptop = await device('laptop-a');
-  const tablet = await device('tablet-b');
+  // Tablet B as an Android tablet in Chrome: touch, mobile viewport and user agent.
+  const tablet = await device('tablet-b', { viewport: { width: 800, height: 1280 }, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' });
   try {
     // 1. Laptop A signs in and is enrolled as the qualified offline device.
     await signIn(laptop.page, `sub-${counter}`);
