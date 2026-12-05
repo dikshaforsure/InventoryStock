@@ -290,6 +290,6 @@ Implemented at `cec7c31` on `prod-pilot`:
 - server and client: an additive `'online'` device profile and lease kind; existing qualified and unqualified profiles are unchanged;
 - production: device enrollment by a one-time code.
 
-Verified in `production/pilot-devices.spec.mjs`: Laptop A → Tablet B → Laptop A in two separate Edge profiles over HTTPS with OIDC sign-in, 3 of 3 runs. Both observations were kept in one conflict, which a delegated resolver settled. The H-phase browser suite was not run at `cec7c31`, because ports 4173 and 4174 were in use by another session.
+Verified in `production/pilot-devices.spec.mjs`: Laptop A → Tablet B → Laptop A in two separate Edge profiles over HTTPS with OIDC sign-in, 3 of 3 runs. Both observations were kept in one conflict, which a delegated resolver settled. The full H-phase browser suite later passed at `cec7c31`: 126 of 126 in Edge, on a freshly seeded database, run alone once ports 4173 and 4174 were free.
 
 Not changed by this decision: the H5 physical qualification and its fixture profile, SPEC.md and PLAN.md.
