@@ -172,11 +172,15 @@ export function CountsApp() {
     await settle(waiting, response.ok ? (succeeded ? 200 : 409) : response.status, outcome);
   });
 
-  if (error) return <main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>;
+  // Production pilot: a way back to sign-in from the lock. The shell worker serves '/' from its cache,
+  // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
+  if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
+    {error === lockedMessage && <p><a href="/login">Sign in</a></p>}</>;
   if (!home) return <main role="status">Loading My Counts…</main>;
   const current = route(hash);
   return <div className="protected-editor"><main>
-    <nav aria-label="Counts"><a href="#/counts">My Counts</a>{home.coordinator && <> · <a href="#/setup">Set up a count</a></>}</nav>
+    <nav aria-label="Counts"><a href="#/counts">My Counts</a>{home.coordinator && <> · <a href="#/setup">Set up a count</a>
+      {' · '}<a href="/admin/invites">People</a> · <a href="/admin/devices">Devices</a></>}</nav>
     <p role="status" aria-label="Setup status">{message}</p>
     {pending && <section aria-label="Unconfirmed command">
       <p>{pending.label} has not been confirmed.</p>

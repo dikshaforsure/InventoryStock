@@ -144,6 +144,6 @@ export function SignedOut() {
     <h1 id="signed-out">You are signed out</h1>
     <p>Work saved on this device stays here, locked. It opens again only after the same account signs in and passes the current checks.</p>
     {unconfirmed && <p role="status">The server has not confirmed the sign-out yet. Open this page while connected to send it again.</p>}
-    <p><a href="/">Sign in again</a></p>
+    <p><a href="/login">Sign in again</a></p>
   </main>;
 }

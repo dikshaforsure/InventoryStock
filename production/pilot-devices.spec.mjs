@@ -139,6 +139,7 @@ test('Laptop A (qualified) -> Tablet B (online-only) -> Laptop A with explicit s
     await tablet.context.setOffline(true);
     await expect(tablet.page.getByRole('alert')).toContainText(locked);
     await expect(tablet.page.getByRole('alert')).toContainText(notice);
+    await expect(tablet.page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
     await expect(loose(tablet.page)).toHaveCount(0);
     expect(JSON.stringify(await localHeads(tablet.page))).toContain('16');
     await tablet.context.setOffline(false);

@@ -87,6 +87,7 @@ test('authorization code with PKCE, state and nonce maps only the verified issue
   assert.equal(params.get('response_type'), 'code');
   assert.equal(params.get('scope'), 'openid');
   assert.equal(params.get('max_age'), '0');
+  assert.equal(params.get('prompt'), 'select_account');
   assert.equal(params.get('state'), attempt.state);
   assert.equal(params.get('nonce'), attempt.nonce);
   assert.equal(params.get('code_challenge_method'), 'S256');

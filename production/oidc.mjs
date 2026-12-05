@@ -42,6 +42,8 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         response_type: 'code', scope: claimInvite ? 'openid email' : 'openid', redirect_uri: redirect.href,
         code_challenge: await oidc.calculatePKCECodeChallenge(attempt.verifier), code_challenge_method: 'S256',
         state: attempt.state, nonce: attempt.nonce, max_age: '0',
+        // Let the user pick the account, so one browser can switch between Coordinator and counter.
+        prompt: 'select_account',
       });
       return { authorizationUrl, attempt };
     },

@@ -215,7 +215,10 @@ function App() {
     };
   }, []);
 
-  if (error) return <main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>;
+  // Production pilot: a way back to sign-in from the lock. The shell worker serves '/' from its cache,
+  // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
+  if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
+    {error === lockedMessage && <p><a href="/login">Sign in</a></p>}</>;
   // The session controls follow the page's own controls, so the existing document order is unchanged.
   if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;
   if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /><SignOutButton /></div>;
