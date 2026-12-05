@@ -2,10 +2,11 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 
 // The application session is a signed cookie naming who signed in and when. It carries no
 // authority of its own: every request is admitted through the H5-01 session registry, so sign-out,
-// revocation and account disabling end it server-side. Its lifetime matches the server lease (24 h).
+// revocation and account disabling end it server-side. Owner decision, December 5, 2026 (third): it lasts
+// 7 days in the same browser; the 24-hour offline lease is separate (server/policy.ts).
 export const sessionCookie = '__Host-spectov-session';
 export const bindingCookie = '__Host-spectov-login';
-export const sessionLifetimeMs = 86_400_000;
+export const sessionLifetimeMs = 7 * 86_400_000;
 const attemptLifetimeS = 300;
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;

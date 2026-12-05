@@ -14,7 +14,7 @@ dd { margin: 0; font-weight: 650; }
 html[data-protected] .protected-editor { visibility: hidden; }
 
 /* Production look: a header bar, clear buttons, readable tables and notices. Layout and text are unchanged. */
-body::before { content: 'SpectoV'; display: block; padding: 0.9rem 1.5rem; background: #1f4d3a; color: #fff;
+body::before { content: 'InventoryStocks'; display: block; padding: 0.9rem 1.5rem; background: #1f4d3a; color: #fff;
   font-weight: 700; font-size: 1.15rem; letter-spacing: 0.02em; box-shadow: 0 1px 4px rgb(0 0 0 / 0.15); }
 main { width: min(100% - 2rem, 52rem); }
 section { margin-bottom: 1rem; box-shadow: 0 1px 3px rgb(22 41 32 / 0.06); }
@@ -92,3 +92,22 @@ button.secondary:hover:not(:disabled) { background: #d3e4d8; }
 }
 section.workspace { padding: 0.2rem 0; margin: 0.25rem 0 0.5rem; border: 0; background: none; box-shadow: none; }
 section.workspace p { margin: 0.3rem 0; }
+
+/* Production pilot (owner decision, December 5, 2026, third): one shell for every role and screen, phone-friendly. */
+.shell .framed { width: min(100% - 2rem, 62rem); margin: 1.5rem auto; flex: 1; }
+.shell .framed > main, .shell .framed > div > main { width: auto; margin: 0; }
+.shell dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.75rem; margin: 0; }
+.shell dl.facts dt { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7f72; }
+.shell dl.facts dd { margin: 0.2rem 0 0; font-weight: 600; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .shell .topbar { padding: 0 1rem; }
+  .shell .brand small { display: none; }
+  .shell .sidebar { padding: 0.4rem 0.5rem; }
+  .shell .sidebar nav > span { display: contents; }
+  .shell .sidebar a { padding: 0.45rem 0.7rem; }
+  .shell main, .shell .framed { width: calc(100% - 1.5rem); margin: 1rem auto; }
+  .shell .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shell input, .shell select, .shell textarea { max-width: 100%; }
+  .shell table { display: block; overflow-x: auto; }
+}

@@ -33,7 +33,7 @@ export function registerDevicePage(app, { pool, origin, liveSession, page }) {
     page(res, status, `<h1>Offline devices</h1>
       ${notice}
       <section class="card"><h2>What is this?</h2>
-      <p>SpectoV works on any phone, tablet or laptop while it is online; nothing to set up. Use this page only for a device
+      <p>InventoryStocks works on any phone, tablet or laptop while it is online; nothing to set up. Use this page only for a device
       that must keep counting <b>without a connection</b> (for example a laptop in a warehouse with no signal). That device
       keeps working offline for up to 24 hours after sign-in, and its unsent counts are kept safe until it reconnects.</p>
       <p class="muted">How: name the device and create a link, then open the link on that device while signed in. The link works once, for 15 minutes.</p>
@@ -62,7 +62,7 @@ export function registerDevicePage(app, { pool, origin, liveSession, page }) {
         const code = await transaction(pool, db => issueDeviceCode(db, principal.tenantId, label));
         const link = new URL(`/device/enroll?code=${code}`, origin).href;
         return render(res, principal, 200, `<p role="status">Open this link on <b>${escape(label)}</b> within 15 minutes,
-          signed in to SpectoV:<br><a href="${escape(link)}">${escape(link)}</a></p>`);
+          signed in to InventoryStocks:<br><a href="${escape(link)}">${escape(link)}</a></p>`);
       }
       if (req.body?.action === 'revoke') {
         await transaction(pool, db => revokeDevice(db, principal.tenantId, label));

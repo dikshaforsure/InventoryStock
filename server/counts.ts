@@ -6,6 +6,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { Principal } from './app.js';
 import { countFacts, permits, type CountAction } from './authorization.js';
 import { availableUntil, classify, countGrant, fingerprint, verifyCountGrant } from './commands.js';
+import { hostedPolicy } from './policy.js';
 import { acceptsRecording, decideTransition, submissionBlockers, type RowFacts, type TransitionKind } from './lifecycle.js';
 
 export type CommandKind = 'create' | 'assign' | 'submit' | 'return' | 'approve' | 'delegate' | 'withdraw';
@@ -133,7 +134,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       if (!count) { res.sendStatus(404); return; }
       const { invalidated_at: fence, ...summary } = count;
       // Decision 3: after Return, a session that began before the count closed must sign in again to record.
-      const signInRequired = facts.counter && count.status === 'returned' && Boolean(fence) && p.authenticatedAt <= fence.getTime();
+      const signInRequired = !hostedPolicy.enabled && facts.counter && count.status === 'returned' && Boolean(fence) && p.authenticatedAt <= fence.getTime();
       const actions = (['submit', 'return', 'approve'] as const).filter(name => permits(name, facts));
       // Counters see their own lines; Coordinators and Reviewers see every line and its assignees.
       const everything = facts.coordinator || facts.reviewer;

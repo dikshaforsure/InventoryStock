@@ -12,7 +12,7 @@ import { withSelection } from './selection';
 type Props = {
   // Hosted server: queued recordings send by themselves when online (owner decision, December 5, 2026).
   auto?:boolean;
-  item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number;lease:{issued:number}};
+  item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number;expected_quantity?:number;lease:{issued:number}};
   storageKey:string;draft:Draft;view:CheckpointView;token?:string;writable:boolean;
   // The visible draft was saved against an earlier revision and has not been reviewed.
   stale:boolean;
@@ -92,6 +92,10 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     return ()=>{removeEventListener('online',again);clearInterval(timer);};
   },[auto]);
   const quantity=preview(draft.mode,draft.cartons,draft.loose,item.frozen_pack_size);
+  // Hosted (owner decision, December 5, 2026, third): a quantity that differs from the expected one needs a reason
+  // before Record Count. The server enforces the same rule.
+  const needsReason=Boolean(auto) && quantity!==null && item.expected_quantity!==undefined &&
+    quantity!==item.expected_quantity && !draft.reason?.trim();
   async function queue(){
     if(!token || !writable || stale || !grant || quantity===null || quantity>2147483647)return;
     const epoch=inputEpoch();
@@ -259,7 +263,8 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     {latest && latest.revision>item.revision && <p role="status">Changed since viewed. Review the current row before recording.</p>}
     {latest?.conflict && <p role="status" aria-label="Conflict status">Official quantity contested · conflict version {latest.conflict.version}
       <button type="button" disabled={busy} onClick={()=>void perform(()=>inspect(latest.conflict!.id))}>Inspect conflict</button></p>}
-    <button type="button" disabled={busy||blocked||!writable||stale||!grant||quantity===null||quantity>2147483647||
+    {needsReason && <p role="alert" aria-label="Reason needed">This differs from the expected {item.expected_quantity}. Enter a variance reason to record it.</p>}
+    <button type="button" disabled={busy||blocked||!writable||stale||!grant||quantity===null||quantity>2147483647||needsReason||
       entries.some(entry=>blocksNewRecord(entry.disposition))||
       Boolean(latest && latest.revision>item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(async()=>{await refresh();})}>Refresh shared count</button>

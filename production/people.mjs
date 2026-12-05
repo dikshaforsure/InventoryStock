@@ -1,15 +1,17 @@
+import { sessionKey } from '../dist/server/sessions.js';
 import { coordinatorOf, slug } from './invites.mjs';
+import { sessionLifetimeMs } from './session.mjs';
 
 // Everyone in a tenant with what they do: their account state, their roles and the unfinished counts each
 // role gives them. Used by the People page (grouped by role) and by the assign screen's pickers.
 export async function peopleDirectory(pool, tenantId) {
   const { rows: people } = await pool.query(`
-    SELECT a.user_id AS "userId", i.email, CASE WHEN a.enabled THEN 'joined' ELSE 'disabled' END AS state
+    SELECT a.user_id AS "userId", i.email, CASE WHEN a.enabled THEN 'joined' ELSE 'disabled' END AS state, a.role
       FROM production_account a LEFT JOIN production_invite i
         ON i.tenant_id=a.tenant_id AND i.user_id=a.user_id AND i.withdrawn_at IS NULL
       WHERE a.tenant_id=$1
     UNION ALL
-    SELECT i.user_id, i.email, 'invited' FROM production_invite i
+    SELECT i.user_id, i.email, 'invited', i.role FROM production_invite i
       WHERE i.tenant_id=$1 AND i.withdrawn_at IS NULL AND i.claimed_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM production_account a WHERE a.tenant_id=i.tenant_id AND a.user_id=i.user_id)
     ORDER BY 1`, [tenantId]);
@@ -49,7 +51,33 @@ export function registerPeople(app, { pool, liveSession }) {
     if (!principal) return res.sendStatus(403);
     const { people } = await peopleDirectory(pool, principal.tenantId);
     res.json({ people: people.filter(person => person.state === 'joined')
-      .map(({ userId, email, roles }) => ({ userId, email, roles })) });
+      .map(({ userId, email, roles, role }) => ({ userId, email, roles, role })) });
+  });
+  // The signed-in person's profile: who they are, their role, and the sign-ins of this account that are still
+  // live. The role is read on every request, so a change on People applies at the person's next step.
+  app.get('/api/me', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const principal = await liveSession(req).catch(() => null);
+    if (!principal) return res.sendStatus(401);
+    try {
+      const { tenantId, userId } = principal;
+      const { rows: [me] } = await pool.query(`SELECT a.role, i.email,
+          EXISTS (SELECT 1 FROM count_coordinator c WHERE c.tenant_id=a.tenant_id AND c.actor=a.user_id AND c.enabled) AS coordinator
+        FROM production_account a LEFT JOIN production_invite i
+          ON i.tenant_id=a.tenant_id AND i.user_id=a.user_id AND i.withdrawn_at IS NULL AND i.claimed_at IS NOT NULL
+        WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.enabled`, [tenantId, userId]);
+      if (!me) return res.sendStatus(401);
+      const { rows: sessions } = await pool.query(`SELECT session_key AS key, authenticated_at AS "signedInAt" FROM auth_session
+        WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at > $3
+          AND authenticated_at > coalesce((SELECT revoked_through FROM session_revocation v WHERE v.tenant_id=$1 AND v.user_id=$2), 0)
+        ORDER BY authenticated_at DESC LIMIT 20`, [tenantId, userId, Date.now() - sessionLifetimeMs]);
+      const current = sessionKey(principal);
+      res.json({ userId, tenantId, email: me.email ?? null, role: me.coordinator ? 'coordinator' : me.role,
+        sessionDays: sessionLifetimeMs / 86_400_000, signedInAt: principal.authenticatedAt,
+        sessions: sessions.map(({ key, signedInAt }) => ({ signedInAt: Number(signedInAt), current: key === current })) });
+    } catch {
+      res.sendStatus(503);
+    }
   });
   // "Give a task" on the People page: open the count's assign screen with that person already chosen.
   app.get('/admin/assign', async (req, res) => {

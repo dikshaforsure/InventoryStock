@@ -3,6 +3,8 @@ import type { Express, Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import type { Principal } from './app.js';
 import { availableUntil, classify } from './commands.js';
+import { explained } from './lifecycle.js';
+import { grantPrincipal, hostedPolicy } from './policy.js';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -80,6 +82,10 @@ export function registerRecordings(app: Express, pool: Pool,
       }
       const quantity=Number(loose)+(mode==='cartons'?Number(cartons)*row.frozen_pack_size:0);
       if (!Number.isSafeInteger(quantity) || quantity>2147483647) { res.sendStatus(422); return; }
+      // Hosted (owner decision, December 5, 2026, third): a quantity that differs from the expected one needs a reason.
+      if (hostedPolicy.enabled && quantity!==row.expected_quantity && !explained(reason)) {
+        res.status(422).json({ disposition:'reason-required',operationId }); return;
+      }
       const observation={itemId,baseRevision,mode,cartons,loose,reason,quantity};
       const inserted=await db.query(`INSERT INTO record_event(tenant_id,actor,operation_id,item_id,observation,recorded_at)
         VALUES($1,$2,$3,$4,$5,clock_timestamp()) RETURNING id`,[p.tenantId,p.userId,operationId,itemId,observation]);
@@ -172,7 +178,7 @@ export function registerRecordings(app: Express, pool: Pool,
       const history=(await db.query(decisions,[p.tenantId,row.item_id])).rows;
       const canResolve=Boolean(delegation?.enabled && !row.resolved_at && !members.some(member=>member.actor===p.userId));
       // A resolver receives a grant bound to this row; it is verified again at commit.
-      const grant=canResolve ? await commandGrant(pool,p,row.item_id) : undefined;
+      const grant=canResolve ? await commandGrant(pool,grantPrincipal(p),row.item_id) : undefined;
       if(!await current(req,p,db)){res.sendStatus(404);return;}
       res.json({id:row.id,version:row.version,itemId:row.item_id,revision:row.revision,quantity:row.quantity,
         resolved:Boolean(row.resolved_at),observations:members,decisions:history,canResolve,...(grant?{grant}:{})});

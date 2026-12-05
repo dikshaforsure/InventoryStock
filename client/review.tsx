@@ -7,7 +7,7 @@ import { ArrivalNote, autoResume, useCountName, useWorkspace } from './workspace
 // N-g: conflict inspection and resolution for a delegated Reviewer who counts nothing.
 // Every resolution is still authorized by the server at commit: delegation, tenant and count,
 // nonparticipant, current version, current session and the closure fence.
-export type ReviewSummary = { id: string; itemId: string; version: number; countId: string; shelf: string; item: string };
+export type ReviewSummary = { id: string; itemId: string; version: number; countId: string; countName?: string; shelf: string; item: string };
 export type ReviewState = { scope: string; counts: string[]; conflicts: ReviewSummary[] };
 type Observation = { id: string; actor: string; recordedAt: string;
   observation: { baseRevision: number; mode: string; cartons: string; loose: string; reason: string | null; quantity: number } };
@@ -162,7 +162,7 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
         {state.conflicts.length ? (
           <ul aria-label="Open conflicts">
             {state.conflicts.map(entry => <li key={entry.id}>
-              {entry.item} · {entry.shelf} · {entry.countId} · version {entry.version}
+              {entry.item} · {entry.shelf} · {entry.countName ?? <CountName id={entry.countId} />} · version {entry.version}
               <button type="button" disabled={busy} onClick={() => void perform(() => inspect(entry.id))}>
                 Inspect conflict for {entry.item}</button>
             </li>)}

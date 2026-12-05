@@ -2,6 +2,7 @@ import express, { type Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { fileURLToPath } from 'node:url';
 import { commandGrant, registerRecordings } from './recordings.js';
+import { grantPrincipal, hostedPolicy, leaseExpiry } from './policy.js';
 import { registerCounts } from './counts.js';
 import { admit, live, registerSessions } from './sessions.js';
 import { validVersionFields } from './checkpoint-schema.js';
@@ -27,7 +28,8 @@ type CountState = { countId: string; status: string; revision: number; returnRea
 // H4 count state shown in the editor. Decision 3: after Return, a session that began at or before the
 // count's latest closure must sign in again to record (the same comparison as the recording fence).
 function countView({ closedAt, ...count }: CountState, authenticatedAt: number) {
-  return { ...count, signInRequired: count.status === 'returned' && closedAt !== null && authenticatedAt <= closedAt };
+  // Hosted (owner decision, December 5, 2026, third): a returned count is editable at once, no fresh sign-in.
+  return { ...count, signInRequired: !hostedPolicy.enabled && count.status === 'returned' && closedAt !== null && authenticatedAt <= closedAt };
 }
 
 function selection(request: Request): string | null | undefined {
@@ -111,7 +113,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     const { count, ...item } = row;
     // A recovery principal is limited to its one verified item and receives no count-level state (I6).
     return { ...item, ...(count && !principal.recoveryItem ? { count: countView(count, issued) } : {}), scope: JSON.stringify([tenantId, userId]),
-      lease: { issued, serverNow: Date.now(), expires: issued + 86_400_000,
+      lease: { issued, serverNow: Date.now(), expires: leaseExpiry(issued),
         qualified: qualifiedProfile(request, principal) } };
   }
   app.disable('x-powered-by');
@@ -177,7 +179,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     await live(db ?? pool, principal);
   registerRecordings(app, pool, current);
   const lease = (request: Request, p: Principal) => ({ issued: p.authenticatedAt, serverNow: Date.now(),
-    expires: p.authenticatedAt + 86_400_000, qualified: qualifiedProfile(request, p) });
+    expires: leaseExpiry(p.authenticatedAt), qualified: qualifiedProfile(request, p) });
   registerSessions(app, pool, current, lease);
   registerCounts(app, pool, current, lease);
   // N-g: a delegated Reviewer without an item assignment sees only the open conflicts in the
@@ -190,6 +192,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       WHERE d.tenant_id=$1 AND d.actor=$2 AND d.enabled AND c.is_open ORDER BY d.count_id`, [p.tenantId, p.userId]);
     if (!delegations.length) { response.sendStatus(403); return; }
     const { rows: conflicts } = await pool.query(`SELECT f.id,f.item_id AS "itemId",f.version,r.count_id AS "countId",
+      coalesce(c.name,c.count_id) AS "countName",
       i.shelf,i.item FROM conflict_resolver d
       JOIN shared_count c ON c.tenant_id=d.tenant_id AND c.count_id=d.count_id
       JOIN shared_row r ON r.tenant_id=c.tenant_id AND r.count_id=c.count_id
@@ -199,7 +202,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
       ORDER BY r.count_id,f.item_id`, [p.tenantId, p.userId]);
     if (!await current(request, p)) { response.sendStatus(403); return; }
     response.json({ scope: JSON.stringify([p.tenantId, p.userId]), counts: delegations.map(row => row.count_id), conflicts,
-      lease: { issued: p.authenticatedAt, serverNow: Date.now(), expires: p.authenticatedAt + 86_400_000,
+      lease: { issued: p.authenticatedAt, serverNow: Date.now(), expires: leaseExpiry(p.authenticatedAt),
         qualified: qualifiedProfile(request, p) } });
   });
   app.get('/api/record-grant', async (request, response) => {
@@ -208,7 +211,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     if (selected === undefined) { response.sendStatus(400); return; }
     const item = await assignedRow(p, selected);
     if (!item) { response.sendStatus(403); return; }
-    const grant = await commandGrant(pool,p,item.id);
+    const grant = await commandGrant(pool,grantPrincipal(p),item.id);
     if (!await current(request,p)) { response.sendStatus(403); return; }
     response.json({itemId:item.id,grant});
   });
