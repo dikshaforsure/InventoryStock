@@ -1283,3 +1283,44 @@ New file tests/h5-02-api.spec.js, with 5 API tests. No product code changed.
 SPEC.md and PLAN.md unchanged. Spec file SHA-256 208ea5066041ac305ccaabcf8ed1051e1b729067aeca082569b6e93e824a2a7d (working copy, LF).
 
 Next: slice 2, the 31-day return in the browser. Nothing pushed or deployed.
+
+### H5-02 slice 2, 702819d: 31-day return in the browser (D-06)
+
+**Product change (disclosed).**
+- What changed: a recording whose outcome is known to be `expired-unconfirmed` no longer blocks a new Record Count (`client/outcome-state.ts` `blocksNewRecord`, used by `client/recording.tsx`).
+- Why: the server's 410 follows its own receipt lookup, and an expired command never executes, so that outcome cannot change.
+- Still blocking: `queued`, `unknown` and `stale-revision`.
+- The expired entry stays kept, labelled and unsendable. A fresh, explicit recording is a new command, with a new operation ID, against the current revision.
+- Before this change, an expired recording blocked Record Count on that line for good.
+
+**Tests.**
+- A new unit test in tests/outcome-state.test.mjs. Unit tests are now 31.
+- A new file, tests/h5-02.spec.js, with 2 Edge tests:
+  1. **Expired queued recording.** The device's grant is fixture-signed as issued 31 days ago (approved Q1); `context.clock` is installed.
+     - A recording is queued offline. When the open page is fast-forwarded 31 days, it locks: the alert shows, the editor is removed and storage is unchanged.
+     - After re-sign-in and reload, an explicit Send makes exactly one delivery with the original bytes. The entry ends `expired-unconfirmed`: no event, no receipt, the stored entry is otherwise unchanged, and Send is disabled.
+     - Check outcome reports the known expiry.
+     - An injected QuotaExceededError queues nothing and says so.
+     - A fresh recording under a newer grant counts once (1 event, 1 receipt). The expired entry is never sent again.
+  2. **Lost reply.** The grant was issued 29 days ago. The server commits the recording, but the reply is aborted. The status reports the failure and Record Count stays blocked. After re-sign-in, Check outcome finds `recorded` under the original operation ID, with still exactly 1 event and 1 receipt.
+
+**Test defect found during development.** Typing does not check the lease. The page's own lease timers lock it during the fast-forward, so the test asserts the alert and that the editor is gone.
+
+**Mutation checks.** Each mutation was applied, rebuilt, checked for failure, then restored and rebuilt.
+- Old blocking rule (every non-settled disposition blocks): the browser test fails at the fresh Record Count.
+- `unknown` made non-blocking: caught by the new unit test. The browser test does not catch it, because the button is disabled there for another reason.
+- Resend of an expired recording allowed: fails at Send `toBeDisabled`. The first form of this mutation left a second guard in place and was rewritten before it was caught.
+- 410 mapped to `unknown`: fails at the status text.
+- Server receipt lookup shortened by 40 days: test 2 fails at `recorded`.
+
+**Developmental results** (not owner evidence):
+- build 0; unit 31/31; routes 2/2; test:db 12/12;
+- h5-02 2/2 alone;
+- full Edge 133 passed on fresh database h502s2full_1796454973;
+- H4 invariants 14/14 true.
+
+SPEC.md and PLAN.md unchanged. Working-copy SHA-256 (LF):
+- tests/h5-02.spec.js f55454977784babae185b66b749e5aa64e7fabcf5b7e3a99fd2718867c2ec8b7
+- client/outcome-state.ts bd1d7c2188a3aea8df10605918b0d488bbc756130d4bd982910de570bbfc79b8
+
+Next: slice 3, the 7-day return across four states and rebase. Nothing pushed or deployed.

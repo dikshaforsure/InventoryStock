@@ -156,3 +156,5 @@ H5-02 slice plan revision 2 approved by the owner (December 5, 2026; work/H5-02-
 H5-02 slice 0: baseline reproduced at 3db00ef (build; unit 30, routes 2, db 12; full 126/126; invariants 14/14). Next: slice 1, the API window matrix.
 
 H5-02 slice 1 committed at 3f7b5ba (D-06 window matrix, tests only; h5-02-api 5/5; full 131/131; invariants 14/14; 7 mutations detected). Next: slice 2 (31-day return in the browser).
+
+H5-02 slice 2 committed at 702819d (31-day browser return; disclosed product change: expired-unconfirmed no longer blocks a new Record Count; h5-02 2/2; unit 31; full 133 passed; invariants 14/14; 5 mutations detected). Next: slice 3 (7-day return, four states and rebase).
