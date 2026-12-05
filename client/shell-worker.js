@@ -17,6 +17,9 @@ self.addEventListener('install', event => {
   }));
 });
 
+// Hosted server only: the page asks a waiting version to take over without waiting for old tabs to close.
+self.addEventListener('message', event => { if (event.data === 'skip-waiting') self.skipWaiting(); });
+
 self.addEventListener('activate', event => {
   // Default activation waits for the old worker's clients to close.
   event.waitUntil(caches.keys().then(keys => Promise.all(keys

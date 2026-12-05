@@ -118,10 +118,17 @@ function renew(): boolean {
 // A page frozen or put in the back-forward cache locked itself on the way out (pagehide, freeze). On return,
 // a hosted device inside its lease reloads: online the server checks the session again, offline the page opens
 // from what this device last saw.
+// Owner request (December 5, 2026): a tab left in the background stays signed in for the whole 7-day session.
+// A page that held a lease and has since locked (frozen, hidden past the 24-hour deadline, or locked on the way
+// out) reloads when it is shown again and the device is online, so the server decides from the session cookie:
+// a live session opens the work; a signed-out, revoked or expired one stays locked. A page that never held a
+// lease (signed out, refused) does not reload.
 if (typeof window !== 'undefined') {
-  const reopen = () => { if (insideLease()) location.reload(); };
+  const lockedButOnline = () => hostedDevice() && lastGrant !== undefined && valid === undefined && connected();
+  const reopen = () => { if (insideLease() || lockedButOnline()) location.reload(); };
   window.addEventListener('pageshow', event => { if (event.persisted) reopen(); });
   document.addEventListener('resume', reopen);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && lockedButOnline()) location.reload(); });
 }
 
 export function beginLease(start: Sample, grant: Grant, locked: () => void) {

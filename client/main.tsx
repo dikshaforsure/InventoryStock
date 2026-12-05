@@ -959,6 +959,19 @@ const startedOnCounts = isCountsRoute(location.hash);
 addEventListener('hashchange', () => { if (isCountsRoute(location.hash) !== startedOnCounts) location.reload(); });
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' })
-    .catch(error => console.warn('Offline shell could not be installed.', error));
+  void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' }).then(registration => {
+    // Hosted server: a new version takes over at once instead of waiting for every open tab to close (phones keep
+    // tabs alive in the background), and My Counts reloads into it. The item editor picks it up at its next load.
+    if (localStorage.getItem('spectov-hosted') !== '1') return;
+    const activate = (worker: ServiceWorker | null) => worker?.postMessage('skip-waiting');
+    activate(registration.waiting);
+    registration.addEventListener('updatefound', () => {
+      const worker = registration.installing;
+      worker?.addEventListener('statechange', () => { if (worker.state === 'installed' && navigator.serviceWorker.controller) activate(worker); });
+    });
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!reloaded && isCountsRoute(location.hash)) { reloaded = true; location.reload(); }
+    });
+  }).catch(error => console.warn('Offline shell could not be installed.', error));
 }
