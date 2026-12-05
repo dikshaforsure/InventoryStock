@@ -87,7 +87,7 @@ export function CountsApp() {
       if (!response.ok) { setError('My Counts is unavailable.'); return; }
       const { lease, ...next }: Home & { lease: Grant } = await response.json();
       beginLease(start, lease, locked);
-      if (!adoptScope(next.scope)) return;
+      if (!adoptScope(next.scope, lease.issued)) return;
       setHome(next);
       setPending(readPending(next.scope));
     }).catch(() => { if (live) setError('My Counts needs a connection.'); });

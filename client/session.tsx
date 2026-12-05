@@ -13,20 +13,35 @@ import { lockWork } from './lease';
 // - Only the server's confirmation settles a pending sign-out (review S-2). The grant names the session
 //   it belongs to, so after a new sign-in the pending sign-out ends that earlier session, never the new
 //   one (review S-1).
+// - H5-02 Q6: a sign-out made offline cannot fetch its grant. It locks every tab of the account at once and
+//   is held on the device with the sign-in time of its session (the identity the server's sameSession()
+//   compares). Connected again, it is sent only while the browser still presents that same sign-in; a
+//   later sign-in of the account unlocks instead and is never ended by it. Unlocking always needs that
+//   fresh sign-in.
 export const signedOutPath = '/?signed-out';
 export const isSignedOutPage = () => new URLSearchParams(location.search).has('signed-out');
 type SessionGrant = { issued: number; signature: string; session: string };
-type PendingSignOut = { scope: string; grant: SessionGrant; operationId: string };
+type SentSignOut = { scope: string; grant: SessionGrant; operationId: string };
+type HeldSignOut = { scope: string; held: number };
+type PendingSignOut = SentSignOut | HeldSignOut;
+const isHeld = (pending: PendingSignOut): pending is HeldSignOut => 'held' in pending;
 const pendingPrefix = 'spectov-h5-sign-out:';
 const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('spectov-session') : undefined;
 
 let expected: string | undefined;
+// The sign-in time of this page's session, from the lease of its first authenticated reply.
+let signedInAt: number | undefined;
 
-// 'ending': a page of the scope has started to sign out; 'ended': the server confirmed it.
+// 'ending': a page of the scope has started to sign out; 'ended': the server confirmed it. Each names the
+// sign-in it ends (issued). H5-02 R-1: a page leaves for a sign-out of its own sign-in or of a later one of
+// the same account (which the browser now presents for it too), never for an earlier session's sign-out.
 channel?.addEventListener('message', event => {
-  const kind = event.data?.kind;
-  if ((kind === 'ending' || kind === 'ended') && expected !== undefined && event.data.scope === expected) leave();
+  const { kind, scope, issued } = event.data ?? {};
+  if ((kind === 'ending' || kind === 'ended') && expected !== undefined && scope === expected &&
+    (signedInAt === undefined || !Number.isSafeInteger(issued) || issued >= signedInAt)) leave();
 });
+const announce = (kind: 'ending' | 'ended', pending: PendingSignOut) =>
+  channel?.postMessage({ kind, scope: pending.scope, issued: isHeld(pending) ? pending.held : pending.grant.issued });
 
 function leave() {
   expected = undefined;
@@ -49,40 +64,69 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
 
 // Returns false when the page must not continue: another scope than the one it adopted, or a sign-out of
 // this scope that the server has not confirmed yet (it is sent again now).
-export function adoptScope(scope: string): boolean {
+export function adoptScope(scope: string, issued: number): boolean {
   if (expected !== undefined && expected !== scope) { lockWork(); return false; }
   expected = scope;
+  signedInAt = issued;
   const pending = readPending(scope);
-  if (pending) { lockWork(); void resume(pending); return false; }
-  return true;
+  if (!pending) return true;
+  // Q6: the account signed in again after an offline sign-out. That fresh sign-in unlocks; the held
+  // sign-out names the earlier sign-in only, so it is never sent under this one.
+  if (isHeld(pending) && pending.held !== issued) { localStorage.removeItem(pendingPrefix + scope); return true; }
+  lockWork(); void resume(pending); return false;
 }
 
 function readPending(scope: string): PendingSignOut | undefined {
   try {
     const value = JSON.parse(localStorage.getItem(pendingPrefix + scope) ?? 'null');
-    return value && value.scope === scope ? value : undefined;
+    if (!value || value.scope !== scope) return undefined;
+    if ('held' in value) return Number.isSafeInteger(value.held) ? { scope, held: value.held } : undefined;
+    return value;
   } catch { return undefined; }
 }
 
-// A page that loads with a pending sign-out of its scope. If the browser now presents a later session
-// of the same account, that session sends it: it ends the earlier session, and this page then reloads
-// under the later one. Otherwise it is this session's own sign-out and the page ends.
+// A page that loads with a pending sign-out of its scope. If it is this page's own sign-in (a held one
+// always is, see adoptScope), every page of the scope ends and it is sent. If the browser now presents a
+// later sign-in of the same account, that session sends it: it ends the earlier session, and this page then
+// reloads under the later one. H5-02 R-1: only a sign-out of this page's own sign-in ends the other pages,
+// so a later session's tabs never end because an earlier session's sign-out is still pending.
 async function resume(pending: PendingSignOut) {
-  const current = await fetch('/api/session/grant', { cache: 'no-store' })
-    .then(async response => response.ok ? (await response.json()).grant?.session as string : undefined, () => undefined);
-  if (current === undefined || current === pending.grant.session) {
-    channel?.postMessage({ kind: 'ending', scope: pending.scope });
-    await deliver(pending);
+  if (isHeld(pending) || pending.grant.issued === signedInAt) {
+    announce('ending', pending);
+    await settle(pending);
     return;
   }
   if (await attempt(pending) === 'settled') location.reload();
   else location.replace(signedOutPath);
 }
 
+// Q6: a held sign-out becomes sendable only while the browser presents the very sign-in it was made in.
+// The grant is fetched for its scope (the server refuses another account) and must carry that sign-in time.
+async function promote(held: HeldSignOut): Promise<SentSignOut | undefined> {
+  const response = await send('/api/session/grant', { cache: 'no-store', headers: { 'x-spectov-scope': held.scope } })
+    .catch(() => undefined);
+  if (!response?.ok) return undefined;
+  const grant: SessionGrant | undefined = (await response.json().catch(() => undefined))?.grant;
+  if (!grant || grant.issued !== held.held) return undefined;
+  const now = readPending(held.scope);
+  if (!now || !isHeld(now)) return now;
+  if (now.held !== held.held) return undefined;
+  const sent = { scope: held.scope, grant, operationId: grant.signature + '.' + crypto.randomUUID() };
+  localStorage.setItem(pendingPrefix + held.scope, JSON.stringify(sent));
+  return sent;
+}
+
+async function settle(pending: PendingSignOut): Promise<boolean> {
+  const sent = isHeld(pending) ? await promote(pending) : pending;
+  if (sent) return deliver(sent);
+  if (!isSignedOutPage()) location.replace(signedOutPath);
+  return false;
+}
+
 // One attempt. Only a reply of the server settles it: 200 is its receipt (signed out now, earlier, or
 // already ended), 410 says the command can no longer be sent. Any other reply, 401 included (it can come
 // from another account's or another session's check), keeps it for the next attempt.
-async function attempt(pending: PendingSignOut): Promise<'settled' | 'expired' | 'unconfirmed'> {
+async function attempt(pending: SentSignOut): Promise<'settled' | 'expired' | 'unconfirmed'> {
   let response: Response;
   try {
     response = await send('/api/session/sign-out', {
@@ -95,9 +139,9 @@ async function attempt(pending: PendingSignOut): Promise<'settled' | 'expired' |
   return 'unconfirmed';
 }
 
-async function deliver(pending: PendingSignOut): Promise<boolean> {
+async function deliver(pending: SentSignOut): Promise<boolean> {
   const result = await attempt(pending);
-  if (result === 'settled') channel?.postMessage({ kind: 'ended', scope: pending.scope });
+  if (result === 'settled') announce('ended', pending);
   if (!isSignedOutPage()) location.replace(signedOutPath);
   return result === 'settled';
 }
@@ -107,17 +151,23 @@ export async function signOut() {
   if (scope === undefined) return;
   let pending = readPending(scope);
   if (!pending) {
-    const response = await fetch('/api/session/grant', { cache: 'no-store' });
-    if (response.status === 401) { channel?.postMessage({ kind: 'ending', scope }); leave(); return; }
-    if (!response.ok) throw new Error('Sign-out is unavailable');
-    const { grant } = await response.json();
-    pending = { scope, grant, operationId: grant.signature + '.' + crypto.randomUUID() };
+    const response = await fetch('/api/session/grant', { cache: 'no-store' }).catch(error => {
+      // Q6: offline (the request could not be made). Held on the device without a grant.
+      if (!(error instanceof TypeError) || signedInAt === undefined) throw error;
+      return undefined;
+    });
+    if (response?.status === 401) { channel?.postMessage({ kind: 'ending', scope, issued: signedInAt }); leave(); return; }
+    if (response && !response.ok) throw new Error('Sign-out is unavailable');
+    if (response) {
+      const { grant } = await response.json();
+      pending = { scope, grant, operationId: grant.signature + '.' + crypto.randomUUID() };
+    } else pending = { scope, held: signedInAt! };
     localStorage.setItem(pendingPrefix + scope, JSON.stringify(pending));
   }
   // Every page of the scope locks and ends now, before the server is reached (review B-1).
   lockWork();
-  channel?.postMessage({ kind: 'ending', scope });
-  await deliver(pending);
+  announce('ending', pending);
+  await settle(pending);
 }
 
 export function SignOutButton() {
@@ -133,17 +183,37 @@ export function SignOutButton() {
 
 // The page shown after sign-out. It reads no account data. A sign-out not yet confirmed by the server is
 // sent again from here; only the server's reply settles it.
+const waitingSignOuts = () => Object.keys(localStorage).filter(key => key.startsWith(pendingPrefix))
+  .map(key => readPending(key.slice(pendingPrefix.length))).filter(Boolean) as PendingSignOut[];
+
 export function SignedOut() {
+  const [held, setHeld] = useState(() => waitingSignOuts().some(isHeld));
   const [unconfirmed, setUnconfirmed] = useState(false);
   useEffect(() => {
-    const waiting = Object.keys(localStorage).filter(key => key.startsWith(pendingPrefix))
-      .map(key => readPending(key.slice(pendingPrefix.length))).filter(Boolean) as PendingSignOut[];
-    void Promise.all(waiting.map(deliver)).then(results => setUnconfirmed(results.some(done => !done)));
+    let running = false;
+    const run = () => {
+      if (running) return;
+      running = true;
+      void Promise.all(waitingSignOuts().map(settle)).finally(() => {
+        running = false;
+        const left = waitingSignOuts();
+        setHeld(left.some(isHeld));
+        setUnconfirmed(left.some(pending => !isHeld(pending)));
+      });
+    };
+    run();
+    // Q6: a held sign-out is sent as soon as the device is connected again.
+    window.addEventListener('online', run);
+    return () => window.removeEventListener('online', run);
   }, []);
   return <main aria-labelledby="signed-out">
     <h1 id="signed-out">You are signed out</h1>
     <p>Work saved on this device stays here, locked. It opens again only after the same account signs in and passes the current checks.</p>
-    {unconfirmed && <p role="status">The server has not confirmed the sign-out yet. Open this page while connected to send it again.</p>}
+    {held && <p role="status">Locked on this device. The server has not been told yet. It is told when this device is
+      connected again, unless the account signs in again first.</p>}
+    {/* H5-02 R-4: a sign-out of another account on this device waits for that account. */}
+    {unconfirmed && <p role="status">The server has not confirmed the sign-out yet. Open this page while connected to send
+      it again. A sign-out made by another account on this device is sent when that account signs in here again.</p>}
     <p><a href="/login">Sign in again</a></p>
   </main>;
 }

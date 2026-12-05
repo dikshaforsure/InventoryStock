@@ -1,5 +1,5 @@
 import { abortPending, guardWrite, requireLease } from './lease';
-import { isReplaceableResolution, mergeOutcome } from './outcome-state';
+import { isReplaceableResolution, isSettled, mergeOutcome } from './outcome-state';
 import { isKnownVersion, validVersionFields, withSchema, type SchemaVersion } from '../server/checkpoint-schema';
 
 export type Mode = 'cartons' | 'units';
@@ -353,6 +353,60 @@ export async function discardLocalWork(key: string, view: CheckpointView, token:
       store.delete(revisionSlots);
       store.delete(itemArrayRange(key));
     }
+  });
+}
+
+// H5-02 Q7, N-8: what this device holds for one line of this account, by kind, never by content. Drafts count
+// one per draft line of descent (archived generations are part of it); commands are recordings and
+// resolutions the server has not settled, and of those, the ones sent without an answer (outcome unknown).
+export type LineWork = { drafts: number; unsettled: number; unknown: number };
+function lineRanges(key: string) {
+  const prefix = '[' + JSON.stringify(key) + ',';
+  return [IDBKeyRange.only(key), IDBKeyRange.bound(prefix, prefix + '￿'), itemArrayRange(key)];
+}
+export async function readLineWork(key: string): Promise<LineWork> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(storeName, 'readonly');
+    const store = transaction.objectStore(storeName);
+    const reads = lineRanges(key).map(range => ({ keys: store.getAllKeys(range), values: store.getAll(range) }));
+    await transactionDone(transaction);
+    requireLease();
+    const sources = new Set<string>();
+    const work = { drafts: 0, unsettled: 0, unknown: 0 };
+    for (const { keys, values } of reads) keys.result.forEach((slot, index) => {
+      const value = values.result[index] as Record<string, unknown> | undefined;
+      const nested = Array.isArray(slot) && Array.isArray(slot[1]) ? slot[1] as unknown[] : undefined;
+      const kind = nested?.[0] === 'command' ? 'record' : nested?.[0] === 'resolution' && nested.length === 3 ? 'resolution' : undefined;
+      if (kind) {
+        const disposition = String(value?.disposition);
+        if (!isSettled(kind, disposition)) work.unsettled++;
+        if (disposition === 'unknown') work.unknown++;
+      } else if (!nested || typeof nested[0] === 'string' && nested.length === 2) {
+        if (isRecord(value) && typeof value.source === 'string') sources.add(value.source);
+      }
+    });
+    work.drafts = sources.size;
+    return work;
+  } finally { database.close(); }
+}
+
+// H5-02 Q7: discard one line's work of this account when the line can no longer be opened, so no editor claim
+// can be taken. The caller proves a current session of the same account first. Every record under the line's
+// key goes in one transaction, as in discardLocalWork; it is refused while any tab still holds a live claim.
+export async function discardLine(key: string) {
+  const live = new Set(((navigator.locks ? (await navigator.locks.query()).held : undefined) ?? []).map(lock => lock.name));
+  return readSlot(key, 'readwrite', (_head, _claim, transaction) => {
+    const claims = transaction.objectStore(claimStore).getAll(itemArrayRange(key));
+    const named = transaction.objectStore(claimStore).getAll(IDBKeyRange.bound('[' + JSON.stringify(key) + ',', '[' + JSON.stringify(key) + ',￿'));
+    const base = transaction.objectStore(claimStore).get(key);
+    base.onsuccess = () => {
+      const all = [...claims.result, ...named.result, base.result].filter(isRecord);
+      if (all.some(claim => typeof claim.token === 'string' && live.has(ownerLock(claim.token)))) { abortPending(transaction); return; }
+      for (const name of [storeName, claimStore]) {
+        for (const range of lineRanges(key)) transaction.objectStore(name).delete(range);
+      }
+    };
   });
 }
 

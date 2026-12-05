@@ -32,7 +32,23 @@ export function verifyCountGrant(secret: string, p: Signer, countId: string, ope
   return timingSafeEqual(Buffer.from(expected), Buffer.from(grant.signature));
 }
 
-export type Prior = { fingerprint: string; outcome: unknown } | undefined;
+// Session grants sign five elements with 'session' third: never equal to a count grant ('count' third) or an
+// item grant (four). The grant names the session that asked for it (its registry key), so it can end only that
+// session (review S-1 of 5b2f4e4). H5-02 R-2: kept here, pure, so a unit test pins every signed element.
+export type SessionGrant = Grant & { session: string };
+export function sessionGrantFor(secret: string, p: Signer, session: string, issued: number): SessionGrant {
+  const signature = createHmac('sha256', secret).update(JSON.stringify([p.tenantId, p.userId, 'session', session, issued])).digest('hex');
+  return { issued, session, signature };
+}
+export function verifySessionSignature(secret: string, p: Signer, operationId: unknown, grant: unknown): grant is SessionGrant {
+  if (!wellFormed(operationId, grant)) return false;
+  const { session } = grant as SessionGrant;
+  if (typeof session !== 'string' || !/^[0-9a-f]{64}$/.test(session)) return false;
+  const expected = sessionGrantFor(secret, p, session, grant.issued).signature;
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(grant.signature));
+}
+
+export type Prior ={ fingerprint: string; outcome: unknown } | undefined;
 export type Classification =
   | { kind: 'replay'; outcome: unknown }
   | { kind: 'mismatch' }
