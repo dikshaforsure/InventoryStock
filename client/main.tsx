@@ -220,7 +220,7 @@ function App() {
   // Production pilot: a way back to sign-in from the lock. The shell worker serves '/' from its cache,
   // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
   if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
-    {error === lockedMessage && <p><a href="/login">Sign in</a></p>}</>;
+    {error === lockedMessage ? <p><a href="/login">Sign in</a></p> : <p><a href="/#/counts">Go to My Counts</a></p>}</>;
   // The session controls follow the page's own controls, so the existing document order is unchanged.
   if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;
   if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /><SignOutButton /></div>;
@@ -766,6 +766,9 @@ function Editor({ item, entry, token, empty, onRevision }: {
 
 // H4 My Counts and Setup live on their own routes; the item editor stays the default.
 createRoot(document.getElementById('root')!).render(isSignedOutPage() ? <SignedOut /> : isCountsRoute(location.hash) ? <CountsApp /> : <App />);
+// The choice above is made once per load, so moving between My Counts and the item editor reloads the page.
+const startedOnCounts = isCountsRoute(location.hash);
+addEventListener('hashchange', () => { if (isCountsRoute(location.hash) !== startedOnCounts) location.reload(); });
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' })

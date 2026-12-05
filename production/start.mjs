@@ -94,7 +94,7 @@ upstream.get('/login', async (req, res) => {
 upstream.get('/login/callback', async (req, res) => {
   try {
     const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => attempts.take(req, state));
-    noStore(res).append('Set-Cookie', session.issue(principal)).redirect(303, '/');
+    noStore(res).append('Set-Cookie', session.issue(principal)).redirect(303, '/#/counts');
   } catch {
     rejected(res);
   }
@@ -118,8 +118,18 @@ upstream.get(['/', '/index.html'], async (req, res, next) => {
 // online-only: it works while connected, locks when it is not, and is refused protected recovery.
 const deviceCookie = '__Host-spectov-device';
 const digest = value => createHash('sha256').update(value).digest('hex');
+// Server-rendered pages (sign-in notices, enrollment, People, Catalog, Devices) share the app's look.
+const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#162920;background:#f0f4ed}
+header{padding:.9rem 1.5rem;background:#1f4d3a;color:#fff;font-weight:700;font-size:1.15rem}
+main{width:min(100% - 2rem,52rem);margin:2rem auto;padding:1.25rem;background:#fff;border:1px solid #b8c9bc;border-radius:.75rem}
+a{color:#1f6b4a}h1{font-size:1.5rem;margin:.5rem 0 1rem}label{display:inline-block;margin:.4rem 1rem .4rem 0}
+input,textarea{font:inherit;padding:.5rem;border:1px solid #72877a;border-radius:.3rem}textarea{width:100%}
+button{font:inherit;padding:.55rem .9rem;background:#1f6b4a;color:#fff;border:0;border-radius:.4rem;cursor:pointer}
+table{width:100%;border-collapse:collapse;margin-top:1.25rem}th,td{text-align:left;padding:.55rem .6rem;border-bottom:1px solid #dbe5dd}
+thead th{font-size:.8rem;text-transform:uppercase;color:#4a5f52}[role=status]{padding:.6rem .8rem;background:#eef6f0;border-radius:.4rem}`;
 const page = (res, status, body) => noStore(res).status(status).type('html')
-  .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>SpectoV device</title>${body}`);
+  .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>SpectoV</title><style>${pageStyle}</style>
+<header>SpectoV</header><main>${body}</main>`);
 const liveSession = async req => {
   const principal = session.read(req);
   return principal && await admit(pool, principal) ? principal : null;
@@ -148,7 +158,7 @@ upstream.post('/device/enroll', express.urlencoded({ extended: false, limit: '1k
       RETURNING label`, [digest(code), principal.tenantId, digest(key)]);
     if (result.rowCount !== 1) return page(res, 403, '<p>This enrollment code is not valid, was already used or has expired.</p>');
     noStore(res).append('Set-Cookie', `${deviceCookie}=${key}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=34560000`);
-    page(res, 200, `<p>This device is now qualified for offline work as <b>${result.rows[0].label}</b>. <a href="/">Continue</a></p>`);
+    page(res, 200, `<p>This device is now qualified for offline work as <b>${result.rows[0].label}</b>. <a href="/#/counts">Continue</a></p>`);
   } catch {
     page(res, 503, '<p>Enrollment is unavailable. Try again.</p>');
   }

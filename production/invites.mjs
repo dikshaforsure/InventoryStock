@@ -21,6 +21,33 @@ export async function createInvite(db, { tenantId, email, userId, coordinator, i
   if (!result.rowCount) throw new Error('That email has already joined');
 }
 
+// Disabling ends every live session of the account at once (revocation watermark) and blocks sign-in.
+export async function disableAccount(db, tenantId, userId, endedBy = 'production-admin') {
+  const result = await db.query('UPDATE production_account SET enabled=false WHERE tenant_id=$1 AND user_id=$2', [tenantId, userId]);
+  if (!result.rowCount) throw new Error('No such account in this tenant');
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(['session-user', tenantId, userId])]);
+  const now = Date.now();
+  await db.query(`INSERT INTO session_revocation (tenant_id, user_id, revoked_through) VALUES ($1,$2,$3)
+    ON CONFLICT (tenant_id, user_id) DO UPDATE SET revoked_through=GREATEST(session_revocation.revoked_through, EXCLUDED.revoked_through)`,
+  [tenantId, userId, now]);
+  await db.query(`UPDATE auth_session SET ended_at=$3, end_reason='revoked', ended_by=$4
+    WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at <= $3`, [tenantId, userId, now, endedBy]);
+}
+
+// Re-enabling allows sign-in again; sessions ended by the disable stay ended.
+export async function enableAccount(db, tenantId, userId) {
+  const result = await db.query('UPDATE production_account SET enabled=true WHERE tenant_id=$1 AND user_id=$2 AND NOT enabled',
+    [tenantId, userId]);
+  if (!result.rowCount) throw new Error('No such disabled account in this tenant');
+}
+
+// Withdraws an invite that has not been used yet.
+export async function withdrawInvite(db, tenantId, email) {
+  const result = await db.query(`UPDATE production_invite SET withdrawn_at=now() WHERE tenant_id=$1 AND email=$2
+    AND claimed_at IS NULL AND withdrawn_at IS NULL`, [tenantId, normalEmail(email)]);
+  if (!result.rowCount) throw new Error('No open invite for that email');
+}
+
 // Sign-in hook: the provider verified this email; claim its open invite and create the account, once.
 export function inviteClaimer(pool) {
   return ({ issuer, subject, email }) => transaction(pool, async db => {
@@ -55,12 +82,17 @@ export function coordinatorOf(pool, liveSession) {
 
 export function registerInvitePage(app, { pool, origin, liveSession, page }) {
   const coordinator = coordinatorOf(pool, liveSession);
+  const button = (action, field, value, label) => `<form method="post" style="display:inline"><input type="hidden"
+    name="action" value="${action}"><input type="hidden" name="${field}" value="${escape(value)}"><button type="submit">${label}</button></form>`;
+  const action = (r, principal) => !r.joined ? button('withdraw', 'email', r.email, 'Withdraw invite')
+    : r.user_id === principal.userId ? '' : r.enabled ? button('disable', 'userId', r.user_id, 'Disable')
+    : button('enable', 'userId', r.user_id, 'Re-enable');
   async function render(res, principal, status = 200, notice = '') {
     const { rows } = await pool.query(`SELECT i.email, i.user_id, i.coordinator, i.claimed_at IS NOT NULL AS joined,
         coalesce(a.enabled, true) AS enabled
       FROM production_invite i LEFT JOIN production_account a ON a.tenant_id=i.tenant_id AND a.user_id=i.user_id
       WHERE i.tenant_id=$1 AND i.withdrawn_at IS NULL ORDER BY i.invited_at`, [principal.tenantId]);
-    page(res, status, `<p><a href="/">Back to SpectoV</a> · <a href="/admin/catalog">Catalog</a> · <a href="/admin/devices">Devices</a></p><h1>People</h1>
+    page(res, status, `<p><a href="/#/counts">Back to SpectoV</a> · <a href="/admin/catalog">Catalog</a> · <a href="/admin/devices">Devices</a></p><h1>People</h1>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
       <p>Invite someone by the email of their Google account. They join the first time they sign in with it.
       Use their user ID when you assign lines or delegate a Reviewer or conflict resolver.</p>
@@ -70,9 +102,9 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
         <label><input name="coordinator" type="checkbox" value="1"> Coordinator</label>
         <button type="submit">Invite</button>
       </form>
-      <table><thead><tr><th>Email</th><th>User ID</th><th>Role</th><th>Status</th></tr></thead><tbody>
+      <table><thead><tr><th>Email</th><th>User ID</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${escape(r.email)}</td><td>${escape(r.user_id)}</td><td>${r.coordinator ? 'Coordinator' : 'Member'}</td>
-        <td>${!r.joined ? 'Invited' : r.enabled ? 'Joined' : 'Disabled'}</td></tr>`).join('')}
+        <td>${!r.joined ? 'Invited' : r.enabled ? 'Joined' : 'Disabled'}</td><td>${action(r, principal)}</td></tr>`).join('')}
       </tbody></table>`);
   }
   app.get('/admin/invites', async (req, res) => {
@@ -84,10 +116,25 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
     if (req.get('origin') !== origin.origin) return page(res, 403, '<p>Invites must be sent from this site.</p>');
     const principal = await coordinator(req).catch(() => null);
     if (!principal) return page(res, 403, '<p>Only a signed-in Coordinator can manage people.</p>');
+    const { action: kind = 'invite', email, userId } = req.body ?? {};
     try {
-      await transaction(pool, db => createInvite(db, { tenantId: principal.tenantId, email: req.body?.email,
-        userId: req.body?.userId?.trim(), coordinator: req.body?.coordinator === '1', invitedBy: principal.userId }));
-      await render(res, principal, 200, `Invited ${req.body.email.trim()}.`);
+      if (kind === 'invite') {
+        await transaction(pool, db => createInvite(db, { tenantId: principal.tenantId, email,
+          userId: userId?.trim(), coordinator: req.body?.coordinator === '1', invitedBy: principal.userId }));
+        return await render(res, principal, 200, `Invited ${email.trim()}.`);
+      }
+      if (kind === 'withdraw') {
+        await transaction(pool, db => withdrawInvite(db, principal.tenantId, email));
+        return await render(res, principal, 200, `Withdrew the invite for ${email}.`);
+      }
+      if ((kind === 'disable' || kind === 'enable') && typeof userId === 'string') {
+        if (userId === principal.userId) throw new Error('You cannot disable your own account');
+        await transaction(pool, db => kind === 'disable' ? disableAccount(db, principal.tenantId, userId, principal.userId)
+          : enableAccount(db, principal.tenantId, userId));
+        return await render(res, principal, 200, kind === 'disable' ? `${userId} is disabled and signed out everywhere.`
+          : `${userId} can sign in again.`);
+      }
+      await render(res, principal, 400, 'Unknown action.');
     } catch (error) {
       await render(res, principal, 400, error.code ? 'That invite could not be saved.' : error.message);
     }

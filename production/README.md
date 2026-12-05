@@ -61,9 +61,11 @@ Render terminates HTTPS and forwards plain HTTP to `PORT`; `INGRESS=platform` ru
 
 1. Google Cloud console → APIs & Services → Credentials → Create OAuth client ID → Web application. Authorized redirect URI: `https://<your-service>.onrender.com/login/callback`. Configure the consent screen (External, Testing) and add your pilot users' Gmail addresses as test users.
 2. Render → New → Blueprint → this repository. Fill `PUBLIC_ORIGIN`, `OIDC_REDIRECT_URI`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `PILOT_COORDINATOR_EMAIL`.
-3. Open the site and sign in with the Coordinator's Google account. Open `/admin/catalog` to add your own items (one per line: item ID, name, shelf, pack size, on hand; re-entering an item ID updates it), and `/admin/invites` to invite people by their Google email with a user ID. Then create a count, assign lines to those user IDs and delegate a Reviewer or conflict resolver in the app.
+3. Open the site and sign in with the Coordinator's Google account. Open `/admin/catalog` to add your own items (one per line: item ID, name, shelf, pack size, on hand; re-entering an item ID updates it), and `/admin/invites` to invite people by their Google email with a user ID. On People you can also withdraw an unused invite, disable a member (which signs them out everywhere and blocks sign-in) and re-enable them; on Catalog, Remove takes an item out of new counts. Then create a count, assign lines to those user IDs and delegate a Reviewer or conflict resolver in the app.
 4. Laptop A: as Coordinator open `/admin/devices`, enter `laptop-a` and create an enrollment link. Open the link on the laptop within 15 minutes while signed in to SpectoV (as anyone in the tenant) and confirm. Tablet B needs nothing: every other browser is online-only. To undo, use Make online-only on the same page.
 
 Suggested demo roles: one Coordinator (you), two counters (`counter-1`, `counter-2`), one Reviewer who is also the conflict resolver (`reviewer-1`).
 
 Free-plan limits: the service sleeps after about 15 minutes idle (open it a minute before a demo), and the free database is temporary and has no backups. For a manual backup run `pg_dump "<external database URL>" > spectov-backup.sql`.
+
+After a Reviewer approves a count, its final report (count → Open final report) has **Download CSV** with the approved lines and the audit trail.

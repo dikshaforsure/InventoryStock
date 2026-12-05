@@ -41,7 +41,7 @@ try {
   const { done, callback, binding, session } = await signIn(`sub-${run}`);
   await check('provisioned account signs in and gets a session cookie', async () => {
     assert.equal(done.status, 303);
-    assert.equal(done.headers.location, '/');
+    assert.equal(done.headers.location, '/#/counts');
     assert.ok(session);
   });
   await check('signed-in navigation reaches the app shell', async () => {
@@ -172,6 +172,18 @@ try {
     assert.equal(clash.status, 400);
     assert.match(clash.body, /already used elsewhere/);
     assert.ok(!(await listed()).some(item => item.id === `fresh-${run}` || item.id === `foreign-${run}`));
+    // Removing an item takes it out of count setup; saving its line again restores it.
+    const catalogForm = form => api(session, '/admin/catalog', { method: 'POST', headers: { origin }, form });
+    assert.equal((await api(counterSession, '/admin/catalog', { method: 'POST', headers: { origin },
+      form: { action: 'remove', id: `lids-${run}` } })).status, 403);
+    const removed = await catalogForm({ action: 'remove', id: `lids-${run}` });
+    assert.equal(removed.status, 200, removed.body);
+    assert.match(removed.body, /Removed items/);
+    assert.deepEqual((await listed()).map(item => item.id), [`crates-${run}`]);
+    assert.equal((await catalogForm({ action: 'remove', id: `lids-${run}` })).status, 400);
+    assert.equal((await catalogForm({ action: 'remove', id: `foreign-${run}` })).status, 400);
+    assert.equal((await catalogForm({ lines: `lids-${run}, Lids, Bay 9, 10, 25` })).status, 200);
+    assert.equal((await listed()).find(item => item.id === `lids-${run}`)?.onHand, 25);
   });
   await check('invites: the first Coordinator joins by verified email and invites a counter in-app', async () => {
     const boss = `boss-${run}@example.test`;
@@ -202,6 +214,31 @@ try {
     // The invite is used up: another Google account with the same email gets nothing.
     assert.equal((await signIn(`google-impostor-${run}`, { mail: counterMail })).done.status, 403);
     assert.match((await api(joined.session, '/admin/invites')).body, /Joined/);
+
+    // People management in-app: disable signs the member out everywhere and blocks sign-in; re-enable restores it.
+    const people = form => api(joined.session, '/admin/invites', { method: 'POST', headers: { origin }, form });
+    assert.equal((await api(member.session, '/admin/invites', { method: 'POST', headers: { origin },
+      form: { action: 'disable', userId: `boss-${run}` } })).status, 403);
+    const self = await people({ action: 'disable', userId: `boss-${run}` });
+    assert.equal(self.status, 400);
+    assert.match(self.body, /cannot disable your own account/);
+    const off = await people({ action: 'disable', userId: `counter2-${run}` });
+    assert.equal(off.status, 200, off.body);
+    assert.match(off.body, /Disabled/);
+    assert.equal((await api(member.session, '/api/counts')).status, 401);
+    assert.equal((await signIn(`google-counter2-${run}`, { mail: counterMail })).done.status, 403);
+    assert.equal((await people({ action: 'enable', userId: `counter2-${run}` })).status, 200);
+    const back = await signIn(`google-counter2-${run}`, { mail: counterMail });
+    assert.equal(back.done.status, 303);
+    assert.equal((await api(back.session, '/api/counts')).status, 200);
+    assert.equal((await api(member.session, '/api/counts')).status, 401);
+    // An unused invite can be withdrawn; it then lets no one in.
+    const spare = `spare-${run}@example.test`;
+    assert.equal((await people({ email: spare, userId: `spare-${run}` })).status, 200);
+    assert.equal((await people({ action: 'withdraw', email: spare })).status, 200);
+    assert.equal((await people({ action: 'withdraw', email: spare })).status, 400);
+    assert.equal((await signIn(`google-spare-${run}`, { mail: spare })).done.status, 403);
+    assert.doesNotMatch((await api(joined.session, '/admin/invites')).body, new RegExp(`spare-${run}`));
   });
   await check('platform mode (Render): plain HTTP on PORT behind the platform proxy', async () => {
     const platform = staging.node(['production/start.mjs'], { INGRESS: 'platform', PORT: '4186', PUBLIC_ORIGIN: origin,

@@ -1,3 +1,4 @@
+import { reportCsv, type FinalReport } from './report-csv';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
@@ -406,10 +407,14 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
 }
 
 // The immutable final report of an approved count, with its audit trail. It only reads.
-type ReportLine = { itemId: string; item: string; shelf: string; expected: number; packSize: number; official: number | null;
-  variance: number | null; reason: string | null; recordedBy: string | null };
-type Audit = { kind: string; actor: string; from: string; to: string; revision: number; reason: string | null; at: string };
-type FinalReport = { countId: string; name: string; status: string; revision: number; lines: ReportLine[]; audit: Audit[] };
+
+function downloadCsv(report: FinalReport) {
+  const url = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff) + reportCsv(report, statusName)], { type: 'text/csv;charset=utf-8' }));
+  const link = Object.assign(document.createElement('a'), { href: url,
+    download: (report.name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'count') + '-final-report.csv' });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
 
 function Report({ countId }: { countId: string }) {
   const [report, setReport] = useState<FinalReport>();
@@ -423,6 +428,7 @@ function Report({ countId }: { countId: string }) {
   return <section aria-labelledby="report"><h1 id="report">Final report: {report.name}</h1>
     <p>Approved at count revision {report.revision}. This report cannot be changed.</p>
     <p><a href={'#/counts/' + encodeURIComponent(countId)}>Back to count sheet</a></p>
+    <p><button onClick={() => downloadCsv(report)}>Download CSV</button></p>
     <table><caption>Approved lines</caption>
       <thead><tr><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Official</th>
         <th scope="col">Variance</th><th scope="col">Reason</th><th scope="col">Recorded by</th></tr></thead>

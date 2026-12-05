@@ -31,6 +31,14 @@ export async function upsertCatalog(db, tenant, items) {
   }
 }
 
+// Removes an item from new counts. Count setup offers only items with an on-hand quantity, so clearing it
+// retires the item; counts already set up keep their copied values. Saving the item again restores it.
+export async function removeCatalogItem(db, tenant, id) {
+  const result = await db.query(`UPDATE catalog_item SET on_hand=NULL WHERE tenant_id=$1 AND id=$2 AND on_hand IS NOT NULL`,
+    [tenant, id]);
+  if (!result.rowCount) throw new Error('No such item in the catalog');
+}
+
 // One item per line: id, name, shelf, pack size, on hand. Blank lines and a header line are skipped.
 export function parseCatalogLines(input) {
   const items = [];
@@ -50,9 +58,11 @@ export function parseCatalogLines(input) {
 export function registerCatalogPage(app, { pool, origin, liveSession, page }) {
   const coordinator = coordinatorOf(pool, liveSession);
   async function render(res, principal, status = 200, notice = '', draft = '') {
-    const { rows } = await pool.query(`SELECT id, name, shelf, pack_size, on_hand FROM catalog_item
-      WHERE tenant_id=$1 AND name IS NOT NULL AND on_hand IS NOT NULL ORDER BY shelf, name, id`, [principal.tenantId]);
-    page(res, status, `<p><a href="/">Back to SpectoV</a> · <a href="/admin/invites">People</a> ·
+    const { rows: all } = await pool.query(`SELECT id, name, shelf, pack_size, on_hand FROM catalog_item
+      WHERE tenant_id=$1 AND name IS NOT NULL ORDER BY shelf, name, id`, [principal.tenantId]);
+    const rows = all.filter(r => r.on_hand !== null);
+    const removed = all.filter(r => r.on_hand === null);
+    page(res, status, `<p><a href="/#/counts">Back to SpectoV</a> · <a href="/admin/invites">People</a> ·
       <a href="/admin/devices">Devices</a></p><h1>Catalog</h1>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
       <p>Items here can be added to a new count. Changes apply to counts set up afterwards; counts already set up
@@ -62,10 +72,13 @@ export function registerCatalogPage(app, { pool, origin, liveSession, page }) {
           placeholder="demo-tape, Packing tape, Aisle 2, 12, 36">${escape(draft)}</textarea><br>
         <button type="submit">Save items</button>
       </form>
-      <table><thead><tr><th>Item ID</th><th>Name</th><th>Shelf</th><th>Pack size</th><th>On hand</th></tr></thead><tbody>
+      <table><thead><tr><th>Item ID</th><th>Name</th><th>Shelf</th><th>Pack size</th><th>On hand</th><th></th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${escape(r.id)}</td><td>${escape(r.name)}</td><td>${escape(r.shelf ?? '')}</td>
-        <td>${r.pack_size}</td><td>${r.on_hand}</td></tr>`).join('')}
-      </tbody></table>`);
+        <td>${r.pack_size}</td><td>${r.on_hand}</td><td><form method="post" style="display:inline"><input type="hidden"
+        name="action" value="remove"><input type="hidden" name="id" value="${escape(r.id)}"><button type="submit">Remove</button></form></td></tr>`).join('')}
+      </tbody></table>
+      ${removed.length ? `<h2>Removed items</h2><p>Not offered for new counts. To restore one, save its line again above.</p>
+      <ul>${removed.map(r => `<li>${escape(r.id)} · ${escape(r.name)}</li>`).join('')}</ul>` : ''}`);
   }
   app.get('/admin/catalog', async (req, res) => {
     const principal = await coordinator(req).catch(() => null);
@@ -77,6 +90,15 @@ export function registerCatalogPage(app, { pool, origin, liveSession, page }) {
     const principal = await coordinator(req).catch(() => null);
     if (!principal) return page(res, 403, '<p>Only a signed-in Coordinator can manage the catalog.</p>');
     const lines = typeof req.body?.lines === 'string' ? req.body.lines : '';
+    if (req.body?.action === 'remove') {
+      const id = typeof req.body.id === 'string' ? req.body.id : '';
+      try {
+        await transaction(pool, db => removeCatalogItem(db, principal.tenantId, id));
+        return await render(res, principal, 200, `Removed ${id} from new counts.`);
+      } catch (error) {
+        return await render(res, principal, 400, error.code ? 'That item could not be removed.' : error.message);
+      }
+    }
     try {
       const items = parseCatalogLines(lines);
       await transaction(pool, db => upsertCatalog(db, principal.tenantId, items));

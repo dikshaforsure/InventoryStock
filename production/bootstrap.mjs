@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { database, httpsUrl, transaction } from './config.mjs';
 import { upsertCatalog } from './catalog.mjs';
 import { issueDeviceCode, revokeDevice } from './devices.mjs';
-import { createInvite } from './invites.mjs';
+import { createInvite, disableAccount } from './invites.mjs';
 
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
@@ -62,17 +62,7 @@ async function provisionRole(db, tenant, user, role, target, delegator) {
 }
 
 // Disabling refuses future sign-ins and ends every session that began up to now (H5-01 watermark).
-async function disable(db, tenant, user) {
-  const result = await db.query('UPDATE production_account SET enabled=false WHERE tenant_id=$1 AND user_id=$2', [tenant, user]);
-  if (!result.rowCount) throw new Error('No such account in this tenant');
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(['session-user', tenant, user])]);
-  const now = Date.now();
-  await db.query(`INSERT INTO session_revocation (tenant_id, user_id, revoked_through) VALUES ($1,$2,$3)
-    ON CONFLICT (tenant_id, user_id) DO UPDATE SET revoked_through=GREATEST(session_revocation.revoked_through, EXCLUDED.revoked_through)`,
-    [tenant, user, now]);
-  await db.query(`UPDATE auth_session SET ended_at=$3, end_reason='revoked', ended_by='production-admin'
-    WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at <= $3`, [tenant, user, now]);
-}
+const disable = (db, tenant, user) => disableAccount(db, tenant, user);
 
 const [command, tenant, ...args] = process.argv.slice(2);
 const [user, role, target, delegator] = args;

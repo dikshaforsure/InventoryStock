@@ -92,6 +92,9 @@ test('Laptop A (qualified) -> Tablet B (online-only) -> Laptop A with explicit s
   try {
     // 1. Laptop A signs in and is enrolled as the qualified offline device.
     await signIn(laptop.page, `sub-${counter}`);
+    // Sign-in lands on My Counts, which lists the count this counter is assigned to.
+    await expect(laptop.page.getByRole('heading', { name: 'My Counts' })).toBeVisible();
+    await expect(laptop.page.getByRole('link', { name: `Pilot ${run}` })).toBeVisible();
     const issued = await staging.admin('device', 'pilot', `laptop-${run}`);
     const code = issued.out.match(/code=([A-Za-z0-9_-]{24})/)[1];
     await laptop.page.goto(`/device/enroll?code=${code}`);

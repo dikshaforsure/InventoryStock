@@ -30,7 +30,7 @@ export function registerDevicePage(app, { pool, origin, liveSession, page }) {
       FROM production_device WHERE tenant_id=$1 ORDER BY label`, [principal.tenantId]);
     const state = row => row.revoked_at ? 'Online-only (revoked)' : row.enrolled_at ? 'Qualified for offline work'
       : row.pending ? 'Link issued, not used yet' : 'Link expired';
-    page(res, status, `<p><a href="/">Back to SpectoV</a> · <a href="/admin/invites">People</a> · <a href="/admin/catalog">Catalog</a></p><h1>Devices</h1>
+    page(res, status, `<p><a href="/#/counts">Back to SpectoV</a> · <a href="/admin/invites">People</a> · <a href="/admin/catalog">Catalog</a></p><h1>Devices</h1>
       ${notice}
       <p>A device you qualify here can keep working offline for up to 24 hours after sign-in. Every other device works
       online only. Create a link, then open it on the device while signed in to SpectoV. It works once, for 15 minutes.</p>
