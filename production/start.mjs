@@ -158,43 +158,52 @@ const keepDrafts = `(() => {
   });
 })();`;
 // The InventoryStocks mark (same as client/icon.tsx), inline so it also shows offline.
-const iconSvg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" rx=\"15\" fill=\"#2874F0\"/><path d=\"M31 10 50 20 31 30 12 20Z\" fill=\"#FFE11B\"/><path d=\"M12 20 31 30v23L12 43Z\" fill=\"#FFC200\"/><path d=\"M50 20 31 30v23l19-10Z\" fill=\"#FB641B\"/><path d=\"m21.5 15 19 10v6.5\" fill=\"none\" stroke=\"#fff\" stroke-opacity=\".55\" stroke-width=\"3\" stroke-linejoin=\"round\"/><circle cx=\"48\" cy=\"48\" r=\"11\" fill=\"#fff\"/><path d=\"m43 48 3.5 3.5 6.5-7\" fill=\"none\" stroke=\"#2874F0\" stroke-width=\"3.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
+const iconSvg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" rx=\"15\" fill=\"#1C3A33\"/><path d=\"M31 10 50 20 31 30 12 20Z\" fill=\"#E9A23B\"/><path d=\"M12 20 31 30v23L12 43Z\" fill=\"#D7B07A\"/><path d=\"M50 20 31 30v23l19-10Z\" fill=\"#B5502C\"/><path d=\"m21.5 15 19 10v6.5\" fill=\"none\" stroke=\"#FFF7E8\" stroke-opacity=\".6\" stroke-width=\"3\" stroke-linejoin=\"round\"/><circle cx=\"48\" cy=\"48\" r=\"11\" fill=\"#FFF7E8\"/><path d=\"m43 48 3.5 3.5 6.5-7\" fill=\"none\" stroke=\"#2F6B5A\" stroke-width=\"3.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
 const iconUri = 'data:image/svg+xml,' + encodeURIComponent(iconSvg);
 // Server-rendered pages (sign-in notices, enrollment, People, Catalog, Devices) share the app's look: the blue header with
 // the Coordinator's sections and the round profile button. A page given an active section is a Coordinator page.
-const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:Roboto,"Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:#212121;background:#f1f3f6;font-size:15px;line-height:1.45}
-.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:1.25rem;min-height:3.75rem;padding:0 max(1rem,calc((100% - 72rem)/2));background:#2874f0;color:#fff;box-shadow:0 1px 6px rgb(0 0 0/.2)}
-.brand{display:inline-flex;align-items:center;gap:.6rem;color:#fff;text-decoration:none;flex:none}.brand>span{display:flex;flex-direction:column;line-height:1.1}
-.brand b{font-size:1.2rem;font-style:italic}.brand small{font-size:.72rem;font-style:italic;color:#f0f0f0;margin-top:.1rem}.brand small i{color:#ffe11b;font-style:normal}
+const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:#2A2621;background:#F4EFE6;font-size:15px;line-height:1.45}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:1.25rem;min-height:3.75rem;padding:0 max(1rem,calc((100% - 72rem)/2));background:#1C3A33;color:#fff;box-shadow:0 1px 6px rgb(0 0 0/.2)}
+.brand{display:inline-flex;align-items:center;gap:.6rem;color:#FFFDF9;text-decoration:none;flex:none}.brand>span{display:flex;flex-direction:column;line-height:1.1}
+.brand b{font-size:1.2rem;font-style:italic}.brand small{font-size:.72rem;font-style:italic;color:#EEE7DA;margin-top:.1rem}.brand small i{color:#E9A23B;font-style:normal}
 .brand img{border-radius:22%;box-shadow:0 0 0 2px rgb(255 255 255/.25)}
-.mainnav{display:flex;gap:.25rem;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}.mainnav a{display:flex;align-items:center;padding:0 .85rem;min-height:3.75rem;color:#fff;text-decoration:none;font-weight:500;white-space:nowrap;border-bottom:3px solid transparent;border-top:3px solid transparent;opacity:.92}
-.mainnav a:hover{background:rgb(255 255 255/.08);opacity:1}.mainnav a.active{border-bottom-color:#ffe11b;font-weight:700;opacity:1}
-.profile-menu{position:relative;margin-left:auto;flex:none}.avatar{display:inline-grid;place-items:center;width:2.4rem;height:2.4rem;padding:0;border-radius:50%;background:#ffe11b;color:#2874f0;font-weight:800;font-size:.9rem;border:2px solid #fff;box-shadow:0 1px 4px rgb(0 0 0/.25);cursor:pointer}
-.menu{position:absolute;right:0;top:calc(100% + .6rem);width:18rem;background:#fff;color:#212121;border-radius:8px;box-shadow:0 8px 28px rgb(0 0 0/.22);overflow:hidden}
-.menu-head{display:flex;gap:.75rem;align-items:center;padding:1rem;background:linear-gradient(135deg,#e8f0fe,#fff)}.menu-head b{display:block}.menu-head span{display:block;color:#878787;font-size:.82rem;overflow-wrap:anywhere}
-.menu .avatar.large{width:3rem;height:3rem;border-color:#e8f0fe;box-shadow:none;cursor:default}.menu-facts{padding:.3rem 1rem .6rem;border-bottom:1px solid #f0f0f0;font-size:.85rem}
-.menu-facts div{display:flex;justify-content:space-between;margin-top:.45rem}.menu-facts span{color:#878787}.menu a{display:block;padding:.8rem 1rem;color:#212121;text-decoration:none;font-weight:500}.menu a:hover{background:#f5f7fa}.menu a.out{color:#e53935;border-top:1px solid #f0f0f0}
+.mainnav{display:flex;gap:.25rem;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}.mainnav a{display:flex;align-items:center;padding:0 .85rem;min-height:3.75rem;color:#FFFDF9;text-decoration:none;font-weight:500;white-space:nowrap;border-bottom:3px solid transparent;border-top:3px solid transparent;opacity:.92}
+.mainnav a:hover{background:rgb(255 255 255/.08);opacity:1}.mainnav a.active{color:#fff;border-bottom-color:#E9A23B;font-weight:700;opacity:1}
+.profile-menu{position:relative;margin-left:auto;flex:none}.avatar{display:inline-grid;place-items:center;width:2.4rem;height:2.4rem;padding:0;border-radius:50%;background:#E9A23B;color:#1C3A33;font-weight:800;font-size:.9rem;border:2px solid #FFFDF9;box-shadow:0 1px 4px rgb(0 0 0/.25);cursor:pointer}
+.menu{position:absolute;right:0;top:calc(100% + .6rem);width:18rem;background:#FFFDF9;color:#2A2621;border-radius:8px;box-shadow:0 8px 28px rgb(0 0 0/.22);overflow:hidden}
+.menu-head{display:flex;gap:.75rem;align-items:center;padding:1rem;background:linear-gradient(135deg,#E4EFE9,#FFFDF9)}.menu-head b{display:block}.menu-head span{display:block;color:#786F64;font-size:.82rem;overflow-wrap:anywhere}
+.menu .avatar.large{width:3rem;height:3rem;border-color:#E4EFE9;box-shadow:none;cursor:default}.menu-facts{padding:.3rem 1rem .6rem;border-bottom:1px solid #EEE7DA;font-size:.85rem}
+.menu-facts div{display:flex;justify-content:space-between;margin-top:.45rem}.menu-facts span{color:#786F64}.menu a{display:block;padding:.8rem 1rem;color:#2A2621;text-decoration:none;font-weight:500}.menu a:hover{background:#F6F0E5}.menu a.out{color:#B3261E;border-top:1px solid #EEE7DA}
 .content{display:flex;flex-direction:column;min-height:calc(100vh - 3.75rem)}main{width:min(100% - 2rem,72rem);margin:1.5rem auto;flex:1}
-.plain main{width:min(100% - 2rem,40rem);margin:3rem auto;padding:1.5rem;background:#fff;border-radius:6px;box-shadow:0 1px 2px rgb(0 0 0/.12)}
-footer{display:flex;align-items:center;justify-content:center;gap:.5rem;padding:1.1rem 1.5rem;font-size:.8rem;background:#172337;color:#c7cdd6}
-.card{background:#fff;border-radius:6px;padding:1.15rem 1.3rem;margin-bottom:1rem;box-shadow:0 1px 2px rgb(0 0 0/.12),0 2px 8px rgb(40 116 240/.05)}
-a{color:#2874f0}h1{font-size:1.5rem;font-weight:600;margin:0 0 1rem}h2{font-size:1.1rem;font-weight:600;margin:0 0 .3rem}.muted{color:#878787;font-size:.9rem}
+.plain main{width:min(100% - 2rem,40rem);margin:3rem auto;padding:1.5rem;background:#FFFDF9;border-radius:10px;box-shadow:0 1px 2px rgb(0 0 0/.12)}
+footer{display:flex;align-items:center;justify-content:center;gap:.5rem;padding:1.1rem 1.5rem;font-size:.8rem;background:#1C3A33;color:#D5DDD7}
+.card{background:#FFFDF9;border-radius:10px;padding:1.15rem 1.3rem;margin-bottom:1rem;box-shadow:0 1px 2px rgb(0 0 0/.12),0 2px 8px rgb(47 107 90 / .05)}
+a{color:#2F6B5A}h1{font-size:1.5rem;font-weight:600;margin:0 0 1rem}h2{font-size:1.1rem;font-weight:600;margin:0 0 .3rem}.muted{color:#786F64;font-size:.9rem}
 label{display:inline-flex;flex-direction:column;gap:.3rem;margin:.4rem 1rem .4rem 0;font-weight:500;font-size:.88rem;color:#555}label.check{flex-direction:row;align-items:center}
-input,textarea,select{font:inherit;color:#212121;padding:.6rem .7rem;border:1px solid #e0e0e0;border-radius:4px;background:#fff}input:focus,select:focus,textarea:focus{outline:none;border-color:#2874f0;box-shadow:0 0 0 3px rgb(40 116 240/.15)}textarea{width:100%}
+input,textarea,select{font:inherit;color:#2A2621;padding:.6rem .7rem;border:1px solid #E3DACB;border-radius:4px;background:#FFFDF9}input:focus,select:focus,textarea:focus{outline:none;border-color:#2F6B5A;box-shadow:0 0 0 3px rgb(47 107 90 / .15)}textarea{width:100%}
 .row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.25rem}form.inline{display:inline-flex;gap:.4rem;align-items:center;margin:0}
-button{font:inherit;padding:.55rem 1rem;background:#fb641b;color:#fff;border:0;border-radius:3px;cursor:pointer;font-weight:600;font-size:.9rem;box-shadow:0 1px 2px rgb(0 0 0/.18)}
-button:hover{background:#e8540f}button.secondary{background:#fff;color:#2874f0;border:1px solid #e0e0e0;box-shadow:none}button.secondary:hover{background:#e8f0fe}
-button.danger{background:#fff;color:#e53935;border:1px solid #f5c2c0;box-shadow:none}button.danger:hover{background:#fdecec}
-table{width:100%;border-collapse:collapse;margin-top:.75rem;font-size:.92rem}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #f0f0f0;vertical-align:middle}
-thead th{font-size:.74rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:#878787;background:#fafbfc;border-bottom:1px solid #e0e0e0}tbody tr:hover{background:#f8faff}td.actions{white-space:nowrap}
-.count{display:inline-block;min-width:1.6rem;padding:0 .45rem;border-radius:1rem;background:#e8f0fe;color:#2874f0;font-size:.8rem;text-align:center;font-weight:700}
-.badge{display:inline-block;padding:.12rem .55rem;border-radius:3px;font-size:.74rem;font-weight:700}.badge.joined{background:#e6f6ea;color:#1b7f34}
-.badge.invited{background:#fff3e0;color:#c25e00}.badge.disabled{background:#fdecec;color:#c62828}
-.chip{display:inline-block;margin:.1rem 0;padding:.15rem .5rem;border-radius:3px;background:#e8f0fe;color:#2874f0;font-size:.8rem;font-weight:500}
-[role=status]{padding:.7rem .9rem;background:#e6f6ea;border-left:4px solid #26a541;border-radius:4px;color:#1b5e20}[role=note]{padding:.6rem .9rem;background:#e8f0fe;border-left:4px solid #2874f0;border-radius:4px}
+button{font:inherit;padding:.55rem 1rem;background:#B5502C;color:#FFFDF9;border:0;border-radius:8px;cursor:pointer;font-weight:600;font-size:.9rem;box-shadow:0 1px 2px rgb(0 0 0/.18)}
+button:hover{background:#94401F}button.secondary{background:#FFFDF9;color:#2F6B5A;border:1px solid #E3DACB;box-shadow:none}button.secondary:hover{background:#E4EFE9}
+button.danger{background:#FFFDF9;color:#B3261E;border:1px solid #EBC3BC;box-shadow:none}button.danger:hover{background:#FBE9E6}
+table{width:100%;border-collapse:collapse;margin-top:.75rem;font-size:.92rem}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #EEE7DA;vertical-align:middle}
+thead th{font-size:.74rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:#786F64;background:#F8F3EA;border-bottom:1px solid #E3DACB}tbody tr:hover{background:#FAF5EC}td.actions{white-space:nowrap}
+.count{display:inline-block;min-width:1.6rem;padding:0 .45rem;border-radius:1rem;background:#E4EFE9;color:#2F6B5A;font-size:.8rem;text-align:center;font-weight:700}
+.badge{display:inline-block;padding:.12rem .55rem;border-radius:3px;font-size:.74rem;font-weight:700}.badge.joined{background:#E5F1E6;color:#2F6B3F}
+.badge.invited{background:#FBEBCF;color:#8A5A12}.badge.disabled{background:#FBE9E6;color:#B3261E}
+.chip{display:inline-block;margin:.1rem 0;padding:.15rem .5rem;border-radius:3px;background:#E4EFE9;color:#2F6B5A;font-size:.8rem;font-weight:500}
+[role=status]{padding:.7rem .9rem;background:#E5F1E6;border-left:4px solid #3E7C4F;border-radius:4px;color:#2F6B3F}[role=note]{padding:.6rem .9rem;background:#E4EFE9;border-left:4px solid #2F6B5A;border-radius:4px}
 .scroll{overflow-x:auto}
 @media (max-width:760px){.topbar{flex-wrap:wrap;gap:0 .75rem;padding:.55rem .85rem 0;min-height:0}.mainnav{order:3;flex-basis:100%;margin:.35rem -.85rem 0;padding:0 .4rem}.mainnav a{min-height:2.6rem;padding:0 .7rem}
-main{width:calc(100% - 1.2rem);margin:.8rem auto}.card{padding:1rem}label{margin-right:.5rem}.menu{width:min(18rem,calc(100vw - 1.5rem))}}`;
+main{width:calc(100% - 1.2rem);margin:.8rem auto}.card{padding:1rem}label{margin-right:.5rem}.menu{width:min(18rem,calc(100vw - 1.5rem))}}
+.backbar{width:min(100% - 2rem,72rem);margin:1rem auto -.6rem}button.back{background:#FFFDF9;color:#1C3A33;border:1px solid #E3DACB;box-shadow:none;padding:.4rem .85rem .4rem .7rem}button.back:hover{background:#E4EFE9}
+.lead{margin:-.4rem 0 1rem;color:#5E564C;font-size:1rem}
+@media (max-width:640px){.backbar{width:calc(100% - 1.2rem);margin:.7rem auto -.4rem}.mainnav{justify-content:space-between}.mainnav a{flex:1 0 auto;justify-content:center;padding:0 .45rem;font-size:.86rem}
+table,table tbody,table tr,table td,table tbody th{display:block;width:100%}table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+table tbody tr{background:#FFFDF9;border:1px solid #E3DACB;border-radius:10px;padding:.55rem .85rem;margin-bottom:.6rem}tbody tr:hover{background:#FFFDF9}
+table tbody th{padding:.25rem 0 .35rem;border:0;font-size:1rem}table td{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.35rem 0;border:0;text-align:right}
+table td[data-label]::before{content:attr(data-label);flex:none;color:#786F64;font-size:.76rem;font-weight:600;text-transform:uppercase;letter-spacing:.04em;text-align:left}
+td.actions{flex-wrap:wrap;justify-content:flex-start;white-space:normal}td.actions::before{flex-basis:100%}form.inline{flex-wrap:wrap}
+label{display:flex;width:100%;margin-right:0}input,select{width:100%}.row{flex-direction:column;align-items:stretch}}`;
 const sections = [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'Counts'], ['reports', '/#/reports', 'Reports'],
   ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
 const mainnav = active => `<nav class="mainnav" aria-label="Sections">${sections.map(([id, href, label]) =>
@@ -217,12 +226,23 @@ const profileScript = `(() => {
   document.addEventListener('mousedown', e => { if (!button.parentElement.contains(e.target)) show(false); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') show(false); });
 })();`;
+// Back returns to the previous page of this app, or to the Overview when the page was opened directly.
+const backButton = `<div class="backbar"><button type="button" class="back" id="back"><span aria-hidden="true">←</span> Back</button></div>`;
+// On phones each table row shows as a card, so every cell carries its column name.
+const tableLabels = `(() => {
+  const back = document.getElementById('back');
+  if (back) back.addEventListener('click', () => { if (document.referrer.startsWith(location.origin) && history.length > 1) history.back(); else location.assign('/#/counts'); });
+  for (const table of document.querySelectorAll('table')) {
+    const heads = [...table.querySelectorAll('thead th')].map(th => th.textContent.trim());
+    for (const row of table.querySelectorAll('tbody tr')) [...row.children].forEach((cell, i) => { if (heads[i] && !cell.hasAttribute('colspan')) cell.setAttribute('data-label', heads[i]); });
+  }
+})();`;
 const footer = `<footer><img src="${iconUri}" width="18" height="18" alt=""> InventoryStocks · Your work saves on this device and follows you to your other devices automatically.</footer>`;
 const page = (res, status, body, active) => noStore(res).status(status).type('html')
-  .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#2874f0"><title>InventoryStocks</title>
+  .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1C3A33"><title>InventoryStocks</title>
 <link rel="icon" type="image/svg+xml" href="${iconUri}"><style>${pageStyle}</style>
 <header class="topbar"><a class="brand" href="/#/counts"><img src="${iconUri}" width="34" height="34" alt=""><span><b>InventoryStocks</b><small>Stock counts <i>✦</i></small></span></a>${active ? mainnav(active) + profileMenu : ''}</header>
-${active ? `<div class="content"><main>${body}</main>${footer}</div>` : `<div class="plain"><main>${body}</main></div>`}<script>${keepDrafts}</script>${active ? `<script>${profileScript}</script>` : ''}`);
+${active ? `<div class="content">${backButton}<main>${body}</main>${footer}</div>` : `<div class="plain"><main>${body}</main></div>`}<script>${keepDrafts}</script>${active ? `<script>${profileScript}</script><script>${tableLabels}</script>` : ''}`);
 const liveSession = async req => {
   const principal = session.read(req);
   return principal && await admit(pool, principal) ? principal : null;

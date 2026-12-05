@@ -34,10 +34,10 @@ type Link = [id: string, href: string, label: string];
 const nav: Record<Role, Link[]> = {
   coordinator: [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'Counts'], ['reports', '/#/reports', 'Reports'],
     ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']],
-  counter: [['dashboard', '/#/counts', 'My lines']],
-  reviewer: [['dashboard', '/#/counts', 'Review queue']],
+  counter: [['dashboard', '/#/counts', 'Overview']],
+  reviewer: [['dashboard', '/#/counts', 'Overview']],
   // The conflict screen opens from Open conflicts, and only when there is something to resolve.
-  resolver: [['dashboard', '/#/counts', 'Open conflicts']],
+  resolver: [['dashboard', '/#/counts', 'Overview']],
 };
 const initials = (name: string) => (name.match(/[a-z0-9]+/gi) ?? ['?']).slice(0, 2).map(part => part[0]).join('').toUpperCase();
 
@@ -141,8 +141,41 @@ function TaskAlerts({ me, role }: { me?: Me | null; role: Role }) {
     <button type="button" className="toast-close" aria-label="Dismiss" onClick={() => close(alert.key)}>✕</button></div>)}</div>;
 }
 
+// Owner request (December 6, 2026): every page but the Overview has a Back button. It goes back within the app when
+// this tab came from another app page, and to the Overview otherwise (a link opened from outside, a fresh tab).
+let cameFromApp = typeof document !== 'undefined' && document.referrer.startsWith(location.origin);
+if (typeof window !== 'undefined') window.addEventListener('hashchange', () => { cameFromApp = true; });
+const atOverview = () => !new URLSearchParams(location.search).has('item') && ['#/counts', '#/counts/'].includes(location.hash);
+function goBack() {
+  if (cameFromApp && history.length > 1) history.back(); else location.assign('/#/counts');
+}
+// Phones: tables stack into one card per row, so every cell carries its column's name (CSS shows it before the value).
+function labelTables(root: HTMLElement) {
+  for (const table of root.querySelectorAll('table')) {
+    const heads = [...table.querySelectorAll('thead th')].map(th => th.textContent?.trim() ?? '');
+    if (!heads.length) continue;
+    for (const row of table.querySelectorAll('tbody tr'))
+      [...row.children].forEach((cell, index) => { if (heads[index] && cell.getAttribute('data-label') !== heads[index]) cell.setAttribute('data-label', heads[index]); });
+  }
+}
+function useTableLabels() {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = box.current;
+    if (!root) return;
+    let queued = 0;
+    const run = () => { queued = 0; labelTables(root); };
+    run();
+    const watch = new MutationObserver(() => { queued ||= requestAnimationFrame(run); });
+    watch.observe(root, { childList: true, subtree: true });
+    return () => { watch.disconnect(); cancelAnimationFrame(queued); };
+  }, []);
+  return box;
+}
+
 export function Shell({ me, role, active: wanted, children, inner = false }: { me?: Me | null; role: Role; active: string; children: ReactNode; inner?: boolean }) {
   const active = nav[role].some(([id]) => id === wanted) ? wanted : 'dashboard';
+  const content = useTableLabels();
   return <div className="shell v2">
     <header className="topbar">
       <a className="brand" href="/#/counts"><AppIcon size={34} /><span><b>{brand}</b><small>Stock counts <i>✦</i></small></span></a>
@@ -151,7 +184,9 @@ export function Shell({ me, role, active: wanted, children, inner = false }: { m
       <ProfileMenu me={me} role={role} />
     </header>
     <TaskAlerts me={me} role={role} />
-    <div className="content">{inner ? <div className="framed">{children}</div> : <main>{children}</main>}
+    <div className="content" ref={content}>{!atOverview() && <div className="backbar"><button type="button" className="back" onClick={goBack}>
+      <span aria-hidden="true">←</span> Back</button></div>}
+      {inner ? <div className="framed">{children}</div> : <main>{children}</main>}
       <footer><AppIcon size={18} /> {brand} · Your work saves on this device and follows you to your other devices automatically.</footer></div>
   </div>;
 }

@@ -802,12 +802,12 @@ function Editor({ item, entry, token, empty, onRevision }: {
 
   return (
     <main>
-      {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
+      {selectedItem && !hosted && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
       <h1>{countTitle}</h1>
       {/* H5-02 Q8: a device with no record of this account says what that means, without naming anything as lost.
         Find drafts lists the drafts the server holds for this account; nothing is invented or sent. */}
       <ArrivalNote />
-      {hosted && <p className="muted">Your count saves on this device as you type and syncs to your account automatically, also after working offline.</p>}
+      {hosted && <p className="lead">Count what is on the shelf and record it. Your entry saves as you type, also offline, and appears on your other devices.</p>}
       {empty && !hosted && <p role="status" aria-label="Device storage">This device has no saved work for this account. If browser data was
         cleared, drafts never synced and recordings never sent from this device are gone. Find drafts lists the drafts synced
         to the server.</p>}
@@ -818,8 +818,8 @@ function Editor({ item, entry, token, empty, onRevision }: {
       {item.count?.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
       <section aria-labelledby="item">
         <h2 id="item">{item.item}</h2>
-        <p>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</p>
-        <label htmlFor="calculator-mode">Calculator mode</label>
+        <p>{hosted ? <>Expected: <b>{item.expected_quantity}</b> · Pack size: <b>{item.frozen_pack_size}</b> per carton</> : <>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</>}</p>
+        <label htmlFor="calculator-mode">{hosted ? 'How do you want to count?' : 'Calculator mode'}</label>
         <select id="calculator-mode" disabled={recovering || !editable} value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
           <option value="cartons">Cartons and loose units</option>
           <option value="units">Loose units only</option>

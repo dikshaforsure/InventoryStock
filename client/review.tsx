@@ -3,6 +3,7 @@ import { listResolutions, markResolution, stageResolution, type RecordGrant, typ
 import { lockWork, requireLease } from './lease';
 import { absentReceipt, isSettled, maySend, refusedSend } from './outcome-state';
 import { ArrivalNote, autoResume, useCountName, useWorkspace } from './workspace';
+import { hostedDevice } from './hosted';
 
 // N-g: conflict inspection and resolution for a delegated Reviewer who counts nothing.
 // Every resolution is still authorized by the server at commit: delegation, tenant and count,
@@ -153,7 +154,9 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
 
   return (
     <main>
-      <h1>Conflict review</h1>
+      <h1>{hostedDevice() ? 'Settle disagreements' : 'Conflict review'}</h1>
+      {hostedDevice() && <p className="lead">Two counters recorded different quantities for these lines. Open one, compare what each
+        recorded, and choose the quantity that is right.</p>}
       <ArrivalNote />
       {workspace.panel}
       <p>Delegated counts: {state.counts.map((count, index) => <span key={count}>{index ? ', ' : ''}<CountName id={count} /></span>)}</p>
@@ -171,7 +174,7 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
         <button type="button" disabled={busy} onClick={() => void perform(reload)}>Refresh conflicts</button>
       </section>
       {conflict && <section aria-label="Conflict">
-        <h2>Competing observations · version {conflict.version}</h2>
+        <h2>{hostedDevice() ? 'What each counter recorded' : <>Competing observations · version {conflict.version}</>}</h2>
         <p>Current official quantity {conflict.quantity ?? 'blank'} · revision {conflict.revision}</p>
         <ol aria-label="Observations">{conflict.observations.map(o => <li key={o.id}>
           <span>{o.observation.quantity} ({describe(o.observation)}) · recorded by {o.actor} · based on revision {o.observation.baseRevision}
