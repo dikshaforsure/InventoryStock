@@ -6,7 +6,7 @@ import { acknowledged, edited, initialInput, isStaleHead, isStaleInput, isUnsave
 import { createRoot } from 'react-dom/client';
 import {
   activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, discardLocalWork, getEditorToken,
-  IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
+  hasLocalWork, IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
   isRecoverable, listRecords, readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type DraftChoice, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
@@ -94,7 +94,7 @@ async function validateRecovery(item: Item, options: { signal?: AbortSignal; all
 }
 
 function App() {
-  const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string }>();
+  const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string; empty: boolean }>();
   const [review, setReview] = useState<ReviewState>();
   const [paused, setPaused] = useState<PausedState>();
   const [error, setError] = useState('');
@@ -193,11 +193,13 @@ function App() {
         if (!adoptScope(item.scope)) return;
         active = true;
         visibility();
+        // Q8: read before anything of this page is written, so only earlier work counts.
+        const empty = !await hasLocalWork(item.scope);
         let view = await readRecoveryCheckpoint(localKey(item), item);
         const token = await getEditorToken();
         if (token) view = await claimCheckpoint(view, item, token).catch(() => view);
         requireLease();
-        if (!cancelled) setLoaded({ item, view, token });
+        if (!cancelled) setLoaded({ item, view, token, empty });
       })
       .catch(error => {
         if (!cancelled && error?.message === lockedMessage) locked();
@@ -220,12 +222,12 @@ function App() {
   if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;
   if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /><SignOutButton /></div>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
-  return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token}
+  return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token} empty={loaded.empty}
     onRevision={item=>setLoaded(previous=>previous && {...previous,item})} /><SignOutButton /></div>;
 }
 
-function Editor({ item, entry, token, onRevision }: {
-  item: Item; entry: CheckpointView; token?: string; onRevision:(item:Item)=>void;
+function Editor({ item, entry, token, empty, onRevision }: {
+  item: Item; entry: CheckpointView; token?: string; empty: boolean; onRevision:(item:Item)=>void;
 }) {
   const initial = entry.head;
   const [view, setView] = useState(entry);
@@ -616,6 +618,11 @@ function Editor({ item, entry, token, onRevision }: {
     <main>
       {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
       <h1>{item.stocktake}</h1>
+      {/* H5-02 Q8: a device with no record of this account says what that means, without naming anything as lost.
+        Find drafts lists the drafts the server holds for this account; nothing is invented or sent. */}
+      {empty && <p role="status" aria-label="Device storage">This device has no saved work for this account. If browser data was
+        cleared, drafts never synced and recordings never sent from this device are gone. Find drafts lists the drafts synced
+        to the server.</p>}
       <p>{item.shelf}</p>
       {item.count?.status === 'returned' && item.count.returnReason &&
         <p aria-label="Return reason">Returned: {item.count.returnReason} · count revision {item.count.revision}</p>}

@@ -67,8 +67,33 @@ function openDatabase(): Promise<IDBDatabase> {
       database.onversionchange = () => database.close();
       resolve(database);
     };
-    request.onerror = () => reject(request.error);
+    // H5-02 slice 4: a database written by a newer client is left as it is; the user is asked to update.
+    request.onerror = () => reject(request.error?.name === 'VersionError' ? new IncompatibleCheckpointError() : request.error);
   });
+}
+
+// H5-02 Q8: whether this device holds any record of this account (drafts, the outbox, cached views). Read only.
+// Keys are [scope, item] as text, a revision slot [that key, revision] as text, or an array whose first element is a slot key.
+function keyScope(key: IDBValidKey, depth = 0): string | undefined {
+  if (depth > 3) return undefined;
+  if (Array.isArray(key)) return key.length ? keyScope(key[0], depth + 1) : undefined;
+  if (typeof key !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(key);
+    if (!Array.isArray(parsed) || typeof parsed[0] !== 'string') return undefined;
+    return parsed.length === 2 && typeof parsed[1] === 'string' && parsed[0].startsWith('[') && !parsed[0].startsWith('["[')
+      ? parsed[0] : keyScope(parsed[0], depth + 1);
+  } catch { return undefined; }
+}
+export async function hasLocalWork(scope: string) {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(storeName, 'readonly');
+    const keys = transaction.objectStore(storeName).getAllKeys();
+    await transactionDone(transaction);
+    requireLease();
+    return keys.result.some(key => keyScope(key) === scope);
+  } finally { database.close(); }
 }
 
 function transactionDone(transaction: IDBTransaction) {
