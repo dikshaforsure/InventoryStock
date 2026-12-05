@@ -91,10 +91,26 @@ upstream.get('/login', async (req, res) => {
     noStore(res).sendStatus(503);
   }
 });
+// Where sign-in lands: My Counts, except for a conflict resolver with nothing to count, whose screen is the
+// review list at '/' (My Counts lists counts by counter, Reviewer and Coordinator roles only).
+async function landing({ tenantId, userId }) {
+  try {
+    const { rows: [who] } = await pool.query(`SELECT
+      EXISTS (SELECT 1 FROM conflict_resolver d JOIN shared_count c USING (tenant_id,count_id)
+        WHERE d.tenant_id=$1 AND d.actor=$2 AND d.enabled AND c.is_open) AS resolver,
+      EXISTS (SELECT 1 FROM count_assignment a JOIN shared_row r ON r.tenant_id=a.tenant_id AND r.item_id=a.item_id
+        JOIN shared_count c ON c.tenant_id=r.tenant_id AND c.count_id=r.count_id
+        WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.assignment_active AND a.can_count AND c.is_open) AS counter,
+      EXISTS (SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled) AS coordinator`, [tenantId, userId]);
+    return who.resolver && !who.counter && !who.coordinator ? '/' : '/#/counts';
+  } catch {
+    return '/#/counts';
+  }
+}
 upstream.get('/login/callback', async (req, res) => {
   try {
     const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => attempts.take(req, state));
-    noStore(res).append('Set-Cookie', session.issue(principal)).redirect(303, '/#/counts');
+    noStore(res).append('Set-Cookie', session.issue(principal)).redirect(303, await landing(principal));
   } catch {
     rejected(res);
   }
@@ -118,6 +134,30 @@ upstream.get(['/', '/index.html'], async (req, res, next) => {
 // online-only: it works while connected, locks when it is not, and is refused protected recovery.
 const deviceCookie = '__Host-spectov-device';
 const digest = value => createHash('sha256').update(value).digest('hex');
+// Text typed into an admin form but not yet submitted survives leaving the page: it is kept in this tab
+// (sessionStorage), restored on return with a note, and cleared once the form is submitted.
+const keepDrafts = `(() => {
+  const key = 'spectov-form:' + location.pathname;
+  const fields = () => [...document.querySelectorAll('form input:not([type=hidden]):not([type=checkbox]), form textarea')]
+    .filter(field => field.name);
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem(key) || '{}'); } catch {}
+  let restored = false;
+  for (const field of fields()) {
+    if (typeof saved[field.name] === 'string' && saved[field.name] && !field.value) { field.value = saved[field.name]; restored = true; }
+  }
+  if (restored) {
+    const note = document.createElement('p');
+    note.setAttribute('role', 'note');
+    note.textContent = 'Restored text you had not saved yet.';
+    document.querySelector('form')?.before(note);
+  }
+  const store = () => sessionStorage.setItem(key, JSON.stringify(Object.fromEntries(fields().map(f => [f.name, f.value]))));
+  document.addEventListener('input', store);
+  document.addEventListener('submit', event => {
+    if (event.target.querySelector('input:not([type=hidden]), textarea')) sessionStorage.removeItem(key);
+  });
+})();`;
 // Server-rendered pages (sign-in notices, enrollment, People, Catalog, Devices) share the app's look.
 const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#162920;background:#f0f4ed}
 header{padding:.9rem 1.5rem;background:#1f4d3a;color:#fff;font-weight:700;font-size:1.15rem}
@@ -129,7 +169,7 @@ table{width:100%;border-collapse:collapse;margin-top:1.25rem}th,td{text-align:le
 thead th{font-size:.8rem;text-transform:uppercase;color:#4a5f52}[role=status]{padding:.6rem .8rem;background:#eef6f0;border-radius:.4rem}`;
 const page = (res, status, body) => noStore(res).status(status).type('html')
   .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>SpectoV</title><style>${pageStyle}</style>
-<header>SpectoV</header><main>${body}</main>`);
+<header>SpectoV</header><main>${body}</main><script>${keepDrafts}</script>`);
 const liveSession = async req => {
   const principal = session.read(req);
   return principal && await admit(pool, principal) ? principal : null;
