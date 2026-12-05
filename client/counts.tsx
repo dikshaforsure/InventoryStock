@@ -322,6 +322,13 @@ export function CountsApp() {
 const sections: [string, string, string][] = [['dashboard', '#/counts', 'Dashboard'], ['setup', '#/setup', 'Set up a count'],
   ['reports', '#/reports', 'Reports'], ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
 const groupTitle: Record<number, string> = { 0: 'Work', 3: 'Manage' };
+// Hosted: a short "How it works" card on each role's Overview, so a new person sees the whole workflow at once.
+const Guide = ({ title, steps }: { title: string; steps: ReactNode[] }) => hostedDevice()
+  ? <details className="card guide" open={!localStorage.getItem('spectov-guide-closed:' + title)}
+      onToggle={event => { if ((event.target as HTMLDetailsElement).open) localStorage.removeItem('spectov-guide-closed:' + title);
+        else localStorage.setItem('spectov-guide-closed:' + title, '1'); }}>
+      <summary>{title}</summary><ol className="steps">{steps.map((step, index) => <li key={index}>{step}</li>)}</ol></details>
+  : null;
 const percent = (part: number, whole: number) => whole ? Math.round(100 * part / whole) : 0;
 const Progress = ({ done, total }: { done: number; total: number }) => <span className="progress">
   <span className="bar"><span style={{ width: percent(done, total) + '%' }} /></span>{done} of {total} counted</span>;
@@ -339,7 +346,15 @@ function Dashboard({ home }: { home: Home }) {
       .map(count => ({ count, text: `has ${count.lines - count.counted} line${count.lines - count.counted === 1 ? '' : 's'} left to count.` })),
   ];
   const tile = (label: string, value: number | string, tone: string) => <div className={'tile ' + tone}><span>{label}</span><b>{value}</b></div>;
-  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Dashboard</h1>
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">{hostedDevice() ? 'Overview' : 'Dashboard'}</h1>
+    {hostedDevice() && <p className="lead">Everything happening across your stock counts, and what needs you next.</p>}
+    <Guide title="How a stock count works" steps={[
+      <><b>Add your items</b> under <a href="/admin/catalog">Catalog</a>: name, shelf, pack size and the quantity you expect.</>,
+      <><b>Invite your team</b> under <a href="/admin/invites">People</a> and give each person a role.</>,
+      <><b>Create a count</b> under <a href="#/setup">Counts</a> and pick the items to count.</>,
+      <><b>Assign the work</b>: choose who counts each line, who reviews the count and who settles disagreements.</>,
+      <><b>Counters record</b> what they find; a <b>Reviewer</b> approves the count or sends it back.</>,
+      <><b>Download the final report</b> under <a href="#/reports">Reports</a> once it is approved.</>]} />
     <div className="tiles">{tile('Open counts', by('open').length + by('returned').length, 'open')}
       {tile('Waiting for review', by('submitted').length, 'submitted')}{tile('Approved', by('approved').length, 'approved')}
       {tile('Lines counted', `${percent(counted, lines)}%`, 'lines')}</div>
@@ -347,13 +362,13 @@ function Dashboard({ home }: { home: Home }) {
     <div className="card"><h2>Needs attention</h2>{attention.length ? <ul className="attention">{attention.slice(0, 6).map(({ count, text }) =>
       <li key={count.countId}><a href={'#/counts/' + encodeURIComponent(count.countId)}>{count.name}</a> {text}</li>)}
       {attention.length > 6 && <li className="muted">and {attention.length - 6} more in the table below.</li>}</ul>
-      : <p className="muted">Nothing needs you right now.</p>}</div>
+      : <p className="muted">Nothing needs you right now. You're all caught up.</p>}</div>
     <div className="card"><h2>All counts</h2>
     {home.counts.length ? <table><thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Actions</th></tr></thead>
       <tbody>{home.counts.map(count => <tr key={count.countId}>
         <th scope="row"><a href={'#/counts/' + encodeURIComponent(count.countId)}>{count.name}</a></th>
         <td><Badge status={count.status} /></td><td><Progress done={count.counted} total={count.lines} /></td>
-        <td className="actions"><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>Assign people</a>
+        <td className="actions"><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>{hostedDevice() ? 'Manage' : 'Assign people'}</a>
           {count.status === 'approved' && <a className="button-link" href={'#/counts/' + encodeURIComponent(count.countId) + '/report'}>Report</a>}</td></tr>)}</tbody></table>
       : <p>No counts yet. Start with <b>Counts</b> in the header.</p>}</div>
   </section>;
@@ -376,16 +391,19 @@ function CounterHome({ home }: { home: Home }) {
   const done = mine.filter(count => count.status === 'submitted' || count.status === 'approved');
   const lines = mine.reduce((sum, count) => sum + count.mine, 0);
   const progress = (count: Summary) => <><Progress done={count.counted} total={count.lines} /> · {count.mine} line{count.mine === 1 ? '' : 's'} yours</>;
-  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">My lines</h1>
-    <p className="muted">Count the lines assigned to you. Each line saves as you type and syncs to your other devices, also after working
-      offline. When the quantity differs from the expected one, give a reason before you record it. Submit the count when every line is counted;
-      after that it waits for a Reviewer, who approves it or returns it to you for corrections.</p>
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Overview</h1>
+    <p className="lead">The lines you have been asked to count, and where each count stands.</p>
+    <Guide title="How counting works" steps={[
+      <><b>Open a count</b> below and pick a line.</>,
+      <><b>Enter what you find</b> on the shelf. It saves as you type, also offline, and appears on your other devices.</>,
+      <><b>Record it.</b> If it differs from the expected quantity, add a short reason first.</>,
+      <><b>Submit the count</b> when every line is recorded. A Reviewer then approves it or sends it back with a note.</>]} />
     <div className="tiles"><Tile label="Lines assigned to you" value={lines} tone="lines" /><Tile label="Counts to do" value={open.length} tone="open" />
-      <Tile label="Returned to you" value={returned.length} tone="submitted" /><Tile label="Submitted" value={done.length} tone="approved" /></div>
+      <Tile label="Sent back" value={returned.length} tone="submitted" /><Tile label="Submitted" value={done.length} tone="approved" /></div>
     <SyncedDrafts />
-    <div className="card"><h2>Returned to you</h2><CountList counts={returned} action="Correct" empty="Nothing has been returned."
+    <div className="card"><h2>Sent back to you</h2><CountList counts={returned} action="Fix and resend" empty="Nothing has been sent back."
       detail={count => <>{progress(count)}</>} /></div>
-    <div className="card"><h2>Lines to count</h2><CountList counts={open} action="Continue counting" empty="No open counts are assigned to you."
+    <div className="card"><h2>To count</h2><CountList counts={open} action="Start counting" empty="No counts are waiting for you. New work will pop up here."
       detail={count => <>{progress(count)}</>} /></div>
     <div className="card"><h2>Submitted</h2><CountList counts={done} action="View" empty="You have not submitted a count yet."
       detail={count => <span className="muted">{count.status === 'approved' ? 'approved' : 'waiting for review'}</span>} /></div>
@@ -397,17 +415,19 @@ function ReviewerHome({ home }: { home: Home }) {
   const queue = mine.filter(count => count.status === 'submitted');
   const waiting = mine.filter(count => count.status === 'open' || count.status === 'returned');
   const history = mine.filter(count => count.status === 'approved');
-  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Review queue</h1>
-    <p className="muted">Open a submitted count and check its variances: choose <b>Show: Discrepancies</b> on the sheet to see only lines that
-      differ from the expected quantity, each with the counter's reason. Then approve the count, or return it with a reason so the counter
-      can correct it. Approving makes the final report.</p>
-    <div className="tiles"><Tile label="Waiting for you" value={queue.length} tone="submitted" /><Tile label="Still being counted" value={waiting.length} tone="open" />
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Overview</h1>
+    <p className="lead">Counts waiting for your approval, and the ones you have already approved.</p>
+    <Guide title="How reviewing works" steps={[
+      <><b>Open a submitted count</b> from the list below.</>,
+      <><b>Check the differences</b>: set <b>Show</b> to <i>Differences only</i> to see the lines that do not match, with each counter's reason.</>,
+      <><b>Approve</b> the count to create its final report, or <b>send it back</b> with a short note saying what to fix.</>]} />
+    <div className="tiles"><Tile label="Waiting for review" value={queue.length} tone="submitted" /><Tile label="Still being counted" value={waiting.length} tone="open" />
       <Tile label="Approved" value={history.length} tone="approved" /></div>
-    <div className="card"><h2>Submitted counts</h2><CountList counts={queue} action="Review" empty="Nothing is waiting for your review."
+    <div className="card"><h2>Waiting for your review</h2><CountList counts={queue} action="Review" empty="Nothing is waiting for your review."
       detail={count => <Progress done={count.counted} total={count.lines} />} /></div>
     <div className="card"><h2>Still being counted</h2><CountList counts={waiting} action="View" empty="None."
       detail={count => <Progress done={count.counted} total={count.lines} />} /></div>
-    <div className="card"><h2>History</h2>{history.length ? <ul className="attention">{history.map(count => <li key={count.countId}>
+    <div className="card"><h2>Approved by you</h2>{history.length ? <ul className="attention">{history.map(count => <li key={count.countId}>
       <b>{count.name}</b> <Badge status={count.status} /> <a className="button-link" href={sheetHref(count) + '/report'}>Final report</a></li>)}</ul>
       : <p className="muted">You have not approved a count yet.</p>}</div>
   </section>;
@@ -432,18 +452,21 @@ function ResolverHome({ home }: { home: Home }) {
     const name = conflict.countName ?? home.counts.find(count => count.countId === conflict.countId)?.name ?? 'A count';
     groups.set(name, [...(groups.get(name) ?? []), conflict]);
   }
-  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Open conflicts</h1>
-    <p className="muted">A conflict opens when two counters record different quantities for the same line. Compare what each one recorded
-      and choose the right quantity; the count can only be submitted once its conflicts are resolved.</p>
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Overview</h1>
+    <p className="lead">Lines where two counters disagree, waiting for you to settle them.</p>
+    <Guide title="How settling a disagreement works" steps={[
+      <><b>A disagreement opens</b> when two counters record different quantities for the same line.</>,
+      <><b>Open it</b> from the list below and compare what each counter recorded.</>,
+      <><b>Choose the right quantity.</b> The count can be submitted once every disagreement is settled.</>]} />
     <div className="tiles"><Tile label="Open conflicts" value={conflicts?.length ?? '…'} tone="submitted" />
       <Tile label="Counts you resolve for" value={counts} tone="open" /></div>
-    <div className="card">{!conflicts ? <p role="status">Loading conflicts…</p> : groups.size ? [...groups].map(([name, list]) =>
+    <div className="card"><h2>Disagreements to settle</h2>{!conflicts ? <p role="status">Loading conflicts…</p> : groups.size ? [...groups].map(([name, list]) =>
       <div key={name}><h2>{name}</h2><ul className="attention">{list.map(conflict => <li key={conflict.id}>
         {conflict.item} <span className="muted">· shelf {conflict.shelf}</span></li>)}</ul></div>)
       : unnamed ? <p>No open count has you as its conflict resolver yet. Your Coordinator chooses the conflict resolver for each
         count under <b>Assign people</b>; its conflicts appear here once you are chosen.</p>
       : <p className="muted">No open conflicts. You will see them here when counters disagree.</p>}
-      {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/">Resolve conflicts</a></p>}</div>
+      {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/">Settle disagreements</a></p>}</div>
   </section>;
 }
 
@@ -451,8 +474,8 @@ function ResolverHome({ home }: { home: Home }) {
 function Reports({ home }: { home: Home }) {
   const approved = home.counts.filter(count => count.status === 'approved').length;
   return <section aria-labelledby="reports" className="page"><h1 id="reports">Reports</h1>
-    <p className="muted">{approved} of {home.counts.length} count{home.counts.length === 1 ? '' : 's'} approved. An approved count has a
-      final report you can download as CSV; the others show their live progress.</p>
+    <p className="lead">{approved} of {home.counts.length} count{home.counts.length === 1 ? '' : 's'} approved. Approved counts have a final
+      report you can download as a spreadsheet (CSV); the others show how far counting has got.</p>
     <div className="card">{home.counts.length ? <table><thead><tr><th scope="col">Count</th><th scope="col">Status</th>
       <th scope="col">Progress</th><th scope="col">Report</th></tr></thead>
       <tbody>{home.counts.map(count => <tr key={count.countId}><th scope="row">{count.name}</th><td><Badge status={count.status} /></td>
@@ -524,13 +547,14 @@ function MyCounts({ home }: { home: Home }) {
 // Hosted (owner request, December 5, 2026): Counts lists every count with a way to edit its assignments and
 // delegations, above the form that creates a new one.
 function CountsList({ counts }: { counts: Summary[] }) {
-  return <section aria-labelledby="all-counts"><h1 id="all-counts">Counts</h1>
-    <div className="card"><h2>Existing counts</h2>{counts.length ? <table>
+  return <section aria-labelledby="all-counts" className="page"><h1 id="all-counts">Counts</h1>
+    <p className="lead">Every stock count you have set up. Open one to change who counts, reviews or settles it, or create a new one below.</p>
+    <div className="card"><h2>Your counts</h2>{counts.length ? <table>
       <thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Actions</th></tr></thead>
       <tbody>{counts.map(count => <tr key={count.countId}><th scope="row">{count.name}</th><td><Badge status={count.status} /></td>
         <td>{count.counted} of {count.lines} counted</td>
-        <td><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)}>Edit assignments</a>{' '}
-          <a href={'#/counts/' + encodeURIComponent(count.countId)}>Count sheet</a></td></tr>)}</tbody></table>
+        <td className="actions"><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)}>Manage people</a>{' '}
+          <a href={'#/counts/' + encodeURIComponent(count.countId)}>View results</a></td></tr>)}</tbody></table>
       : <p className="muted">No counts yet. Create the first one below.</p>}</div>
   </section>;
 }
@@ -578,12 +602,16 @@ function Assign({ countId, scope, busy, reloadKey, assign, unassign, people: pic
   if (failure) return <p role="alert">{failure}</p>;
   if (!detail) return <p role="status">Loading count…</p>;
   const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(counter) && chosen.length > 0;
+  const hosted = hostedDevice();
   return <section aria-labelledby="assign"><h1 id="assign">{detail.name}</h1>
-    <p>Status: {statusName[detail.status] ?? detail.status}</p>
-    {pick && <p className="muted">Step 1: tick the lines and choose who counts them. Step 2: below, choose a Reviewer to approve the count
+    <p>Status: <Badge status={detail.status} /></p>
+    {pick && !hosted && <p className="muted">Step 1: tick the lines and choose who counts them. Step 2: below, choose a Reviewer to approve the count
       and a conflict resolver for disagreements.</p>}
+    {hosted && <><h2 className="step"><span>1</span>Choose who counts each line</h2>
+      <p className="muted">Tick one or more lines, type or pick a counter, then press <b>Assign</b>. A line can have more than one counter;
+        remove someone with ✕. Quantities already recorded are kept.</p></>}
     {workspace.panel}
-    <table><caption>Frozen baseline</caption>
+    <table><caption>{hosted ? 'Lines in this count' : 'Frozen baseline'}</caption>
       <thead><tr><th scope="col">Assign</th><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Pack size</th><th scope="col">Assigned to</th></tr></thead>
       <tbody>{detail.lines.map(line => <tr key={line.itemId}>
         <td><input type="checkbox" aria-label={'Assign ' + line.item} checked={chosen.includes(line.itemId)} onChange={event =>
@@ -593,10 +621,8 @@ function Assign({ countId, scope, busy, reloadKey, assign, unassign, people: pic
           <span key={userId} className="assignee">{userId} <button type="button" className="link" disabled={busy}
             aria-label={`Remove ${userId} from ${line.item}`} title="Remove from this line"
             onClick={() => unassign(line.itemId, userId)}>✕</button></span>)}</span> : line.assignees.join(', ')}</td></tr>)}</tbody></table>
-    {unassign && <p className="muted">To change who counts a line, tick it and assign the new counter, then remove the old one with ✕.
-      Counts already recorded stay.</p>}
     {pick && <p><button type="button" className="secondary" onClick={() => setChosen(detail.lines.map(line => line.itemId))}>Select all lines</button></p>}
-    <label>Counter<input value={counter} list={pick ? 'people-counter' : undefined} onChange={event => setCounter(event.target.value.trim())} /></label>
+    <label>{hosted ? 'Counter (user ID)' : 'Counter'}<input value={counter} list={pick ? 'people-counter' : undefined} onChange={event => setCounter(event.target.value.trim())} /></label>
     {pick && <PeopleList id="people-counter" people={withRole(people, 'counter')} />}
     <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'assign:' + countId); assign(chosen.map(itemId => ({ itemId, userId: counter }))); }}>Assign</button>
   </section>;
@@ -628,27 +654,35 @@ function Delegations({ countId, scope, busy, reloadKey, change, people: pick = f
   if (!state) return <p role="status">Loading delegations…</p>;
   const closed = state.status === 'approved';
   const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(person);
-  return <section aria-labelledby="delegations"><h2 id="delegations">Delegations</h2>
+  const hosted = hostedDevice();
+  return <section aria-labelledby="delegations">{hosted
+    ? <><h2 id="delegations" className="step"><span>2</span>Choose who checks the count</h2>
+      <p className="muted">The <b>Reviewer</b> approves the finished count or sends it back. The <b>conflict resolver</b> settles lines where two
+        counters disagree. Each can be changed at any time until the count is approved.</p></>
+    : <h2 id="delegations">Delegations</h2>}
     {closed && <p>This count is approved, so its delegations no longer change.</p>}
-    <table><caption>Current delegations</caption>
+    <table><caption>{hosted ? 'Chosen now' : 'Current delegations'}</caption>
       <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
       <tbody>{state.delegations.length ? state.delegations.map(entry => <tr key={entry.role + ':' + entry.userId}>
-        <th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td><td>{entry.enabled ? 'Delegated' : 'Withdrawn'}</td>
+        <th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td><td>{entry.enabled ? (hosted ? 'Active' : 'Delegated') : (hosted ? 'Removed' : 'Withdrawn')}</td>
         <td>{entry.enabled && !closed && <button disabled={busy} aria-label={`Withdraw ${roleName[entry.role].toLowerCase()} ${entry.userId}`}
           onClick={() => change(entry.role, entry.userId, false)}>Withdraw</button>}</td></tr>)
-        : <tr><td colSpan={4}>Nobody is delegated.</td></tr>}</tbody></table>
+        : <tr><td colSpan={4}>{hosted ? 'No one chosen yet.' : 'Nobody is delegated.'}</td></tr>}</tbody></table>
     {!closed && workspace.panel}
-    {!closed && <fieldset><legend>Delegate</legend>
+    {!closed && <fieldset><legend>{hosted ? 'Add a Reviewer or conflict resolver' : 'Delegate'}</legend>
       <label>Role<select value={role} onChange={event => setRole(event.target.value as Role)}>
         <option value="reviewer">Reviewer</option><option value="resolver">Conflict resolver</option></select></label>
-      <label>Person<input value={person} list={pick ? 'people-delegate' : undefined} onChange={event => setPerson(event.target.value.trim())} /></label>
+      <label>{hosted ? 'Person (user ID)' : 'Person'}<input value={person} list={pick ? 'people-delegate' : undefined} onChange={event => setPerson(event.target.value.trim())} /></label>
       {pick && <PeopleList id="people-delegate" people={withRole(people, role)} />}
-      <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'delegate:' + countId); change(role, person, true); }}>Delegate</button></fieldset>}
-    <table><caption>Delegation history</caption>
-      <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">Change</th><th scope="col">By</th><th scope="col">Source</th><th scope="col">At (UTC)</th></tr></thead>
-      <tbody>{state.history.map((entry, index) => <tr key={index}><th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td>
-        <td>{entry.enabled ? 'Delegated' : 'Withdrawn'}</td><td>{entry.changedBy}</td><td>{entry.source}</td><td>{entry.at}</td></tr>)}</tbody></table>
+      <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'delegate:' + countId); change(role, person, true); }}>{hosted ? 'Add' : 'Delegate'}</button></fieldset>}
+    {hosted ? <details className="history"><summary>Change history</summary>{historyTable()}</details>
+      : <table><caption>Delegation history</caption>{historyBody()}</table>}
   </section>;
+  function historyTable() { return <table>{historyBody()}</table>; }
+  function historyBody() { return <>
+      <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">Change</th><th scope="col">By</th><th scope="col">Source</th><th scope="col">At (UTC)</th></tr></thead>
+      <tbody>{state!.history.map((entry, index) => <tr key={index}><th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td>
+        <td>{entry.enabled ? 'Delegated' : 'Withdrawn'}</td><td>{entry.changedBy}</td><td>{entry.source}</td><td>{entry.at}</td></tr>)}</tbody></>; }
 }
 
 // The count sheet. Readiness covers the whole count; a counter sees and counts its own lines.
@@ -719,16 +753,16 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
   const transition = (kind: Action, details: Record<string, unknown> = {}) => act(actionLabel[kind], kind, { revision: detail.revision, ...details });
   const shown = detail.lines.filter(filters[filter]).sort(sorts[sort]);
   return <section aria-labelledby="sheet"><h1 id="sheet">{detail.name}</h1>
-    <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    <p>Status: <Badge status={detail.status} /></p>
     {workspace.panel}
     {detail.status === 'returned' && detail.returnReason && <p aria-label="Return reason">Returned: {detail.returnReason}</p>}
     {detail.status === 'approved' && <p><a href={'#/counts/' + encodeURIComponent(countId) + '/report'}>Open final report</a></p>}
     {detail.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
     <p role="status" aria-label="Sheet position">{notice}</p>
     <section aria-label="Submission readiness">{detail.blockers.length
-      ? <><p>Not ready to submit.</p><ul>{detail.blockers.map(blocker => <li key={blocker.kind + (blocker.itemId ?? '')}>
+      ? <><p>{hostedDevice() ? 'Not ready to submit yet. Still to do:' : 'Not ready to submit.'}</p><ul>{detail.blockers.map(blocker => <li key={blocker.kind + (blocker.itemId ?? '')}>
           {blocker.item ? blocker.item + ': ' + blockerText[blocker.kind] : blockerText[blocker.kind]}</li>)}</ul></>
-      : <p>Ready to submit.</p>}</section>
+      : <p>{hostedDevice() ? 'Every line is recorded. Ready to submit.' : 'Ready to submit.'}</p>}</section>
     {detail.actions.length > 0 && <section aria-label="Review">
       {detail.actions.includes('submit') && <button disabled={busy || detail.blockers.length > 0 ||
         !(detail.status === 'open' || detail.status === 'returned')} onClick={() => transition('submit')}>Submit count</button>}
@@ -742,7 +776,7 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
     </section>}
     <label>Show<select value={filter} onChange={event => setFilter(event.target.value as Filter)}>
       <option value="all">All lines</option><option value="uncounted">Not counted</option>
-      <option value="discrepancies">Discrepancies</option><option value="conflicts">Open conflicts</option></select></label>
+      <option value="discrepancies">{hostedDevice() ? 'Differences only' : 'Discrepancies'}</option><option value="conflicts">Open conflicts</option></select></label>
     <label>Sort by<select value={sort} onChange={event => setSort(event.target.value as Sort)}>
       <option value="shelf">Shelf</option><option value="item">Item</option><option value="variance">Largest variance</option></select></label>
     <table><caption>{shown.length} of {detail.lines.length} lines</caption>
