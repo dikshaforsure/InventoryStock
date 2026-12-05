@@ -1,0 +1,38 @@
+# Render blueprint for the SpectoV hackathon pilot (free plan). Render terminates HTTPS.
+# Fill the values marked sync: false in the Render dashboard when you create the blueprint.
+services:
+  - type: web
+    name: spectov
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build && npm ci --prefix production --omit=dev
+    startCommand: node production/migrate.mjs && node production/setup.mjs && node production/start.mjs
+    healthCheckPath: /health/ready
+    envVars:
+      - key: NODE_VERSION
+        value: "22.16.0"
+      - key: INGRESS
+        value: platform
+      - key: PUBLIC_ORIGIN
+        sync: false            # e.g. https://spectov.onrender.com
+      - key: OIDC_REDIRECT_URI
+        sync: false            # PUBLIC_ORIGIN + /login/callback
+      - key: OIDC_ISSUER
+        value: https://accounts.google.com
+      - key: OIDC_CLIENT_ID
+        sync: false
+      - key: OIDC_CLIENT_SECRET
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: PILOT_TENANT
+        value: pilot
+      - key: PILOT_COORDINATOR_EMAIL
+        sync: false            # your Google account email
+      - key: DATABASE_URL
+        fromDatabase:
+          name: spectov-db
+          property: connectionString
+databases:
+  - name: spectov-db
+    plan: free

@@ -1,16 +1,24 @@
 /// <reference types="vite/client" />
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { acknowledged, edited, initialInput, isStaleHead, isStaleInput, isUnsaved, recordingConfirmed,
+  saveBase, shown, unconfirmed, type InputState } from './draft-state';
 import { createRoot } from 'react-dom/client';
 import {
-  activateArchivedCheckpoint, claimCheckpoint, getEditorToken, IncompatibleCheckpointError,
-  publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
-  StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
-  type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type Focus, type Mode,
+  activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, discardLocalWork, getEditorToken,
+  hasLocalWork, IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
+  isRecoverable, listRecords, readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
+  type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type DraftChoice, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
 import { preview } from './preview';
-import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
+import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import './style.css';
+import { Recording } from './recording';
+import { Review, type ReviewState } from './review';
+import { CountsApp, isCountsRoute } from './counts';
+import { selectedItem, sheetLink, withSelection } from './selection';
+import { Paused, type PausedState } from './paused';
+import { adoptScope, isSignedOutPage, SignedOut, SignOutButton } from './session';
 
 type Item = {
   id: string;
@@ -23,13 +31,21 @@ type Item = {
   revision: number;
   scope: string;
   lease: Grant;
+  // H4: the count this line belongs to, when it has one.
+  count?: { countId: string; status: string; revision: number; returnReason: string | null; signInRequired: boolean };
 };
 
 function localKey(item: Item) {
   return JSON.stringify([item.scope, item.id]);
 }
 
+let recoveryKey: string | undefined;
+function recoveryHeaders() {
+  return recoveryKey ? { 'x-spectov-recovery-key': recoveryKey } : undefined;
+}
+
 async function protectedJson(response: Response) {
+  if (response.status === 401 || response.status === 403) lockWork();
   if (!response.ok) throw new Error('Request failed');
   const value = await response.json();
   requireLease();
@@ -39,30 +55,64 @@ async function protectedJson(response: Response) {
 async function sendJson(url: string, method: string, data: unknown) {
   requireLease();
   const response = await fetch(url, {
-    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    method, headers: { ...recoveryHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
   return protectedJson(response);
 }
 
 async function receiveJson(url: string) {
   requireLease();
-  const response = await fetch(url);
+  const response = await fetch(url, { headers: recoveryHeaders() });
   return protectedJson(response);
 }
 
+async function validateRecovery(item: Item, options: { signal?: AbortSignal; allowOffline?: boolean } = {}) {
+  const { signal, allowOffline } = options;
+  const response = await fetch('/api/recovery-validation', {
+    method: 'POST',
+    headers: { ...recoveryHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId: item.id, itemVersion: item.revision }),
+    signal,
+  }).catch(error => {
+    if (!allowOffline || !(error instanceof TypeError)) throw error;
+    return null;
+  });
+  if (!response) {
+    requireLease();
+    return;
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) lockWork();
+    throw new Error(lockedMessage);
+  }
+  const result = await response.json();
+  if (result.itemId !== item.id || result.itemVersion !== item.revision ||
+      result.scope !== item.scope || result.authenticatedAt !== item.lease.issued) {
+    lockWork();
+    throw new Error(lockedMessage);
+  }
+}
+
 function App() {
-  const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string }>();
+  const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string; empty: boolean }>();
+  const [review, setReview] = useState<ReviewState>();
+  const [paused, setPaused] = useState<PausedState>();
   const [error, setError] = useState('');
 
   useEffect(() => {
     const start = sample();
+    const recovery = new AbortController();
     let cancelled = false;
     let active = false;
     const locked = () => {
       active = false;
       cancelled = true;
+      recovery.abort();
+      recoveryKey = undefined;
       document.documentElement.dataset.protected = 'locked';
       setLoaded(undefined);
+      setReview(undefined);
+      setPaused(undefined);
       setError(lockedMessage);
     };
     const check = () => {
@@ -84,31 +134,81 @@ function App() {
     window.addEventListener('pageshow', check);
     document.addEventListener('visibilitychange', visibility);
     const timer = window.setInterval(check, 500);
-    fetch('/api/item', { cache: 'no-store' })
+    fetch(withSelection('/api/item'), { cache: 'no-store' })
       .catch(() => {
-        setError(lockedMessage);
+        if (!cancelled) setError(lockedMessage);
         return null;
       })
-      .then(response => {
+      .then(async response => {
         if (!response) return null;
+        if (response.status === 428) {
+          const exchanged = await fetch(withSelection('/api/recovery-exchange'), { method: 'POST', signal: recovery.signal });
+          if (!exchanged.ok) throw new Error(lockedMessage);
+          const { recoveryKey: key, ...item }: Item & { recoveryKey?: string } = await exchanged.json();
+          if (cancelled) return null;
+          if (typeof key !== 'string' || !key) throw new Error(lockedMessage);
+          // Recovery restores one verified item; a different selected item stays closed here.
+          if (selectedItem && item.id !== selectedItem) throw new Error('Item unavailable');
+          recoveryKey = key;
+          return item;
+        }
+        if (response.status === 404 && selectedItem) {
+          // H4: the selected line no longer accepts counting; reopen its paused draft read-only.
+          const state = await fetch('/api/paused?itemId=' + encodeURIComponent(selectedItem), { cache: 'no-store', signal: recovery.signal });
+          if (state.ok) {
+            const { lease, ...next }: PausedState & { lease: Grant } = await state.json();
+            if (!cancelled) {
+              beginLease(start, lease, locked);
+              if (!adoptScope(next.scope)) return null;
+              active = true;
+              visibility();
+              setPaused(next);
+            }
+            return null;
+          }
+          if (state.status === 401) throw new Error(lockedMessage);
+        }
+        if (response.status === 404) {
+          // N-g: a delegated Reviewer counts nothing; other users still get "Item unavailable".
+          const delegated = await fetch('/api/review', { cache: 'no-store', signal: recovery.signal });
+          if (!delegated.ok) throw new Error('Item unavailable');
+          const { lease, ...state }: ReviewState & { lease: Grant } = await delegated.json();
+          if (!cancelled) {
+            beginLease(start, lease, locked);
+            if (!adoptScope(state.scope)) return null;
+            active = true;
+            visibility();
+            setReview(state);
+          }
+          return null;
+        }
         if (!response.ok) throw new Error('Item unavailable');
-        return response.json() as Promise<Item>;
+        const item: Item = await response.json();
+        if (!cancelled) await validateRecovery(item, { signal: recovery.signal });
+        return item;
       })
       .then(async item => {
         if (!item || cancelled) return;
         beginLease(start, item.lease, locked);
+        if (!adoptScope(item.scope)) return;
         active = true;
         visibility();
-        let view = await readCheckpoint(localKey(item), item.id);
+        // Q8: read before anything of this page is written, so only earlier work counts.
+        const empty = !await hasLocalWork(item.scope);
+        let view = await readRecoveryCheckpoint(localKey(item), item);
         const token = await getEditorToken();
-        if (token) view = await claimCheckpoint(view, item.id, token).catch(() => view);
+        if (token) view = await claimCheckpoint(view, item, token).catch(() => view);
         requireLease();
-        if (!cancelled) setLoaded({ item, view, token });
+        if (!cancelled) setLoaded({ item, view, token, empty });
       })
-      .catch(error => setError(error instanceof IncompatibleCheckpointError
-        || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.'));
+      .catch(error => {
+        if (!cancelled && error?.message === lockedMessage) locked();
+        if (!cancelled) setError(error instanceof IncompatibleCheckpointError
+          || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.');
+      });
     return () => {
       cancelled = true;
+      recovery.abort();
       clearInterval(timer);
       window.removeEventListener('pagehide', end);
       document.removeEventListener('freeze', end);
@@ -117,12 +217,21 @@ function App() {
     };
   }, []);
 
-  if (error) return <main role="alert">{error}</main>;
+  // Production pilot: a way back to sign-in from the lock. The shell worker serves '/' from its cache,
+  // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
+  if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
+    {error === lockedMessage ? <p><a href="/login">Sign in</a></p> : <p><a href="/#/counts">Go to My Counts</a></p>}</>;
+  // The session controls follow the page's own controls, so the existing document order is unchanged.
+  if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;
+  if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /><SignOutButton /></div>;
   if (!loaded) return <main role="status">Loading count sheet…</main>;
-  return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token} /></div>;
+  return <div className="protected-editor"><Editor item={loaded.item} entry={loaded.view} token={loaded.token} empty={loaded.empty}
+    onRevision={item=>setLoaded(previous=>previous && {...previous,item})} /><SignOutButton /></div>;
 }
 
-function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; token?: string }) {
+function Editor({ item, entry, token, empty, onRevision }: {
+  item: Item; entry: CheckpointView; token?: string; empty: boolean; onRevision:(item:Item)=>void;
+}) {
   const initial = entry.head;
   const [view, setView] = useState(entry);
   const [lostClaim, setLostClaim] = useState(false);
@@ -139,14 +248,122 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
   const [parent, setParent] = useState<CheckpointRef | null>(null);
   const [restoreFocus, setRestoreFocus] = useState(initial?.focus);
   const [choices, setChoices] = useState<{
-    local: CheckpointRef[]; remote: CheckpointRef[]; incompatible: boolean;
+    local: DraftChoice[]; remote: CheckpointRef[]; incompatible: boolean;
   }>();
   const [recoveryStatus, setRecoveryStatus] = useState('');
   const [recovering, setRecovering] = useState(false);
+  const [staleDrafts, setStaleDrafts] = useState<Checkpoint[]>([]);
+  const [sentHead, setSentHead] = useState(false);
+  // One draft operation at a time in this tab: save, sync, queue or send, open, take over, continue.
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  // The view the editor shows now, for completions that captured an earlier one.
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [showEarlier, setShowEarlier] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [reviewStatus, setReviewStatus] = useState('');
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
   const focus = useRef<Focus | null>(initial?.focus ?? null);
-  const edit = useRef(0);
+  // What is known about the visible input. Changed only through draft-state transitions, and held
+  // in a ref so that completions read it without waiting for a render.
+  const input = useRef(initialInput(item.revision, Boolean(initial)));
+  const [, setInputVersion] = useState(0);
+  function applyInput(next: InputState) {
+    input.current = next;
+    setInputVersion(version => version + 1);
+  }
+  // The input on screen now, for completions that began before later edits.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const hasInput = draft.cartons !== '' || draft.loose !== '' || (draft.reason ?? '') !== '';
+  const facts = { itemRevision: item.revision, headRevision: local?.itemVersion, hasInput };
+  // D-02: the visible draft, or input begun before the row changed, needs an explicit choice.
+  const staleHead = isStaleHead(facts);
+  // Input typed since the last save or load. A review choice must never silently replace it.
+  const unsaved = isUnsaved(input.current);
+  const staleInput = isStaleInput(input.current, facts);
+  const stale = staleHead || staleInput;
+  const operating = saving || syncing || recovering || recordingBusy;
+  const describeDraft = (d: Draft) => (d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units') +
+    (d.reason?.trim() ? ' · reason: ' + d.reason.trim() : '');
+  const editable = writable && !staleHead;
+
+  useEffect(() => {
+    let live = true;
+    // Private drafts saved against an earlier revision stay on this device. Drafts whose
+    // values were already sent as an explicit Record Count keep their original base.
+    void Promise.all([readStaleDrafts(key, item), listRecords(key)]).then(([found, outbox]) => {
+      if (!live) return;
+      const latest = new Map<string, Checkpoint>();
+      const sent = (draft: Checkpoint) => outbox.some(({ command }) => draft.operations?.includes(command.operationId) &&
+        command.baseRevision === draft.itemVersion && command.mode === draft.mode && command.loose === draft.loose &&
+        (draft.reason?.trim() || null) === command.reason &&
+        command.cartons === (draft.mode === 'units' ? '' : draft.cartons));
+      setSentHead(Boolean(local && sent(local)));
+      for (const draft of found) {
+        if (sent(draft)) continue;
+        const kept = latest.get(draft.source);
+        if (!kept || kept.generation < draft.generation) latest.set(draft.source, draft);
+      }
+      setStaleDrafts([...latest.values()].sort((a, b) => b.itemVersion - a.itemVersion || b.generation - a.generation));
+    }).catch(() => { if (live) setStaleDrafts([]); });
+    return () => { live = false; };
+  }, [key, item.id, item.revision, local]);
+
+  async function refreshItem() {
+    const refreshed: Item = await receiveJson(withSelection('/api/item'));
+    if (refreshed.id !== item.id || refreshed.scope !== item.scope || refreshed.lease.issued !== item.lease.issued) return;
+    await validateRecovery(refreshed);
+    onRevision(refreshed);
+  }
+
+  async function continueReviewed(source: Draft | null) {
+    if (!token || !writable) return;
+    const epoch = input.current.epoch;
+    setRecovering(true);
+    setReviewStatus('');
+    try {
+      await validateRecovery(item);
+      const { held } = await navigator.locks.query();
+      const live = (held ?? []).map(lock => lock.name ?? '').filter(name => name.startsWith('spectov-editor-'))
+        .map(name => name.slice('spectov-editor-'.length));
+      const reviewed = await advanceReviewedDraft(key, view, token, item,
+        source ? { mode: source.mode, cartons: source.cartons, loose: source.loose, focus: null, reason: source.reason }
+          : { mode: 'cartons', cartons: '', loose: '', focus: null }, live);
+      setView(reviewed);
+      setLostClaim(false);
+      setParent(null);
+      const replaced = replaceIfUnchanged(epoch, reviewed.head, true);
+      setStaleDrafts([]);
+      setShowEarlier(false);
+      if (replaced) setReviewStatus(source ? `Draft moved to revision ${item.revision}. Review it before recording.`
+        : `Started from the current official quantity. Earlier drafts remain on this device.`);
+      else setReviewStatus(`Continued as a draft at revision ${item.revision}. Your newer input is kept here and is not saved yet.`);
+    } catch {
+      setReviewStatus('Could not continue that draft. It is still saved on this device. If another tab changed this row, reload to compare again.');
+    } finally {
+      setRecovering(false);
+    }
+  }
+
+  async function confirmRecording(command: PendingRecord, revision: number) {
+    if (!token || !writable || revision !== item.revision + 1) return;
+    const refreshed: Item = await receiveJson(withSelection('/api/item'));
+    if (refreshed.id !== item.id || refreshed.scope !== item.scope ||
+        refreshed.lease.issued !== item.lease.issued || refreshed.revision !== revision) return;
+    await validateRecovery(refreshed);
+    const current = viewRef.current;
+    const next = await advanceRecordedCheckpoint(key, current, token, command, revision);
+    // Adopt the advanced draft only if the editor still shows the draft it advanced.
+    if (next !== current && viewRef.current === current) {
+      setView(next);
+      setLocal(next.head);
+      applyInput(recordingConfirmed(input.current, draftRef.current, command, revision));
+    }
+    onRevision(refreshed);
+  }
 
   useLayoutEffect(() => {
     const savedFocus = restoreFocus;
@@ -182,10 +399,10 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     focus.current = { field, start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
   }
 
-  function change<K extends 'mode' | 'cartons' | 'loose'>(field: K, value: Draft[K]) {
+  function change<K extends 'mode' | 'cartons' | 'loose' | 'reason'>(field: K, value: Draft[K]) {
     try { requireLease(); } catch { return; }
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
-    edit.current += 1;
+    applyInput(edited(input.current, facts));
     setStatus('');
     setRemoteStatus('');
     setDraft(current => ({ ...current, [field]: value }));
@@ -193,19 +410,24 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
 
   async function save(independent = false) {
     if (!token || (!writable && !independent)) return;
-    const revision = edit.current;
+    const epoch = input.current.epoch;
+    // D-02: input begun before the official row changed is saved at the revision it was begun at,
+    // so the comparison stays until the user explicitly continues it at the current revision.
+    const base = saveBase(input.current, facts);
     setSaving(true);
+    applyInput(unconfirmed(input.current));
     setStatus('');
     setRemoteStatus('');
     try {
-      const saved = await writeCheckpoint(key, view, token, item.id, item.revision, {
+      const saved = await writeCheckpoint(key, view, token, item.id, base, {
         ...draft, focus: focus.current,
       }, parent, independent);
       setView(saved);
       setLostClaim(false);
       setLocal(saved.head);
       setParent(null);
-      if (revision === edit.current) setStatus('Saved on this device');
+      const reachable = saved.head ? await isRecoverable(key, item, saved.head) : false;
+      acknowledgeSaved(epoch, reachable, base);
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);
       setStatus('Could not save on this device. Your inputs are still here.');
@@ -216,20 +438,23 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
 
   async function sync() {
     if (!local || !token || !writable) return;
-    const revision = edit.current;
+    const epoch = input.current.epoch;
+    const from = viewRef.current;
     setSyncing(true);
     setRemoteStatus('');
     try {
+      await validateRecovery(item);
+      requireLease();
       await verifyCheckpoint(view, token);
       const prerequisites: Checkpoint[] = [];
       const visited = new Set([local.source]);
       for (let parent = local.parent; parent;) {
         if (visited.has(parent.source)) throw new Error('Invalid checkpoint ancestry');
         visited.add(parent.source);
-        const localParent = await readForkParent(key, item.id, parent);
+        const localParent = await readForkParent(key, item, parent);
         if (!localParent) break; // The existing server parent check handles synced parents.
         requireLease();
-        const available = await fetch(`/api/checkpoints/${parent.source}/${parent.generation}`);
+        const available = await fetch(`/api/checkpoints/${parent.source}/${parent.generation}`, { headers: recoveryHeaders() });
         if (available.ok) break;
         if (available.status !== 404) throw new Error('Could not verify fork parent');
         prerequisites.push(localParent);
@@ -247,10 +472,10 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
       };
       for (const checkpoint of prerequisites.reverse()) await publish(checkpoint, true);
       await publish(local, false);
-      if (revision === edit.current) setRemoteStatus('Synced and available on other devices');
+      if (epoch === input.current.epoch && viewRef.current === from) setRemoteStatus('Synced and available on other devices');
     } catch (error) {
       if (error instanceof StaleCheckpointError) setLostClaim(true);
-      if (revision === edit.current) setRemoteStatus('Could not sync this draft. It is saved on this device.');
+      if (epoch === input.current.epoch && viewRef.current === from) setRemoteStatus('Could not sync this draft. It is saved on this device.');
     } finally {
       setSyncing(false);
     }
@@ -260,7 +485,8 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item.id);
+      await validateRecovery(item, { allowOffline: true });
+      const { choices: local, incompatible } = await readArchivedCheckpoints(localKey(item), item, view.slot);
       try {
         const heads: (CheckpointRef & { itemId: string })[] = await receiveJson('/api/checkpoints');
         setChoices({ local, remote: heads.filter(head => head.itemId === item.id), incompatible });
@@ -282,24 +508,45 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     setLocal(savedOnDevice ? checkpoint : undefined);
     focus.current = checkpoint?.focus ?? null;
     setRestoreFocus(checkpoint?.focus);
-    edit.current = 0;
+    // The shown input belongs to the revision its draft was saved at.
+    applyInput(shown(input.current, checkpoint?.itemVersion ?? item.revision, Boolean(savedOnDevice && checkpoint)));
     setStatus(savedOnDevice && checkpoint ? 'Saved on this device' : '');
     setRemoteStatus('');
     setChoices(undefined);
   }
 
+  // Replace visible input only if it has not changed since the operation began. Otherwise keep the
+  // newer input visibly unsaved; the stored draft stays available.
+  function replaceIfUnchanged(epoch: number, checkpoint: Checkpoint | undefined, savedOnDevice: boolean) {
+    if (epoch === input.current.epoch) { showDraft(checkpoint, savedOnDevice); return true; }
+    applyInput(unconfirmed(input.current));
+    setLocal(savedOnDevice ? checkpoint : undefined);
+    setStatus('');
+    setChoices(undefined);
+    setRecoveryStatus('Your newer input is kept here and is not saved yet.');
+    return false;
+  }
+  // Acknowledge a local save only for the exact input it saved.
+  function acknowledgeSaved(epoch: number, reachable: boolean, revision: number) {
+    if (epoch !== input.current.epoch) return;
+    applyInput(acknowledged(input.current, epoch, revision, reachable));
+    setStatus(reachable ? 'Saved on this device' : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.');
+  }
+
   async function takeOver() {
-    if (!token || (edit.current !== 0 && status !== 'Saved on this device')) return;
+    if (!token || isUnsaved(input.current)) return;
+    const epoch = input.current.epoch;
     setRecovering(true);
     setRecoveryStatus('');
     try {
-      const latest = await readCheckpoint(view.slot, item.id);
-      const claimed = await claimCheckpoint(latest, item.id, token, true);
+      await validateRecovery(item, { allowOffline: true });
+      const latest = await readCheckpoint(view.slot, item);
+      const claimed = await claimCheckpoint(latest, item, token, true);
       if (claimed.claim?.token !== token) throw new StaleCheckpointError();
       setView(claimed);
       setLostClaim(false);
       setParent(null);
-      showDraft(claimed.head, true);
+      replaceIfUnchanged(epoch, claimed.head, true);
     } catch {
       setRecoveryStatus('Could not take ownership. Try again.');
     } finally {
@@ -307,38 +554,41 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     }
   }
 
-  async function openDraft(choice: CheckpointRef, fromDevice: boolean) {
+  async function openDraft(choice: DraftChoice, fromDevice: boolean) {
     if (!writable || !token) return;
+    const epoch = input.current.epoch;
     setRecovering(true);
     setRecoveryStatus('');
     try {
+      await validateRecovery(item, { allowOffline: fromDevice });
       await verifyCheckpoint(view, token);
       if (fromDevice) {
-        const selected = await readCheckpoint([key, choice.source], item.id);
-        if (selected.claim || Array.isArray(view.slot)) {
+        const selected = await readCheckpoint(choice.slot ?? [key, choice.source], item);
+        // Named slots are opened in place; only sibling slots can be activated into the base slot.
+        if (choice.slot !== undefined || selected.claim || view.slot !== key) {
           if (selected.head?.source !== choice.source || selected.head.generation !== choice.generation) {
             throw new StaleCheckpointError();
           }
-          const claimed = await claimCheckpoint(selected, item.id, token, false, view);
+          const claimed = await claimCheckpoint(selected, item, token, false, view);
           if (claimed.claim?.token !== token || claimed.head?.generation !== choice.generation) {
             throw new StaleCheckpointError();
           }
           setView(claimed);
-          showDraft(claimed.head, true);
+          replaceIfUnchanged(epoch, claimed.head, true);
         } else {
-          const switched = await activateArchivedCheckpoint(key, view, token, item.id, choice);
+          const switched = await activateArchivedCheckpoint(key, view, token, item, choice);
           setView(switched);
-          showDraft(switched.head, true);
+          replaceIfUnchanged(epoch, switched.head, true);
         }
         setParent(null);
       } else {
         const checkpoint: Checkpoint = await receiveJson(`/api/checkpoints/${choice.source}/${choice.generation}`);
-        if (checkpoint.schemaVersion !== 1 || checkpoint.itemId !== item.id ||
+        if (![1, 3].includes(checkpoint.schemaVersion) || checkpoint.itemId !== item.id || checkpoint.itemVersion !== item.revision ||
             checkpoint.source !== choice.source || checkpoint.generation !== choice.generation) {
           throw new Error('Draft does not match');
         }
         await verifyCheckpoint(view, token);
-        showDraft(checkpoint, false);
+        replaceIfUnchanged(epoch, checkpoint, false);
         setParent(choice);
       }
     } catch {
@@ -348,54 +598,139 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
     }
   }
 
-  const canOpen = writable && !saving && !syncing && !recovering && (edit.current === 0 || status === 'Saved on this device');
+  const canOpen = writable && !operating && !unsaved;
+
+  // D-05 (b): discarding is deliberate, confirmed, and needs a current session of this account, so only the
+  // owner of the work can do it. The page then reloads from what remains.
+  async function discard() {
+    if (!token || !writable) return;
+    setRecovering(true);
+    setRecoveryStatus('');
+    try {
+      await validateRecovery(item);
+      await verifyCheckpoint(view, token);
+      await discardLocalWork(key, view, token);
+      location.reload();
+    } catch {
+      setRecoveryStatus('Could not discard. Your work is still saved on this device.');
+      setRecovering(false);
+    }
+  }
 
   return (
     <main>
+      {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
       <h1>{item.stocktake}</h1>
+      {/* H5-02 Q8: a device with no record of this account says what that means, without naming anything as lost.
+        Find drafts lists the drafts the server holds for this account; nothing is invented or sent. */}
+      {empty && <p role="status" aria-label="Device storage">This device has no saved work for this account. If browser data was
+        cleared, drafts never synced and recordings never sent from this device are gone. Find drafts lists the drafts synced
+        to the server.</p>}
       <p>{item.shelf}</p>
+      {item.lease.qualified === 'online' && <p aria-label="Device mode">{onlineOnlyNotice}</p>}
+      {item.count?.status === 'returned' && item.count.returnReason &&
+        <p aria-label="Return reason">Returned: {item.count.returnReason} · count revision {item.count.revision}</p>}
+      {item.count?.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
       <section aria-labelledby="item">
         <h2 id="item">{item.item}</h2>
         <p>Expected quantity {item.expected_quantity} · {item.frozen_pack_size} units per carton</p>
         <label htmlFor="calculator-mode">Calculator mode</label>
-        <select id="calculator-mode" disabled={recovering || !writable} value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
+        <select id="calculator-mode" disabled={recovering || !editable} value={draft.mode} onChange={event => change('mode', event.target.value as Mode)}>
           <option value="cartons">Cartons and loose units</option>
           <option value="units">Loose units only</option>
         </select>
         <div className="operands">
           {draft.mode === 'cartons' && <label>Cartons
-            <input ref={cartonsInput} readOnly={!writable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.cartons}
+            <input ref={cartonsInput} readOnly={!editable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.cartons}
               onChange={event => change('cartons', event.target.value)}
               onFocus={event => rememberFocus('cartons', event.currentTarget)}
               onBlur={event => rememberFocus('cartons', event.currentTarget)} />
           </label>}
           <label>Loose units
-            <input ref={looseInput} readOnly={!writable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.loose}
+            <input ref={looseInput} readOnly={!editable} disabled={recovering} inputMode="numeric" maxLength={128} value={draft.loose}
               onChange={event => change('loose', event.target.value)}
               onFocus={event => rememberFocus('loose', event.currentTarget)}
               onBlur={event => rememberFocus('loose', event.currentTarget)} />
           </label>
         </div>
+        <label>Variance reason
+          <input readOnly={!editable} disabled={recovering} maxLength={512} aria-describedby="reason-hint" value={draft.reason ?? ''}
+            onChange={event => change('reason', event.target.value)} />
+        </label>
+        <p id="reason-hint">Explain a difference from the expected quantity. It is saved with this draft and sent with Record Count.</p>
         <dl>
           <div><dt>Preview</dt><dd><output aria-label="Preview">{preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size)}</output></dd></div>
           <div><dt>Official quantity</dt><dd aria-label="Official quantity">{item.official_quantity}</dd></div>
         </dl>
+        {!staleHead && local && staleDrafts.length > 0 && (
+          <button type="button" aria-expanded={showEarlier} onClick={() => setShowEarlier(shown => !shown)}>
+            {showEarlier ? 'Hide' : 'Show'} drafts from earlier revisions ({staleDrafts.length})</button>
+        )}
+        {(stale || (!local && staleDrafts.length > 0) || (showEarlier && staleDrafts.length > 0)) && (
+          <section aria-label={stale || !local ? 'Changed since viewed' : 'Drafts from earlier revisions'}>
+            <p role="status">{stale || !local ? 'Changed since viewed. ' : ''}The official quantity is now {item.official_quantity ?? 'blank'} at
+              revision {item.revision}. Compare before recording.</p>
+            <ul aria-label="Earlier drafts">
+              {staleInput && !unsaved && <li>
+                The open draft from revision {input.current.revision}: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
+                <button type="button" disabled={!writable || operating}
+                  onClick={() => continueReviewed(draft)}>Continue the open draft at revision {item.revision}</button>
+              </li>}
+              {stale && unsaved && <li>
+                Your unsaved input: {describeDraft(draft)} · preview {preview(draft.mode, draft.cartons, draft.loose, item.frozen_pack_size) ?? 'blank'}
+                <button type="button" disabled={!writable || operating}
+                  onClick={() => continueReviewed(draft)}>Continue my unsaved input at revision {item.revision}</button>
+              </li>}
+              {staleHead && sentHead && local && <li>Your recording from revision {local.itemVersion} was already sent.
+                It keeps its original base.</li>}
+              {(staleHead && local ? (sentHead ? [] : [local]) : staleDrafts).map(stale => (
+                <li key={stale.source + stale.generation}>
+                  Your draft from revision {stale.itemVersion}: {describeDraft(stale)} · preview {preview(stale.mode, stale.cartons, stale.loose, item.frozen_pack_size) ?? 'blank'}
+                  <button type="button" disabled={!writable || operating || unsaved}
+                    onClick={() => continueReviewed(stale)}>Continue this draft at revision {item.revision}</button>
+                </li>
+              ))}
+            </ul>
+            {staleHead && <button type="button" disabled={!writable || operating || unsaved}
+              onClick={() => continueReviewed(null)}>Start from the current official quantity</button>}
+            {unsaved && <p role="status" aria-label="Unsaved input">{staleHead
+              ? 'Your unsaved input is kept. Continue it, or compare first; other choices stay disabled while it is unsaved.'
+              : 'Save your current input before continuing an earlier draft.'}</p>}
+          </section>
+        )}
+        {reviewStatus && <p role="status" aria-label="Draft review">{reviewStatus}</p>}
+        <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
+          stale={stale} onChanged={refreshItem}
+          parent={parent} onConfirmed={confirmRecording}
+          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => input.current.epoch} blocked={saving || syncing || recovering || Boolean(item.count?.signInRequired)}
+          onBusy={setRecordingBusy} onQueued={(next, epoch, from)=>{
+            if (viewRef.current !== from) { setRecoveryStatus('Record Count was queued from the draft you had open before.'); return; }
+            setView(next);
+            setLocal(next.head);
+            setParent(null);
+            setRemoteStatus('');
+            setStatus('');
+            applyInput(unconfirmed(input.current));
+            if (epoch !== input.current.epoch) return;
+            void (next.head ? isRecoverable(key, item, next.head) : Promise.resolve(false)).catch(() => false)
+              .then(reachable => acknowledgeSaved(epoch, reachable, next.head?.itemVersion ?? item.revision));
+          }}/>
         {!writable && <p role="status">This draft is read-only in this tab.</p>}
         {!writable && token && (
           <div>
-            <button type="button" disabled={saving || recovering || (edit.current !== 0 && status !== 'Saved on this device')}
+            <button type="button" disabled={operating || unsaved}
               onClick={takeOver}>Take ownership</button>
-            <button type="button" disabled={saving || recovering} onClick={() => save(true)}>Save as a separate draft</button>
+            <button type="button" disabled={operating} onClick={() => save(true)}>Save as a separate draft</button>
           </div>
         )}
-        <button type="button" disabled={!writable || saving || syncing || recovering}
+        <button type="button" disabled={!editable || operating}
           onClick={() => save()}>Save draft on this device</button>
         <p role="status" aria-label="Device save">{status}</p>
-        <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || syncing || saving || recovering} onClick={sync}>
+        <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || operating} onClick={sync}>
           Sync saved draft
         </button>
         <p role="status" aria-label="Device sync">{remoteStatus}</p>
-        <button type="button" disabled={recovering || saving || syncing} onClick={findDrafts}>Find drafts</button>
+        <button type="button" disabled={operating} onClick={findDrafts}>Find drafts</button>
         {choices && (
           <ul aria-label="Drafts">
             {choices.local.map(choice => (
@@ -415,12 +750,25 @@ function Editor({ item, entry, token }: { item: Item; entry: CheckpointView; tok
         {choices?.incompatible && <p role="status">Some drafts need a compatible version or could not be read. They are still saved on this device.</p>}
         {choices && !canOpen && !recovering && <p>Save your current draft before opening another.</p>}
         {recoveryStatus && <p role="status" aria-label="Draft recovery">{recoveryStatus}</p>}
+        {writable && token && !confirmDiscard && <button type="button" disabled={operating}
+          onClick={() => setConfirmDiscard(true)}>Discard work saved on this device</button>}
+        {writable && token && confirmDiscard && <section role="alertdialog" aria-labelledby="discard-title" aria-describedby="discard-text">
+          <h3 id="discard-title">Discard work saved on this device?</h3>
+          <p id="discard-text">This device holds the only copy of your drafts for {item.item} that were not synced and of
+            recordings that were not sent. Discarding them cannot be undone. Work already synced or recorded stays on the server.</p>
+          <button type="button" disabled={operating} onClick={() => void discard()}>Discard permanently</button>
+          <button type="button" disabled={operating} onClick={() => setConfirmDiscard(false)}>Keep my work</button>
+        </section>}
       </section>
     </main>
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+// H4 My Counts and Setup live on their own routes; the item editor stays the default.
+createRoot(document.getElementById('root')!).render(isSignedOutPage() ? <SignedOut /> : isCountsRoute(location.hash) ? <CountsApp /> : <App />);
+// The choice above is made once per load, so moving between My Counts and the item editor reloads the page.
+const startedOnCounts = isCountsRoute(location.hash);
+addEventListener('hashchange', () => { if (isCountsRoute(location.hash) !== startedOnCounts) location.reload(); });
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' })

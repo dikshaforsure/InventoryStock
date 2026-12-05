@@ -12,3 +12,24 @@ dl > div { display: flex; gap: 1rem; margin-top: 0.8rem; }
 dd { margin: 0; font-weight: 650; }
 
 html[data-protected] .protected-editor { visibility: hidden; }
+
+/* Production look: a header bar, clear buttons, readable tables and notices. Layout and text are unchanged. */
+body::before { content: 'SpectoV'; display: block; padding: 0.9rem 1.5rem; background: #1f4d3a; color: #fff;
+  font-weight: 700; font-size: 1.15rem; letter-spacing: 0.02em; box-shadow: 0 1px 4px rgb(0 0 0 / 0.15); }
+main { width: min(100% - 2rem, 52rem); }
+section { margin-bottom: 1rem; box-shadow: 0 1px 3px rgb(22 41 32 / 0.06); }
+h1 { font-size: 1.5rem; margin-bottom: 0.75rem; }
+h2 { font-size: 1.15rem; margin: 1.25rem 0 0.5rem; }
+a { color: #1f6b4a; }
+nav { margin: 0 0 1rem; padding: 0.6rem 0.9rem; background: #fff; border: 1px solid #b8c9bc; border-radius: 0.5rem; }
+button { margin: 0.25rem 0.25rem 0.25rem 0; background: #1f6b4a; color: #fff; border: 0; border-radius: 0.4rem; cursor: pointer; }
+button:hover:not(:disabled) { background: #174f37; }
+button:disabled { background: #a9bcb0; cursor: not-allowed; }
+table { width: 100%; border-collapse: collapse; margin-top: 1rem; background: #fff; }
+th, td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid #dbe5dd; vertical-align: top; }
+thead th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: #4a5f52; }
+textarea { width: 100%; font: inherit; padding: 0.6rem; border: 1px solid #72877a; border-radius: 0.3rem; }
+main[role=alert] { padding: 1.25rem; border: 1px solid #e0b3a8; border-radius: 0.75rem; background: #fff6f3; }
+[role=status] { color: #24563e; }
+fieldset { border: 1px solid #b8c9bc; border-radius: 0.5rem; margin: 1rem 0; }
+main[role=alert] ~ p { width: min(100% - 2rem, 52rem); margin: -2rem auto 0; }

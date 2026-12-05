@@ -1,0 +1,444 @@
+import { reportCsv, type FinalReport } from './report-csv';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
+import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
+import { adoptScope, SignOutButton } from './session';
+
+// H4 My Counts and Setup. Setup commands need connectivity. A command whose reply was lost stays
+// recorded on this device under its original ID until its outcome is known, and no other setup
+// command starts meanwhile, so a retry can never create a second effect.
+type Summary = { countId: string; name: string; status: string; revision: number; roles: string[]; lines: number; counted: number; mine: number };
+type Home = { scope: string; coordinator: boolean; counts: Summary[] };
+type CatalogEntry = { id: string; name: string; shelf: string | null; packSize: number; onHand: number };
+type Line = { itemId: string; item: string; shelf: string; expected: number; packSize: number; official: number | null;
+  variance: number | null; reason: string | null; conflict: { id: string; version: number } | null; mine: boolean; assignees?: string[] };
+type Blocker = { itemId: string | null; item: string | null; kind: 'empty' | 'missing' | 'unexplained' | 'conflict' };
+type Action = 'submit' | 'return' | 'approve';
+type Detail = { countId: string; name: string; status: string; revision: number; returnReason: string | null; lines: Line[];
+  blockers: Blocker[]; actions: Action[]; signInRequired: boolean };
+type Pending = { label: string; url: string; body: { operationId: string } & Record<string, unknown>; countId: string };
+type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: string } | { view: 'sheet'; countId: string }
+  | { view: 'report'; countId: string };
+
+export const isCountsRoute = (hash: string) => /^#\/(counts|setup)(\/|$)/.test(hash);
+function route(hash: string): Route {
+  const assign = /^#\/setup\/(.+)$/.exec(hash);
+  if (assign) return { view: 'assign', countId: decodeURIComponent(assign[1]) };
+  const report = /^#\/counts\/(.+)\/report$/.exec(hash);
+  if (report) return { view: 'report', countId: decodeURIComponent(report[1]) };
+  const sheet = /^#\/counts\/(.+)$/.exec(hash);
+  if (sheet) return { view: 'sheet', countId: decodeURIComponent(sheet[1]) };
+  return hash.startsWith('#/setup') ? { view: 'setup' } : { view: 'home' };
+}
+const statusName: Record<string, string> = { open: 'Open', submitted: 'Submitted', returned: 'Returned', approved: 'Approved' };
+const pendingKey = (scope: string) => 'spectov-h4-pending:' + scope;
+const readPending = (scope: string): Pending | undefined => {
+  const value = localStorage.getItem(pendingKey(scope));
+  return value ? JSON.parse(value) : undefined;
+};
+// Transition refusals settled with a receipt (lifecycle.ts decides them).
+const refusals: Record<string, string> = {
+  'stale-revision': 'the count changed after you viewed it. Review it again.',
+  'illegal-transition': 'the count is no longer in a state that allows this.',
+  blocked: 'the count is not ready to submit.',
+  'reason-required': 'a return needs a reason.',
+  'count-approved': 'the count is approved, so its delegations no longer change.',
+};
+const unknownMessage = (label: string) => `${label}: the outcome is unknown. Check its outcome before retrying.`;
+
+async function readJson(url: string) {
+  const response = await fetch(url, { cache: 'no-store' });
+  requireLease();
+  if (response.status === 401) { lockWork(); throw new Error(lockedMessage); }
+  if (!response.ok) throw Object.assign(new Error('Unavailable'), { status: response.status });
+  return response.json();
+}
+
+// I2: only the newest load of an effect may update the screen. A reply that arrives after the effect was
+// replaced (a newer reload, another count) is dropped, so older data never overwrites newer data.
+function loadLatest<T>(url: string, apply: (value: T) => void, fail: (cause: unknown) => void) {
+  let live = true;
+  readJson(url).then(value => { if (live) apply(value); }, cause => { if (live) fail(cause); });
+  return () => { live = false; };
+}
+
+export function CountsApp() {
+  const [hash, setHash] = useState(location.hash);
+  const [home, setHome] = useState<Home>();
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [pending, setPending] = useState<Pending>();
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const start = sample();
+    let live = true;
+    const locked = () => { if (live) { setHome(undefined); setError(lockedMessage); } };
+    const changed = () => setHash(location.hash);
+    // H5-01: leaving the page (including into the back-forward cache) locks it, as the editor does.
+    const end = () => { live = false; lockWork(); setHome(undefined); setError(lockedMessage); };
+    window.addEventListener('pagehide', end);
+    document.addEventListener('freeze', end);
+    window.addEventListener('hashchange', changed);
+    const timer = window.setInterval(() => { try { requireLease(); } catch { /* locked */ } }, 500);
+    fetch('/api/counts', { cache: 'no-store' }).then(async response => {
+      if (!live) return;
+      if (response.status === 401) { setError(lockedMessage); return; }
+      if (!response.ok) { setError('My Counts is unavailable.'); return; }
+      const { lease, ...next }: Home & { lease: Grant } = await response.json();
+      beginLease(start, lease, locked);
+      if (!adoptScope(next.scope)) return;
+      setHome(next);
+      setPending(readPending(next.scope));
+    }).catch(() => { if (live) setError('My Counts needs a connection.'); });
+    return () => {
+      live = false; clearInterval(timer); window.removeEventListener('hashchange', changed);
+      window.removeEventListener('pagehide', end); document.removeEventListener('freeze', end);
+    };
+  }, []);
+
+  async function refresh() {
+    const { lease: _lease, ...next } = await readJson('/api/counts');
+    if (home && next.scope !== home.scope) { lockWork(); return; }
+    setHome(next);
+  }
+
+  // Apply a command reply. Only a reply that proves the outcome clears the stored command.
+  async function settle(command: Pending, status: number, outcome: any): Promise<boolean> {
+    requireLease();
+    const done = () => { localStorage.removeItem(pendingKey(home!.scope)); setPending(undefined); };
+    if (status === 200) { done(); setMessage(`${command.label}: done.`); await refresh().catch(() => undefined); return true; }
+    if (status === 401) { lockWork(); return false; }
+    if (status === 403) { setMessage(`${command.label}: not authorized now. Its earlier outcome, if any, is unknown.`); return false; }
+    if (status === 404 && outcome?.disposition === 'unknown') {
+      setMessage(`No receipt was found. ${unknownMessage(command.label)}`); return false;
+    }
+    if (status === 410) { done(); setMessage(`${command.label}: the command expired and was not carried out.`); return false; }
+    if (status === 409 && outcome?.disposition === 'payload-mismatch') {
+      done(); setMessage(`${command.label}: refused because this command ID was already used for different details.`); return false;
+    }
+    if (status === 409 && outcome?.disposition === 'closed') {
+      done(); setMessage(`${command.label}: refused because the count is no longer open.`); return false;
+    }
+    if (status === 409 && refusals[outcome?.disposition]) {
+      done(); setMessage(`${command.label}: refused because ${refusals[outcome.disposition]} Nothing was changed.`); return false;
+    }
+    if (status === 409 || status === 400 || status === 404 || status === 422) {
+      done(); setMessage(`${command.label}: refused. Nothing was changed.`); return false;
+    }
+    setMessage(unknownMessage(command.label));
+    return false;
+  }
+
+  async function dispatch(command: Pending) {
+    requireLease();
+    let response: Response;
+    try {
+      response = await fetch(command.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command.body) });
+    } catch { requireLease(); setMessage(unknownMessage(command.label)); return false; }
+    return settle(command, response.status, await response.json().catch(() => undefined));
+  }
+
+  async function perform(work: () => Promise<void>) {
+    if (busy || !home) return;
+    setBusy(true);
+    try { await navigator.locks.request('spectov-setup-' + home.scope, work); }
+    catch (cause) { setMessage((cause as Error).message === lockedMessage ? lockedMessage : 'The action could not be completed.'); }
+    finally { setBusy(false); }
+  }
+
+  // Start a new command only when no earlier command on this device is still unknown.
+  function start(label: string, countId: string, url: string, details: Record<string, unknown>, after?: () => void) {
+    void perform(async () => {
+      const waiting = readPending(home!.scope);
+      if (waiting) { setPending(waiting); setMessage(unknownMessage(waiting.label)); return; }
+      const { grant } = await readJson(`/api/counts/${encodeURIComponent(countId)}/grant`);
+      const command: Pending = { label, url, countId, body: { ...details, grant, operationId: grant.signature + '.' + crypto.randomUUID() } };
+      requireLease();
+      localStorage.setItem(pendingKey(home!.scope), JSON.stringify(command));
+      setPending(command);
+      if (await dispatch(command)) after?.();
+    });
+  }
+  const retry = () => void perform(async () => {
+    const waiting = readPending(home!.scope);
+    if (waiting) await dispatch(waiting); else setPending(undefined);
+  });
+  const check = () => void perform(async () => {
+    const waiting = readPending(home!.scope);
+    if (!waiting) { setPending(undefined); return; }
+    const response = await fetch('/api/count-commands/' + encodeURIComponent(waiting.body.operationId), { cache: 'no-store' });
+    const outcome = await response.json().catch(() => undefined);
+    const succeeded = response.ok && ['created', 'assigned', 'submitted', 'returned', 'approved', 'delegated', 'withdrawn'].includes(outcome?.disposition);
+    await settle(waiting, response.ok ? (succeeded ? 200 : 409) : response.status, outcome);
+  });
+
+  // Production pilot: a way back to sign-in from the lock. The shell worker serves '/' from its cache,
+  // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
+  if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
+    {error === lockedMessage && <p><a href="/login">Sign in</a></p>}</>;
+  if (!home) return <main role="status">Loading My Counts…</main>;
+  const current = route(hash);
+  return <div className="protected-editor"><main>
+    <nav aria-label="Counts"><a href="#/counts">My Counts</a>{home.coordinator && <> · <a href="#/setup">Set up a count</a>
+      {' · '}<a href="/admin/invites">People</a> · <a href="/admin/catalog">Catalog</a> · <a href="/admin/devices">Devices</a></>}</nav>
+    <p role="status" aria-label="Setup status">{message}</p>
+    {pending && <section aria-label="Unconfirmed command">
+      <p>{pending.label} has not been confirmed.</p>
+      <button disabled={busy} onClick={check}>Check outcome</button> <button disabled={busy} onClick={retry}>Retry with the same command</button>
+    </section>}
+    {current.view === 'home' && <MyCounts home={home} />}
+    {current.view === 'setup' && (home.coordinator ? <Setup busy={busy || Boolean(pending)} create={(name, items) => {
+      const countId = crypto.randomUUID();
+      start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
+    }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
+    {current.view === 'report' && <Report key={current.countId} countId={current.countId} />}
+    {/* One instance per count, so no state or pending load carries from one count to another. */}
+    {current.view === 'sheet' && <Sheet key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
+      act={(label, kind, details) => start(label, current.countId, `/api/counts/${encodeURIComponent(current.countId)}/${kind}`, details)} />}
+    {current.view === 'assign' && <Assign key={current.countId} countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
+      assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
+    {current.view === 'assign' && home.coordinator && <Delegations key={'delegations:' + current.countId} countId={current.countId}
+      busy={busy || Boolean(pending)} reloadKey={message} change={(role, userId, enabled) => start(
+        `${enabled ? 'Delegate' : 'Withdraw'} ${roleName[role].toLowerCase()} ${userId}`, current.countId,
+        `/api/counts/${encodeURIComponent(current.countId)}/delegations`, { role, userId, enabled })} />}
+    <SignOutButton />
+  </main></div>;
+}
+
+function MyCounts({ home }: { home: Home }) {
+  return <section aria-labelledby="my-counts"><h1 id="my-counts">My Counts</h1>
+    {home.counts.length ? <table><thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Your role</th></tr></thead>
+      <tbody>{home.counts.map(count => <tr key={count.countId}>
+        <th scope="row"><a href={'#/counts/' + encodeURIComponent(count.countId)}>{count.name}</a>
+          {home.coordinator && <> · <a href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>Assign</a></>}</th>
+        <td>{statusName[count.status] ?? count.status}</td>
+        <td>{count.roles.includes('counter') ? `${count.mine} lines assigned to you; ${count.counted} of ${count.lines} counted` : `${count.counted} of ${count.lines} counted`}</td>
+        <td>{count.roles.join(', ')}</td></tr>)}</tbody></table>
+      : <p>No counts are assigned to you.</p>}
+  </section>;
+}
+
+function Setup({ busy, create }: { busy: boolean; create: (name: string, items: string[]) => void }) {
+  const [catalog, setCatalog] = useState<CatalogEntry[]>();
+  const [name, setName] = useState('');
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [failure, setFailure] = useState('');
+  useEffect(() => loadLatest<{ catalog: CatalogEntry[] }>('/api/setup', value => setCatalog(value.catalog), () => setFailure('The catalog is unavailable.')), []);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!catalog) return <p role="status">Loading catalog…</p>;
+  const valid = name.trim() !== '' && chosen.length > 0;
+  return <section aria-labelledby="setup"><h1 id="setup">Set up a count</h1>
+    <label>Count name<input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
+    <fieldset><legend>Catalog items</legend>{catalog.map(entry => <label key={entry.id}>
+      <input type="checkbox" checked={chosen.includes(entry.id)} onChange={event =>
+        setChosen(previous => event.target.checked ? [...previous, entry.id] : previous.filter(id => id !== entry.id))} />
+      {`${entry.name} (pack ${entry.packSize}, on hand ${entry.onHand})`}</label>)}</fieldset>
+    <button disabled={busy || !valid} onClick={() => create(name, chosen)}>Create count</button>
+  </section>;
+}
+
+function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: boolean; reloadKey: string;
+  assign: (pairs: { itemId: string; userId: string }[]) => void }) {
+  const [detail, setDetail] = useState<Detail>();
+  const [failure, setFailure] = useState('');
+  const [counter, setCounter] = useState('');
+  const [chosen, setChosen] = useState<string[]>([]);
+  // Reload after every settled command so the table shows what the server committed.
+  useEffect(() => {
+    return loadLatest('/api/counts/' + encodeURIComponent(countId), setDetail, () => setFailure('This count is unavailable to you.'));
+  }, [countId, reloadKey]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!detail) return <p role="status">Loading count…</p>;
+  const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(counter) && chosen.length > 0;
+  return <section aria-labelledby="assign"><h1 id="assign">{detail.name}</h1>
+    <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    <table><caption>Frozen baseline</caption>
+      <thead><tr><th scope="col">Assign</th><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Pack size</th><th scope="col">Assigned to</th></tr></thead>
+      <tbody>{detail.lines.map(line => <tr key={line.itemId}>
+        <td><input type="checkbox" aria-label={'Assign ' + line.item} checked={chosen.includes(line.itemId)} onChange={event =>
+          setChosen(previous => event.target.checked ? [...previous, line.itemId] : previous.filter(id => id !== line.itemId))} /></td>
+        <th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.packSize}</td>
+        <td>{line.assignees?.join(', ') || 'Nobody'}</td></tr>)}</tbody></table>
+    <label>Counter<input value={counter} onChange={event => setCounter(event.target.value.trim())} /></label>
+    <button disabled={busy || !valid} onClick={() => assign(chosen.map(itemId => ({ itemId, userId: counter })))}>Assign</button>
+  </section>;
+}
+
+// H5 decision 2: a Coordinator delegates and withdraws Reviewers and conflict resolvers for one count. The
+// server decides every change at commit and keeps its full history; this view only shows what it committed.
+type Role = 'reviewer' | 'resolver';
+const roleName: Record<Role, string> = { reviewer: 'Reviewer', resolver: 'Conflict resolver' };
+type DelegationState = { countId: string; status: string; delegations: { role: Role; userId: string; enabled: boolean }[];
+  history: { role: Role; userId: string; enabled: boolean; source: string; changedBy: string; at: string }[] };
+
+function Delegations({ countId, busy, reloadKey, change }: { countId: string; busy: boolean; reloadKey: string;
+  change: (role: Role, userId: string, enabled: boolean) => void }) {
+  const [state, setState] = useState<DelegationState>();
+  const [failure, setFailure] = useState('');
+  const [role, setRole] = useState<Role>('reviewer');
+  const [person, setPerson] = useState('');
+  useEffect(() => {
+    return loadLatest('/api/counts/' + encodeURIComponent(countId) + '/delegations', setState,
+      () => setFailure('Delegations are unavailable to you.'));
+  }, [countId, reloadKey]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!state) return <p role="status">Loading delegations…</p>;
+  const closed = state.status === 'approved';
+  const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(person);
+  return <section aria-labelledby="delegations"><h2 id="delegations">Delegations</h2>
+    {closed && <p>This count is approved, so its delegations no longer change.</p>}
+    <table><caption>Current delegations</caption>
+      <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
+      <tbody>{state.delegations.length ? state.delegations.map(entry => <tr key={entry.role + ':' + entry.userId}>
+        <th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td><td>{entry.enabled ? 'Delegated' : 'Withdrawn'}</td>
+        <td>{entry.enabled && !closed && <button disabled={busy} aria-label={`Withdraw ${roleName[entry.role].toLowerCase()} ${entry.userId}`}
+          onClick={() => change(entry.role, entry.userId, false)}>Withdraw</button>}</td></tr>)
+        : <tr><td colSpan={4}>Nobody is delegated.</td></tr>}</tbody></table>
+    {!closed && <fieldset><legend>Delegate</legend>
+      <label>Role<select value={role} onChange={event => setRole(event.target.value as Role)}>
+        <option value="reviewer">Reviewer</option><option value="resolver">Conflict resolver</option></select></label>
+      <label>Person<input value={person} onChange={event => setPerson(event.target.value.trim())} /></label>
+      <button disabled={busy || !valid} onClick={() => change(role, person, true)}>Delegate</button></fieldset>}
+    <table><caption>Delegation history</caption>
+      <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">Change</th><th scope="col">By</th><th scope="col">Source</th><th scope="col">At (UTC)</th></tr></thead>
+      <tbody>{state.history.map((entry, index) => <tr key={index}><th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td>
+        <td>{entry.enabled ? 'Delegated' : 'Withdrawn'}</td><td>{entry.changedBy}</td><td>{entry.source}</td><td>{entry.at}</td></tr>)}</tbody></table>
+  </section>;
+}
+
+// The count sheet. Readiness covers the whole count; a counter sees and counts its own lines.
+const blockerText: Record<Blocker['kind'], string> = {
+  empty: 'The count has no lines.', missing: 'not counted', unexplained: 'variance needs a reason', conflict: 'open conflict' };
+const filters: Record<Filter, (line: Line) => boolean> = {
+  all: () => true,
+  uncounted: line => line.official === null,
+  discrepancies: line => line.variance !== null && line.variance !== 0,
+  conflicts: line => line.conflict !== null,
+};
+const sorts: Record<Sort, (a: Line, b: Line) => number> = {
+  shelf: (a, b) => a.shelf.localeCompare(b.shelf) || a.item.localeCompare(b.item) || a.itemId.localeCompare(b.itemId),
+  item: (a, b) => a.item.localeCompare(b.item) || a.itemId.localeCompare(b.itemId),
+  variance: (a, b) => Math.abs(b.variance ?? -1) - Math.abs(a.variance ?? -1) || sorts.shelf(a, b),
+};
+const signed = (value: number) => value < 0 ? '−' + -value : value > 0 ? '+' + value : '0';
+function lineState(line: Line) {
+  if (line.conflict) return 'Open conflict';
+  if (line.official === null) return 'Not counted';
+  if (line.variance === 0) return 'Matches';
+  return line.reason?.trim() ? 'Variance explained' : 'Variance needs a reason';
+}
+
+const actionLabel: Record<Action, string> = { submit: 'Submit count', return: 'Return count', approve: 'Approve count' };
+
+function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scope: string; busy: boolean; reloadKey: string;
+  act: (label: string, kind: Action, details: Record<string, unknown>) => void }) {
+  const key = contextKey(scope, countId);
+  // Restore the saved view first; restoring only reads (I8).
+  const [{ context: restored, writable }] = useState(() => decodeContext(localStorage.getItem(key), countId));
+  const [detail, setDetail] = useState<Detail>();
+  const [failure, setFailure] = useState('');
+  const [context, setContext] = useState<SheetContext>(restored ?? defaults(countId));
+  const [notice, setNotice] = useState('');
+  const [returnReason, setReturnReason] = useState('');
+  const anchorRow = useRef<HTMLTableRowElement>(null);
+  const update = (change: Partial<SheetContext>) => setContext(previous => {
+    const next = { ...previous, ...change };
+    if (writable) localStorage.setItem(key, encodeContext(next));
+    return next;
+  });
+  useEffect(() => {
+    return loadLatest('/api/counts/' + encodeURIComponent(countId), setDetail, () => setFailure('This count is unavailable to you.'));
+  }, [countId, reloadKey]);
+  // Return to the anchored line once, or explain why it cannot be shown.
+  const [anchored, setAnchored] = useState(false);
+  useLayoutEffect(() => {
+    if (!detail || anchored) return;
+    setAnchored(true);
+    if (!restored?.anchor) return;
+    if (!anchorRow.current) { setNotice('The line you were on is not shown in this view.'); return; }
+    anchorRow.current.scrollIntoView({ block: 'center' });
+    (anchorRow.current.querySelector('a') ?? anchorRow.current.querySelector('th'))?.focus();
+  }, [detail, anchored, restored]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!detail) return <p role="status">Loading count sheet…</p>;
+  const { filter, sort } = context;
+  const setFilter = (value: Filter) => update({ filter: value });
+  const setSort = (value: Sort) => update({ sort: value });
+  const counting = (detail.status === 'open' || detail.status === 'returned') && !detail.signInRequired;
+  // Every transition names the revision shown here, so a count that changed meanwhile is refused (I4).
+  const transition = (kind: Action, details: Record<string, unknown> = {}) => act(actionLabel[kind], kind, { revision: detail.revision, ...details });
+  const shown = detail.lines.filter(filters[filter]).sort(sorts[sort]);
+  return <section aria-labelledby="sheet"><h1 id="sheet">{detail.name}</h1>
+    <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    {detail.status === 'returned' && detail.returnReason && <p aria-label="Return reason">Returned: {detail.returnReason}</p>}
+    {detail.status === 'approved' && <p><a href={'#/counts/' + encodeURIComponent(countId) + '/report'}>Open final report</a></p>}
+    {detail.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
+    <p role="status" aria-label="Sheet position">{notice}</p>
+    <section aria-label="Submission readiness">{detail.blockers.length
+      ? <><p>Not ready to submit.</p><ul>{detail.blockers.map(blocker => <li key={blocker.kind + (blocker.itemId ?? '')}>
+          {blocker.item ? blocker.item + ': ' + blockerText[blocker.kind] : blockerText[blocker.kind]}</li>)}</ul></>
+      : <p>Ready to submit.</p>}</section>
+    {detail.actions.length > 0 && <section aria-label="Review">
+      {detail.actions.includes('submit') && <button disabled={busy || detail.blockers.length > 0 ||
+        !(detail.status === 'open' || detail.status === 'returned')} onClick={() => transition('submit')}>Submit count</button>}
+      {detail.actions.includes('approve') && <button disabled={busy || detail.status !== 'submitted'}
+        onClick={() => transition('approve')}>Approve count</button>}
+      {detail.actions.includes('return') && <>
+        <label>Return reason<textarea value={returnReason} maxLength={512} disabled={detail.status !== 'submitted'}
+          onChange={event => setReturnReason(event.target.value)} /></label>
+        <button disabled={busy || detail.status !== 'submitted' || returnReason.trim() === ''}
+          onClick={() => transition('return', { reason: returnReason })}>Return count</button></>}
+    </section>}
+    <label>Show<select value={filter} onChange={event => setFilter(event.target.value as Filter)}>
+      <option value="all">All lines</option><option value="uncounted">Not counted</option>
+      <option value="discrepancies">Discrepancies</option><option value="conflicts">Open conflicts</option></select></label>
+    <label>Sort by<select value={sort} onChange={event => setSort(event.target.value as Sort)}>
+      <option value="shelf">Shelf</option><option value="item">Item</option><option value="variance">Largest variance</option></select></label>
+    <table><caption>{shown.length} of {detail.lines.length} lines</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Official</th>
+        <th scope="col">Variance</th><th scope="col">Reason</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
+      <tbody>{shown.map(line => <tr key={line.itemId} ref={line.itemId === restored?.anchor ? anchorRow : undefined}>
+        <th scope="row" tabIndex={-1}>{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.official ?? '—'}</td>
+        <td>{line.variance === null ? '—' : signed(line.variance)}</td><td>{line.reason ?? ''}</td><td>{lineState(line)}</td>
+        <td>{line.mine && counting && <a href={'/?item=' + encodeURIComponent(line.itemId)}
+          onClick={() => update({ anchor: line.itemId })}>{'Count ' + line.item}</a>}</td></tr>)}</tbody></table>
+  </section>;
+}
+
+// The immutable final report of an approved count, with its audit trail. It only reads.
+
+function downloadCsv(report: FinalReport) {
+  const url = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff) + reportCsv(report, statusName)], { type: 'text/csv;charset=utf-8' }));
+  const link = Object.assign(document.createElement('a'), { href: url,
+    download: (report.name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'count') + '-final-report.csv' });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function Report({ countId }: { countId: string }) {
+  const [report, setReport] = useState<FinalReport>();
+  const [failure, setFailure] = useState('');
+  useEffect(() => {
+    return loadLatest('/api/counts/' + encodeURIComponent(countId) + '/report', setReport, cause =>
+      setFailure((cause as { status?: number }).status === 409 ? 'This count is not approved yet, so it has no final report.' : 'This report is unavailable to you.'));
+  }, [countId]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!report) return <p role="status">Loading final report…</p>;
+  return <section aria-labelledby="report"><h1 id="report">Final report: {report.name}</h1>
+    <p>Approved at count revision {report.revision}. This report cannot be changed.</p>
+    <p><a href={'#/counts/' + encodeURIComponent(countId)}>Back to count sheet</a></p>
+    <p><button onClick={() => downloadCsv(report)}>Download CSV</button></p>
+    <table><caption>Approved lines</caption>
+      <thead><tr><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Official</th>
+        <th scope="col">Variance</th><th scope="col">Reason</th><th scope="col">Recorded by</th></tr></thead>
+      <tbody>{report.lines.map(line => <tr key={line.itemId}><th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td>
+        <td>{line.official ?? '—'}</td><td>{line.variance === null ? '—' : signed(line.variance)}</td><td>{line.reason ?? ''}</td>
+        <td>{line.recordedBy ?? ''}</td></tr>)}</tbody></table>
+    <table><caption>Audit</caption>
+      <thead><tr><th scope="col">Action</th><th scope="col">By</th><th scope="col">Change</th><th scope="col">Revision</th><th scope="col">Reason</th><th scope="col">At (UTC)</th></tr></thead>
+      <tbody>{report.audit.map(entry => <tr key={entry.revision}><th scope="row">{entry.kind}</th><td>{entry.actor}</td>
+        <td>{(statusName[entry.from] ?? entry.from) + ' → ' + (statusName[entry.to] ?? entry.to)}</td><td>{entry.revision}</td>
+        <td>{entry.reason ?? ''}</td><td>{entry.at}</td></tr>)}</tbody></table>
+  </section>;
+}

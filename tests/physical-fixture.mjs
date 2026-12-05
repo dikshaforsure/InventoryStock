@@ -1,11 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { chromium } from '@playwright/test';
+import { promisify } from 'node:util';
 
 const origin = 'http://127.0.0.1:4173';
 const profile = resolve('.local', 'h2d-physical-edge');
 const cookie = 'spectov_h2d_physical';
+const recoveryCookie = 'spectov_physical_recovery';
+const targetTimeout = 30_000;
 
 function run(command, args) {
   return execFileSync(command, args, { encoding: 'utf8', windowsHide: true }).trim();
@@ -40,12 +42,12 @@ export function physicalTarget() {
   return { digest, revision, profile, edge: hardware.edge, executable: hardware.executable };
 }
 
-export function physicalAuthority(token, edge, matchesTarget, authenticatedAt) {
+export function physicalAuthority(token, edge, matchesTarget, authenticatedAt, cookieName = cookie) {
   return request => {
     const versions = request.get('sec-ch-ua-full-version-list') || '';
     if (Date.now() >= authenticatedAt + 86400000 || request.get('host') !== '127.0.0.1:4173' ||
         !versions.split(',').some(part => part.trim() === `"Microsoft Edge";v="${edge}"`) ||
-        !(request.get('cookie') || '').split(';').some(part => part.trim() === `${cookie}=${token}`)) return null;
+        !(request.get('cookie') || '').split(';').some(part => part.trim() === `${cookieName}=${token}`)) return null;
     try {
       if (matchesTarget()) return { tenantId: 'north', userId: 'counter', authenticatedAt };
     } catch { /* Unavailable inventory locks the fixture. */ }
@@ -53,16 +55,80 @@ export function physicalAuthority(token, edge, matchesTarget, authenticatedAt) {
   };
 }
 
+export function physicalRecovery(checkRecoveryCredential) {
+  let recoveryKey;
+  let recoveryItem;
+  return {
+    async beginRecovery(request, item) {
+      if (recoveryKey || !checkRecoveryCredential(request)) {
+        console.error(JSON.stringify({ fixture: 'recovery-exchange',
+          reason: recoveryKey ? 'already-exchanged' : 'recovery-credential' }));
+        return null;
+      }
+      recoveryKey = randomUUID();
+      recoveryItem = item;
+      return recoveryKey;
+    },
+    reauthenticate(request) {
+      if (!recoveryKey || request.get('x-spectov-recovery-key') !== recoveryKey) return null;
+      const principal = checkRecoveryCredential(request);
+      return principal ? { ...principal, recoveryItem } : null;
+    },
+  };
+}
+
 export async function enrollPhysical(target, approvedDigest) {
   if (target.digest !== approvedDigest) throw new Error('Qualified target fingerprint mismatch');
   const token = randomUUID();
+  const recoveryToken = randomUUID();
   const issued = Date.now();
+  // Loaded only for enrollment, so the per-request target check stays a light child process.
+  const { chromium } = await import('@playwright/test');
   const context = await chromium.launchPersistentContext(profile, { executablePath: target.executable, headless: false });
   try {
-    await context.addCookies([{ name: cookie, value: token, domain: '127.0.0.1', path: '/api',
-      httpOnly: true, sameSite: 'Strict', expires: Math.floor(issued / 1000) + 86400 }]);
+    const credential = { domain: '127.0.0.1', path: '/api', httpOnly: true,
+      sameSite: 'Strict', expires: Math.floor(issued / 1000) + 86400 };
+    await context.addCookies([
+      { ...credential, name: cookie, value: token },
+      { ...credential, name: recoveryCookie, value: recoveryToken },
+    ]);
   } finally {
     await context.close();
   }
-  return physicalAuthority(token, target.edge, () => physicalTarget().digest === approvedDigest, issued);
+  const matchesTarget = () => physicalTarget().digest === approvedDigest;
+  const checkEnrollment = physicalAuthority(token, target.edge, matchesTarget, issued);
+  const checkEnrollmentCookie = physicalAuthority(token, target.edge, () => true, issued);
+  const checkRecoveryCredential = physicalAuthority(recoveryToken, target.edge, () => true, issued, recoveryCookie);
+  return {
+    ...physicalRecovery(checkRecoveryCredential),
+    authenticate(request) {
+      if ((request.originalUrl === '/api/recovery-exchange' && request.method === 'POST') ||
+          (request.originalUrl === '/api/item' && request.method === 'GET' && !request.get('x-spectov-recovery-key'))) {
+        return checkEnrollmentCookie(request);
+      }
+      return checkEnrollment(request);
+    },
+    async verifyTarget(request) {
+      // The full inventory is recomputed for every protected request and must equal the approved
+      // digest exactly. The limit only bounds a slow inventory (cold PowerShell and CIM queries).
+      const started = Date.now();
+      const refuse = (reason, details = {}) => {
+        console.error(JSON.stringify({ fixture: 'verify-target', reason, path: request.originalUrl,
+          elapsedMs: Date.now() - started, ...details }));
+        return false;
+      };
+      let digest;
+      try {
+        const { stdout } = await promisify(execFile)(process.execPath,
+          ['--input-type=module', '-e', "import { physicalTarget } from './tests/physical-fixture.mjs'; console.log(physicalTarget().digest);"],
+          { encoding: 'utf8', timeout: targetTimeout, windowsHide: true });
+        digest = stdout.trim();
+      } catch (error) {
+        return refuse(error?.killed ? 'inventory-timeout' : 'inventory-failed', { message: String(error?.message ?? error).slice(0, 200) });
+      }
+      if (digest !== approvedDigest) return refuse('fingerprint-mismatch', { digest });
+      if (!checkEnrollmentCookie(request)) return refuse('enrollment-credential');
+      return true;
+    },
+  };
 }

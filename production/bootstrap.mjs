@@ -1,0 +1,106 @@
+import { readFile } from 'node:fs/promises';
+import { database, httpsUrl, transaction } from './config.mjs';
+import { upsertCatalog } from './catalog.mjs';
+import { issueDeviceCode, revokeDevice } from './devices.mjs';
+import { createInvite, disableAccount } from './invites.mjs';
+
+const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const text = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
+  value.length <= max && !/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value);
+async function catalog(db, tenant, filename) {
+  let items;
+  try {
+    items = JSON.parse(await readFile(filename, 'utf8'));
+  } catch {
+    throw new Error('Catalog input must be readable JSON');
+  }
+  await upsertCatalog(db, tenant, items);
+}
+
+async function account(db, tenant, user, issuer, subject) {
+  httpsUrl(issuer, 'issuer');
+  if (!text(issuer, 2048) || issuer !== issuer.trim() || !/^[\x21-\x7e]{1,255}$/.test(subject)) {
+    throw new Error('Invalid OIDC issuer or subject');
+  }
+  const result = await db.query(`INSERT INTO production_account (tenant_id,user_id,issuer,subject)
+    VALUES ($1,$2,$3,$4) ON CONFLICT (tenant_id,user_id) DO NOTHING`, [tenant, user, issuer, subject]);
+  if (result.rowCount === 0) {
+    const existing = await db.query(`SELECT 1 FROM production_account
+      WHERE tenant_id=$1 AND user_id=$2 AND issuer=$3 AND subject=$4 AND enabled`, [tenant, user, issuer, subject]);
+    if (!existing.rowCount) throw new Error('Account already exists with a different or disabled identity');
+  }
+}
+
+async function provisionRole(db, tenant, user, role, target, delegator) {
+  const enabled = await db.query(`SELECT user_id FROM production_account WHERE tenant_id=$1 AND enabled
+    AND user_id=ANY($2) ORDER BY user_id FOR SHARE`, [tenant, delegator ? [user, delegator] : [user]]);
+  if (!enabled.rows.some(row => row.user_id === user)) throw new Error('Enabled account required');
+  if (role === 'coordinator') {
+    await db.query('INSERT INTO count_coordinator (tenant_id,actor) VALUES ($1,$2) ON CONFLICT DO NOTHING', [tenant, user]);
+    return;
+  }
+  if (role === 'counter') {
+    const row = await db.query(`SELECT c.count_id FROM shared_count c JOIN shared_row r USING (tenant_id,count_id)
+      WHERE c.tenant_id=$1 AND r.item_id=$2 AND c.is_open AND c.status IN ('open','returned') FOR UPDATE OF c`, [tenant, target]);
+    if (!row.rowCount) throw new Error('Counter requires a line in an open count in this tenant');
+    const result = await db.query(`INSERT INTO count_assignment (tenant_id,user_id,item_id)
+      VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [tenant, user, target]);
+    if (result.rowCount) await db.query(`INSERT INTO receipt_reader (tenant_id,actor,item_id)
+      VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [tenant, user, target]);
+    return;
+  }
+  const count = await db.query(`SELECT 1 FROM shared_count WHERE tenant_id=$1 AND count_id=$2
+    AND status<>'approved' FOR UPDATE`, [tenant, target]);
+  const coordinator = await db.query(`SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled FOR SHARE`,
+    [tenant, delegator]);
+  if (!count.rowCount || !coordinator.rowCount || !enabled.rows.some(row => row.user_id === delegator)) {
+    throw new Error('Delegation requires an eligible count and an enabled coordinator in this tenant');
+  }
+  const table = role === 'reviewer' ? 'count_reviewer' : 'conflict_resolver';
+  await db.query(`INSERT INTO ${table} (tenant_id,count_id,actor,delegated_by) VALUES ($1,$2,$3,$4)
+    ON CONFLICT DO NOTHING`, [tenant, target, user, delegator]);
+}
+
+// Disabling refuses future sign-ins and ends every session that began up to now (H5-01 watermark).
+const disable = (db, tenant, user) => disableAccount(db, tenant, user);
+
+const [command, tenant, ...args] = process.argv.slice(2);
+const [user, role, target, delegator] = args;
+const roleArgs = { coordinator: 2, counter: 3, reviewer: 4, resolver: 4 };
+const valid = slug.test(tenant ?? '') && (
+  (command === 'tenant' && args.length === 0) ||
+  (command === 'catalog' && args.length === 1 && user.length > 0) ||
+  (command === 'user' && args.length === 3 && slug.test(user)) ||
+  (command === 'disable' && args.length === 1 && slug.test(user)) ||
+  (command === 'invite' && [2, 3].includes(args.length) && (args[2] === undefined || args[2] === 'coordinator')) ||
+  (['device', 'device-revoke'].includes(command) && args.length === 1 && slug.test(user)) ||
+  (command === 'role' && Object.hasOwn(roleArgs, role) && args.length === roleArgs[role] && slug.test(user) &&
+    (target === undefined || text(target, 160)) && (delegator === undefined || slug.test(delegator))));
+
+if (!valid) throw new Error('See production/README.md for tenant, user, role and catalog commands');
+
+const pool = await database();
+try {
+  const message = await transaction(pool, async db => {
+    if (command === 'tenant') {
+      await db.query('INSERT INTO production_tenant VALUES ($1) ON CONFLICT DO NOTHING', [tenant]);
+      return;
+    }
+    const result = await db.query('SELECT 1 FROM production_tenant WHERE id=$1 FOR SHARE', [tenant]);
+    if (!result.rowCount) throw new Error('Provision the tenant first');
+    if (command === 'catalog') return catalog(db, tenant, user);
+    if (command === 'user') return account(db, tenant, ...args);
+    if (command === 'disable') return disable(db, tenant, user);
+    if (command === 'device') return `Within 15 minutes, sign in on the device and open /device/enroll?code=${await issueDeviceCode(db, tenant, user)}`;
+    if (command === 'invite') return createInvite(db, { tenantId: tenant, email: args[0], userId: args[1],
+      coordinator: args[2] === 'coordinator', invitedBy: 'production-admin' });
+    if (command === 'device-revoke') return revokeDevice(db, tenant, user);
+    return provisionRole(db, tenant, ...args);
+  });
+  console.log(typeof message === 'string' ? message : `${command} operation complete`);
+} catch (error) {
+  console.error(error.code ? `${command} failed (${error.code})` : error.message);
+  process.exitCode = 1;
+} finally {
+  await pool.end();
+}

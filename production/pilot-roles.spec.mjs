@@ -1,0 +1,163 @@
+// Every role end to end in the browser against the production server over HTTPS with real OIDC sign-in
+// (synthetic provider): Coordinator setup, two counters, a conflict resolver, a Reviewer and the report CSV.
+// Run: DATABASE_URL=<migrated disposable database> npx playwright test -c production/playwright.config.mjs
+import { chromium, expect, test } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { startStaging } from './harness.mjs';
+
+let staging;
+let browser;
+test.beforeAll(async () => {
+  staging = await startStaging();
+  browser = await chromium.launch({ channel: process.env.H1_BROWSER_CHANNEL || 'msedge', args: ['--ignore-certificate-errors'] });
+});
+test.afterAll(async () => {
+  await browser?.close();
+  await staging?.stop();
+});
+
+async function person(subject) {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: staging.origin, acceptDownloads: true });
+  const page = await context.newPage();
+  staging.setSubject(subject);
+  await page.goto('/login');
+  await page.waitForURL(url => url.origin === staging.origin && !url.pathname.startsWith('/login'));
+  return { context, page };
+}
+const setupStatus = page => page.getByRole('status', { name: 'Setup status' });
+const recordingStatus = page => page.getByRole('status', { name: 'Recording status' });
+
+async function queue(page, loose, reason) {
+  await page.getByLabel('Calculator mode').selectOption('units');
+  await page.getByLabel('Loose units', { exact: true }).fill(loose);
+  if (reason) await page.getByLabel('Variance reason').fill(reason);
+  await page.getByRole('button', { name: 'Record Count', exact: true }).click();
+  await expect(recordingStatus(page)).toHaveText('Record Count queued on this device.');
+}
+async function record(page, loose, reason) {
+  await queue(page, loose, reason);
+  await page.getByRole('button', { name: 'Send recording' }).click();
+}
+
+test('every role end to end: setup, counting, a resolved conflict, submit, approve and the report CSV', async () => {
+  test.setTimeout(180_000);
+  const run = randomBytes(3).toString('hex');
+  const [coordinator, counterA, counterB, resolver, reviewer] = ['coord', 'count-a', 'count-b', 'resolve', 'review']
+    .map(role => `${role}-${run}`);
+  for (const args of [['tenant', 'pilot'],
+    ...[coordinator, counterA, counterB, resolver, reviewer].map(user => ['user', 'pilot', user, staging.issuer, `sub-${user}`]),
+    ['role', 'pilot', coordinator, 'coordinator']]) {
+    expect((await staging.admin(...args)).code, args.join(' ')).toBe(0);
+  }
+  const countName = `Audit ${run}`;
+  const people = [];
+  try {
+    // Coordinator: lands on My Counts, adds catalog items, sets up the count, assigns and delegates.
+    const coord = await person(`sub-${coordinator}`);
+    people.push(coord);
+    const c = coord.page;
+    await expect(c.getByRole('heading', { name: 'My Counts' })).toBeVisible();
+    await c.getByRole('link', { name: 'Catalog' }).click();
+    await c.getByLabel(/One item per line/).fill(`gloves-${run}, Gloves ${run}, Aisle 1, 10, 10\ntape-${run}, Tape ${run}, Aisle 2, 6, 12`);
+    await c.getByRole('button', { name: 'Save items' }).click();
+    await expect(c.getByRole('status')).toHaveText('Saved 2 items.');
+    // Text typed into an admin form and not submitted survives leaving the page.
+    await c.getByRole('link', { name: 'Devices' }).click();
+    await c.getByLabel('Device name').fill('lap');
+    await c.getByRole('link', { name: 'People' }).click();
+    await c.getByRole('link', { name: 'Devices' }).click();
+    await expect(c.getByLabel('Device name')).toHaveValue('lap');
+    await expect(c.getByRole('note')).toHaveText('Restored text you had not saved yet.');
+    await c.getByRole('link', { name: 'Back to SpectoV' }).click();
+    await expect(c.getByRole('heading', { name: 'My Counts' })).toBeVisible();
+
+    await c.getByRole('link', { name: 'Set up a count' }).click();
+    await c.getByLabel('Count name').fill(countName);
+    await c.getByLabel(`Gloves ${run} (pack 10, on hand 10)`).check();
+    await c.getByLabel(`Tape ${run} (pack 6, on hand 12)`).check();
+    await c.getByRole('button', { name: 'Create count' }).click();
+    await expect(setupStatus(c)).toHaveText('Create count: done.');
+    await c.getByRole('checkbox', { name: `Assign Gloves ${run}` }).check();
+    await c.getByRole('checkbox', { name: `Assign Tape ${run}` }).check();
+    await c.getByLabel('Counter').fill(counterA);
+    await c.getByRole('button', { name: 'Assign' }).click();
+    await expect(setupStatus(c)).toHaveText('Assign counters: done.');
+    await c.getByRole('checkbox', { name: `Assign Gloves ${run}` }).check();
+    await c.getByLabel('Counter').fill(counterB);
+    await c.getByRole('button', { name: 'Assign' }).click();
+    await expect(setupStatus(c)).toHaveText('Assign counters: done.');
+    for (const [role, user] of [['reviewer', reviewer], ['resolver', resolver]]) {
+      await c.getByLabel('Role').selectOption(role);
+      await c.getByLabel('Person').fill(user);
+      await c.getByRole('button', { name: 'Delegate', exact: true }).click();
+      await expect(setupStatus(c)).toContainText('done.');
+    }
+
+    // Counter B records Gloves and keeps it queued; counter A records and sends first, so B's queued recording
+    // is based on an older revision and becomes a competing observation when B sends it.
+    const b = await person(`sub-${counterB}`);
+    people.push(b);
+    await expect(b.page.getByRole('heading', { name: 'My Counts' })).toBeVisible();
+    await b.page.getByRole('link', { name: countName, exact: true }).click();
+    await b.page.getByRole('link', { name: `Count Gloves ${run}` }).click();
+    await queue(b.page, '9', 'One pack open');
+
+    const a = await person(`sub-${counterA}`);
+    people.push(a);
+    await a.page.getByRole('link', { name: countName, exact: true }).click();
+    await a.page.getByRole('link', { name: `Count Gloves ${run}` }).click();
+    await record(a.page, '10');
+    await expect(recordingStatus(a.page)).toHaveText('Server confirmed Record Count.');
+    await a.page.goto('/#/counts');
+    await a.page.getByRole('link', { name: countName, exact: true }).click();
+    await a.page.getByRole('link', { name: `Count Tape ${run}` }).click();
+    await record(a.page, '12');
+    await expect(recordingStatus(a.page)).toHaveText('Server confirmed Record Count.');
+
+    await b.page.getByRole('button', { name: 'Send recording' }).click();
+    await expect(recordingStatus(b.page)).toHaveText('Server kept this as a competing observation. The official quantity is contested.');
+
+    // Resolver: sign-in lands on Conflict review; they choose counter A's observation.
+    const r = await person(`sub-${resolver}`);
+    people.push(r);
+    await expect(r.page.getByRole('heading', { name: 'Conflict review' })).toBeVisible();
+    await r.page.getByRole('button', { name: `Inspect conflict for Gloves ${run}` }).click();
+    await r.page.getByRole('button', { name: /^Choose observation 10 / }).click();
+    await expect(r.page.getByRole('status', { name: 'Review status' })).toHaveText('Server confirmed the resolution.');
+
+    // Counter A submits the count.
+    await a.page.goto('/#/counts');
+    await a.page.getByRole('link', { name: countName, exact: true }).click();
+    await expect(a.page.getByRole('region', { name: 'Submission readiness' })).toHaveText('Ready to submit.');
+    await a.page.getByRole('region', { name: 'Review' }).getByRole('button', { name: 'Submit count' }).click();
+    await expect(setupStatus(a.page)).toHaveText('Submit count: done.');
+
+    // Reviewer approves and downloads the final report.
+    const v = await person(`sub-${reviewer}`);
+    people.push(v);
+    await expect(v.page.getByRole('heading', { name: 'My Counts' })).toBeVisible();
+    await v.page.getByRole('link', { name: countName, exact: true }).click();
+    await v.page.getByRole('region', { name: 'Review' }).getByRole('button', { name: 'Approve count' }).click();
+    await expect(setupStatus(v.page)).toHaveText('Approve count: done.');
+    await v.page.getByRole('link', { name: 'Open final report' }).click();
+    await expect(v.page.getByRole('heading', { name: `Final report: ${countName}` })).toBeVisible();
+    const [download] = await Promise.all([v.page.waitForEvent('download'),
+      v.page.getByRole('button', { name: 'Download CSV' }).click()]);
+    expect(download.suggestedFilename()).toBe(`Audit-${run}-final-report.csv`);
+    const csv = readFileSync(await download.path(), 'utf8');
+    expect(csv).toContain(`Final report,${countName}`);
+    expect(csv).toContain(`Gloves ${run},Aisle 1,10,10,0,,${counterA}`);
+    expect(csv).toContain(`Tape ${run},Aisle 2,12,12,0,,${counterA}`);
+    expect(csv).toMatch(new RegExp(`approve,${reviewer},Submitted,Approved`));
+
+    // The Coordinator sees the approved count and its report.
+    await c.goto('/#/counts');
+    await c.getByRole('link', { name: countName, exact: true }).click();
+    await expect(c.getByText('Status: Approved')).toBeVisible();
+    await c.getByRole('link', { name: 'Open final report' }).click();
+    await expect(c.getByRole('button', { name: 'Download CSV' })).toBeVisible();
+  } finally {
+    for (const { context } of people) await context.close();
+  }
+});
