@@ -18,6 +18,11 @@ const unsendable: Record<CommandKind, readonly string[]> = {
 };
 
 export const isSettled = (kind: CommandKind, disposition: string) => settled[kind].includes(disposition);
+// H5-02 (D-06, approved slice plan, slice 2): a new Record Count waits for every recording whose outcome may still
+// change. A known expiry no longer can: the server's 410 came after its own receipt lookup, and an expired
+// command never executes. The expired entry stays kept, labelled and unsendable; a fresh, explicit
+// recording is a new command under a new operation ID against the current revision.
+export const blocksNewRecord = (disposition: string) => !isSettled('record', disposition) && disposition !== 'expired-unconfirmed';
 export const isReplaceableResolution = (disposition: string) => replaceable.includes(disposition);
 export const maySend = (kind: CommandKind, disposition: string) =>
   !unsendable[kind].includes(disposition) && !disposition.startsWith('expired');

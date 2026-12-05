@@ -5,7 +5,7 @@ import { enqueueRecord, listRecords, markRecord, publishWithClaim, cachedCount, 
   type ResolutionEntry } from './checkpoint';
 import { lockWork, requireLease } from './lease';
 import { preview } from './preview';
-import { absentReceipt, isSettled, maySend, refusedSend } from './outcome-state';
+import { absentReceipt, blocksNewRecord, isSettled, maySend, refusedSend } from './outcome-state';
 import { sentReason } from './draft-state';
 import { withSelection } from './selection';
 
@@ -227,7 +227,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     {latest?.conflict && <p role="status" aria-label="Conflict status">Official quantity contested · conflict version {latest.conflict.version}
       <button type="button" disabled={busy} onClick={()=>void perform(()=>inspect(latest.conflict!.id))}>Inspect conflict</button></p>}
     <button type="button" disabled={busy||blocked||!writable||stale||!grant||quantity===null||quantity>2147483647||
-      entries.some(entry=>!isSettled('record',entry.disposition))||
+      entries.some(entry=>blocksNewRecord(entry.disposition))||
       Boolean(latest && latest.revision>item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(async()=>{await refresh();})}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>
