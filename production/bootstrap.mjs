@@ -1,14 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { database, httpsUrl, transaction } from './config.mjs';
+import { upsertCatalog } from './catalog.mjs';
 import { issueDeviceCode, revokeDevice } from './devices.mjs';
 import { createInvite } from './invites.mjs';
 
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
   value.length <= max && !/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value);
-const integer = (value, min) => Number.isInteger(value) && value >= min && value <= 2147483647;
-const catalogFields = ['id', 'name', 'shelf', 'packSize', 'onHand'];
-
 async function catalog(db, tenant, filename) {
   let items;
   try {
@@ -16,25 +14,7 @@ async function catalog(db, tenant, filename) {
   } catch {
     throw new Error('Catalog input must be readable JSON');
   }
-  if (!Array.isArray(items) || !items.length) throw new Error('Expected a nonempty catalog array');
-  const ids = new Set();
-  for (const [index, item] of items.entries()) {
-    if (!item || Object.keys(item).length !== catalogFields.length || !catalogFields.every(key => Object.hasOwn(item, key)) ||
-        typeof item.id !== 'string' || !slug.test(item.id) || ids.has(item.id) ||
-        !text(item.name, 120) || !text(item.shelf, 120) || !integer(item.packSize, 1) || !integer(item.onHand, 0)) {
-      throw new Error(`Invalid or duplicate catalog row ${index + 1}`);
-    }
-    ids.add(item.id);
-  }
-  // Acquire conflicting catalog row locks in a consistent order across imports.
-  items.sort((a, b) => a.id.localeCompare(b.id));
-  for (const { id, name, shelf, packSize, onHand } of items) {
-    const result = await db.query(`INSERT INTO catalog_item (id, tenant_id, name, shelf, pack_size, on_hand)
-      VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO UPDATE
-      SET name=EXCLUDED.name, shelf=EXCLUDED.shelf, pack_size=EXCLUDED.pack_size, on_hand=EXCLUDED.on_hand
-      WHERE catalog_item.tenant_id=EXCLUDED.tenant_id`, [id, tenant, name.trim(), shelf.trim(), packSize, onHand]);
-    if (result.rowCount !== 1) throw new Error('Catalog identifier is already owned outside this tenant');
-  }
+  await upsertCatalog(db, tenant, items);
 }
 
 async function account(db, tenant, user, issuer, subject) {

@@ -60,7 +60,7 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
         coalesce(a.enabled, true) AS enabled
       FROM production_invite i LEFT JOIN production_account a ON a.tenant_id=i.tenant_id AND a.user_id=i.user_id
       WHERE i.tenant_id=$1 AND i.withdrawn_at IS NULL ORDER BY i.invited_at`, [principal.tenantId]);
-    page(res, status, `<p><a href="/">Back to SpectoV</a> · <a href="/admin/devices">Devices</a></p><h1>People</h1>
+    page(res, status, `<p><a href="/">Back to SpectoV</a> · <a href="/admin/catalog">Catalog</a> · <a href="/admin/devices">Devices</a></p><h1>People</h1>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
       <p>Invite someone by the email of their Google account. They join the first time they sign in with it.
       Use their user ID when you assign lines or delegate a Reviewer or conflict resolver.</p>

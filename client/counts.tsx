@@ -180,7 +180,7 @@ export function CountsApp() {
   const current = route(hash);
   return <div className="protected-editor"><main>
     <nav aria-label="Counts"><a href="#/counts">My Counts</a>{home.coordinator && <> · <a href="#/setup">Set up a count</a>
-      {' · '}<a href="/admin/invites">People</a> · <a href="/admin/devices">Devices</a></>}</nav>
+      {' · '}<a href="/admin/invites">People</a> · <a href="/admin/catalog">Catalog</a> · <a href="/admin/devices">Devices</a></>}</nav>
     <p role="status" aria-label="Setup status">{message}</p>
     {pending && <section aria-label="Unconfirmed command">
       <p>{pending.label} has not been confirmed.</p>

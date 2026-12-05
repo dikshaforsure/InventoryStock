@@ -142,6 +142,37 @@ try {
     assert.equal((await api(session, '/admin/devices', { method: 'POST', headers: { origin },
       form: { action: 'issue', label: 'Bad Name' } })).status, 400);
   });
+  await check('catalog: a Coordinator adds and updates items in-app, and only a Coordinator can', async () => {
+    const lines = `id, name, shelf, pack size, on hand\ncrates-${run}, Crates, Bay 9, 4, 8\n\nlids-${run}, Lids, Bay 9, 10, 30`;
+    const counterSession = (await signIn(`sub-counter-${run}`)).session;
+    assert.equal((await api(counterSession, '/admin/catalog')).status, 403);
+    assert.equal((await api(counterSession, '/admin/catalog', { method: 'POST', headers: { origin }, form: { lines } })).status, 403);
+    assert.equal((await api(session, '/admin/catalog', { method: 'POST', headers: { origin: 'https://evil.test' },
+      form: { lines } })).status, 403);
+    const saved = await api(session, '/admin/catalog', { method: 'POST', headers: { origin }, form: { lines } });
+    assert.equal(saved.status, 200, saved.body);
+    assert.match(saved.body, /Saved 2 items/);
+    const listed = () => api(session, '/api/setup').then(res => res.json().catalog.filter(item => item.id.endsWith(run) && !item.id.startsWith('item-')));
+    assert.deepEqual((await listed()).map(item => [item.id, item.onHand]), [[`crates-${run}`, 8], [`lids-${run}`, 30]]);
+    const updated = await api(session, '/admin/catalog', { method: 'POST', headers: { origin },
+      form: { lines: `crates-${run}, Crates, Bay 9, 4, 12` } });
+    assert.equal(updated.status, 200, updated.body);
+    assert.equal((await listed()).find(item => item.id === `crates-${run}`).onHand, 12);
+    for (const bad of [`crates-${run}, Crates, Bay 9, 0, 1`, `Bad ID, X, Y, 1, 1`, 'only, three, values', '']) {
+      assert.equal((await api(session, '/admin/catalog', { method: 'POST', headers: { origin }, form: { lines: bad } })).status,
+        400, bad);
+    }
+    // An item ID owned by another tenant is refused, and the whole batch is rolled back.
+    const foreignFile = join(dir, `foreign-${run}.json`);
+    writeFileSync(foreignFile, JSON.stringify([{ id: `foreign-${run}`, name: 'Other', shelf: 'X', packSize: 1, onHand: 1 }]));
+    assert.equal((await admin('tenant', `other-${run}`)).code, 0);
+    assert.equal((await admin('catalog', `other-${run}`, foreignFile)).code, 0);
+    const clash = await api(session, '/admin/catalog', { method: 'POST', headers: { origin },
+      form: { lines: `fresh-${run}, Fresh, Bay 1, 1, 1\nforeign-${run}, Mine, Y, 1, 1` } });
+    assert.equal(clash.status, 400);
+    assert.match(clash.body, /already used elsewhere/);
+    assert.ok(!(await listed()).some(item => item.id === `fresh-${run}` || item.id === `foreign-${run}`));
+  });
   await check('invites: the first Coordinator joins by verified email and invites a counter in-app', async () => {
     const boss = `boss-${run}@example.test`;
     assert.equal((await admin('invite', 'pilot', boss, `boss-${run}`, 'coordinator')).code, 0);
