@@ -400,25 +400,66 @@ function Editor({ item, entry, token, empty, onRevision }: {
     const timer = window.setInterval(go, 30000);
     return () => { removeEventListener('online', go); clearInterval(timer); };
   }, [hosted, writable, local, status, remoteStatus, operating, syncing, head]);
-  const opened = useRef(false);
+  // Live sync between the account's devices (hosted). While this line is open, every few seconds and on focus,
+  // reconnecting or returning to the tab: (1) the official row is re-read, so a count recorded on another device
+  // shows here at once (a draft begun before it then needs the accepted D-02 choice); (2) the latest draft another
+  // device synced for this line opens here, unless this device has input not yet saved, or saved work of the
+  // current revision still on its way to the server (that one syncs next, and the newest synced draft wins).
+  const adoptedKey = 'spectov-line-adopted:' + key;
+  const latestItem = useRef(item);
+  latestItem.current = item;
+  const operatingRef = useRef(operating);
+  operatingRef.current = operating;
+  const openRef = useRef(openDraft);
+  openRef.current = openDraft;
+  const refreshRef = useRef(refreshItem);
+  refreshRef.current = refreshItem;
   useEffect(() => {
-    if (!hosted || opened.current || !writable || !token || !navigator.onLine) return;
-    opened.current = true;
-    void serverEntries(true).then(async entries => {
-      const entry = entries?.find(candidate => candidate.key === 'line:' + item.id);
-      const state = entry?.state as { source?: unknown; generation?: unknown } | undefined;
-      if (!entry || entry.device === deviceName() || typeof state?.source !== 'string' || !Number.isInteger(state.generation)) return;
-      const mine = viewRef.current.head;
-      // Work saved here and not yet synced stays: it syncs next, and the newest synced draft wins on the account.
-      if (mine && localStorage.getItem(syncedKey) !== mine.source + ':' + mine.generation) return;
-      if (mine && mine.source === state.source && mine.generation >= (state.generation as number)) return;
-      if (isUnsaved(input.current)) return;
-      if (await openDraft({ source: state.source, generation: state.generation as number }, false)) {
-        setRecoveryStatus(`Opened your latest draft from ${entry.device}, synced ${when(entry.syncedAt)}.`);
-      }
-    });
+    if (!hosted || !writable || !token) return;
+    let busy = false;
+    let live = true;
+    const tick = async () => {
+      if (busy || !live || !navigator.onLine || document.visibilityState !== 'visible' || operatingRef.current) return;
+      busy = true;
+      try {
+        const before = latestItem.current.revision;
+        await refreshRef.current().catch(() => undefined);
+        if (latestItem.current.revision !== before) return; // re-render first; adopt on the next tick
+        const entries = await serverEntries(true);
+        const entry = entries?.find(candidate => candidate.key === 'line:' + item.id);
+        const state = entry?.state as { source?: unknown; generation?: unknown } | undefined;
+        if (!entry || entry.device === deviceName() || typeof state?.source !== 'string' || !Number.isInteger(state.generation)) return;
+        const remote = state.source + ':' + state.generation;
+        if (localStorage.getItem(adoptedKey) === remote || isUnsaved(input.current) || operatingRef.current) return;
+        const mine = viewRef.current.head;
+        if (mine && mine.source === state.source && mine.generation >= (state.generation as number)) return;
+        if (mine && mine.itemVersion === latestItem.current.revision &&
+            localStorage.getItem(syncedKey) !== mine.source + ':' + mine.generation) return;
+        // Only a draft of the row's current revision opens here; an older one was overtaken by a recording.
+        const checkpoint: { itemVersion?: number } | null = await fetch(`/api/checkpoints/${state.source}/${state.generation}`,
+          { cache: 'no-store' }).then(response => response.ok ? response.json() : null, () => null);
+        if (!checkpoint || checkpoint.itemVersion !== latestItem.current.revision) {
+          localStorage.setItem(adoptedKey, remote);
+          return;
+        }
+        if (await openRef.current({ source: state.source, generation: state.generation as number }, false)) {
+          localStorage.setItem(adoptedKey, remote);
+          setRecoveryStatus(`Updated with your latest draft from ${entry.device}, synced ${when(entry.syncedAt)}.`);
+        }
+      } finally { busy = false; }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 4000);
+    const wake = () => void tick();
+    addEventListener('online', wake);
+    addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      live = false; clearInterval(timer); removeEventListener('online', wake); removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hosted, writable, token]);
+  }, [hosted, writable, token, item.id]);
 
   useEffect(() => {
     let live = true;
@@ -446,6 +487,9 @@ function Editor({ item, entry, token, empty, onRevision }: {
     const refreshed: Item = await receiveJson(withSelection('/api/item'));
     if (refreshed.id !== item.id || refreshed.scope !== item.scope || refreshed.lease.issued !== item.lease.issued) return;
     await validateRecovery(refreshed);
+    const shown = latestItem.current;
+    if (refreshed.revision === shown.revision && refreshed.official_quantity === shown.official_quantity &&
+        JSON.stringify(refreshed.count ?? null) === JSON.stringify(shown.count ?? null)) return;
     onRevision(refreshed);
   }
 
