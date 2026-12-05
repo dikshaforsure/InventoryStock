@@ -190,3 +190,11 @@ for (const [name, options] of Object.entries({
     assert.equal(calls, options.claims.email_verified ? 1 : 0);
   });
 }
+
+test('the startup description shows the public client ID and never the secret', async () => {
+  const { describeClient } = await import('./oidc.mjs');
+  const line = describeClient('123-abc.apps.googleusercontent.com', 'GOCSPX-very-secret');
+  assert.match(line, /^OIDC client 123-abc\.apps\.googleusercontent\.com; secret 18 characters, sha256 starts [0-9a-f]{8}$/);
+  assert.doesNotMatch(line, /very-secret/);
+  assert.match(describeClient('123 abc', 's'), /client 123 abc \(contains spaces or unusual characters\)/);
+});

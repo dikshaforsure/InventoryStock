@@ -1,14 +1,26 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as oidc from 'openid-client';
 import { httpsUrl, required, secret } from './config.mjs';
 
 const attemptLifetimeMs = 5 * 60 * 1000;
 
+// A safe description of the configured client, logged at start so an operator can compare it with the
+// provider's console: the client ID is public (it appears in every sign-in URL); the secret is never logged,
+// only its length and a short hash the operator can compute from their own copy.
+export function describeClient(clientId, clientSecret) {
+  const odd = value => /[^!-~]/.test(value) ? ' (contains spaces or unusual characters)' : '';
+  const hash = createHash('sha256').update(clientSecret).digest('hex').slice(0, 8);
+  return `OIDC client ${clientId}${odd(clientId)}; secret ${clientSecret.length} characters, sha256 starts ${hash}${odd(clientSecret)}`;
+}
+
 export async function productionOidc(pool, claimInvite) {
+  const clientId = required('OIDC_CLIENT_ID');
+  const clientSecret = await secret('OIDC_CLIENT_SECRET');
+  console.log(describeClient(clientId, clientSecret));
   return createLogin({
     issuer: required('OIDC_ISSUER'),
-    clientId: required('OIDC_CLIENT_ID'),
-    clientSecret: await secret('OIDC_CLIENT_SECRET'),
+    clientId,
+    clientSecret,
     redirectUri: required('OIDC_REDIRECT_URI'),
     pool,
     claimInvite,
