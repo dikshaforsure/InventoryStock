@@ -10,6 +10,8 @@ import { sentReason } from './draft-state';
 import { withSelection } from './selection';
 
 type Props = {
+  // Hosted server: queued recordings send by themselves when online (owner decision, December 5, 2026).
+  auto?:boolean;
   item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number;lease:{issued:number}};
   storageKey:string;draft:Draft;view:CheckpointView;token?:string;writable:boolean;
   // The visible draft was saved against an earlier revision and has not been reviewed.
@@ -32,7 +34,7 @@ type Observation = {id:string;actor:string;recordedAt:string;
 type Conflict = {id:string;version:number;itemId:string;revision:number;quantity:number|null;resolved:boolean;
   observations:Observation[];decisions:{version:number;selected:string;quantity:number}[];canResolve:boolean;grant?:RecordGrant};
 
-export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,inputEpoch,onQueued,blocked,onBusy,parent,onConfirmed,onChanged}:Props) {
+export function Recording({item,storageKey,draft,view,token,writable,stale,headers,read,inputEpoch,onQueued,blocked,onBusy,parent,onConfirmed,onChanged,auto=false}:Props) {
   const [grant,setGrant]=useState<RecordGrant>();
   const [entries,setEntries]=useState<Awaited<ReturnType<typeof listRecords>>>([]);
   const [resolutions,setResolutions]=useState<ResolutionEntry[]>([]);
@@ -62,6 +64,33 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     catch {setMessage('Could not confirm the operation. Check its outcome before retrying.');}
     finally {active.current=false;setBusy(false);onBusy(false);}
   }
+  // Automatic delivery: a never-sent recording is sent. One whose outcome is unknown is first looked up (a read);
+  // with no receipt it is sent again under the same operation ID, the accepted identical retry, which the
+  // server's receipts keep to a single effect and which an expired command never passes. Each step runs at most
+  // once until the next reconnection or retry tick, with the same checks as the buttons; a settled or
+  // unsendable command is never sent.
+  const tried=useRef(new Set<string>());
+  const looked=useRef(new Set<string>());
+  const autoSend=useRef<()=>void>(()=>{});
+  autoSend.current=()=>{
+    if(!auto || !navigator.onLine || active.current || blocked || !writable || !token)return;
+    for(const entry of entries){
+      const id=entry.command.operationId;
+      if(!maySend('record',entry.disposition) || tried.current.has(id))continue;
+      if(entry.disposition==='queued'){tried.current.add(id);void perform(()=>deliver(entry.command,false));return;}
+      if(entry.disposition!=='unknown')continue;
+      if(!looked.current.has(id)){looked.current.add(id);void perform(()=>deliver(entry.command,true));return;}
+      tried.current.add(id);void perform(()=>deliver(entry.command,false));return;
+    }
+  };
+  useEffect(()=>{autoSend.current();},[auto,entries,writable,blocked,token]);
+  useEffect(()=>{
+    if(!auto)return;
+    const again=()=>{tried.current.clear();looked.current.clear();autoSend.current();};
+    addEventListener('online',again);
+    const timer=setInterval(again,20000);
+    return ()=>{removeEventListener('online',again);clearInterval(timer);};
+  },[auto]);
   const quantity=preview(draft.mode,draft.cartons,draft.loose,item.frozen_pack_size);
   async function queue(){
     if(!token || !writable || stale || !grant || quantity===null || quantity>2147483647)return;

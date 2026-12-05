@@ -13,7 +13,7 @@ import { registerWorkspace } from './workspace.mjs';
 import { registerPeople } from './people.mjs';
 import { inviteClaimer, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
-import { loginAttempts, readCookie, sessions } from './session.mjs';
+import { loginAttempts, sessions } from './session.mjs';
 
 const loopback = '127.0.0.1';
 const origin = httpsUrl(required('PUBLIC_ORIGIN'), 'PUBLIC_ORIGIN');
@@ -131,9 +131,8 @@ upstream.get(['/', '/index.html'], async (req, res, next) => {
   noStore(res).redirect(303, '/login');
 });
 
-// Device policy (owner decision 2026-12-05). A device enrolled for this tenant is qualified for protected
-// offline work under the existing 24-hour lease and recovery rules. Every other signed-in browser is
-// online-only: it works while connected, locks when it is not, and is refused protected recovery.
+// Device enrollment (replaced by the owner's second December 5, 2026 decision: every device is qualified).
+// The enrollment routes below still answer existing links; the cookie they set is no longer read.
 const deviceCookie = '__Host-spectov-device';
 const digest = value => createHash('sha256').update(value).digest('hex');
 // Text typed into an admin form but not yet submitted survives leaving the page: it is kept in this tab
@@ -188,9 +187,9 @@ thead th{font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:#6
 [role=status]{padding:.7rem .9rem;background:#e8f5ec;border-left:4px solid #1f6b4a;border-radius:.4rem}[role=note]{padding:.6rem .9rem;background:#eef3f8;border-radius:.4rem}
 @media (max-width:760px){.layout{grid-template-columns:1fr}.sidebar{display:flex;flex-wrap:wrap;border-right:0;border-bottom:1px solid #dbe5dd}.sidebar .group{display:none}}`;
 const sections = [['dashboard', '/#/counts', 'Dashboard'], ['setup', '/#/setup', 'Set up a count'], ['reports', '/#/reports', 'Reports'],
-  ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog'], ['devices', '/admin/devices', 'Offline devices']];
+  ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
 const sidebar = active => `<aside class="sidebar"><nav aria-label="Sections">${sections.map(([id, href, label], index) =>
-  `${index === 0 ? '<div class="group">Work</div>' : index === 3 ? '<div class="group">Manage</div>' : index === 5 ? '<div class="group">Settings</div>' : ''}<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav></aside>`;
+  `${index === 0 ? '<div class="group">Work</div>' : index === 3 ? '<div class="group">Manage</div>' : ''}<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav></aside>`;
 const footer = '<footer>SpectoV stock counts · Your work saves on this device and follows you to your other devices automatically.</footer>';
 const page = (res, status, body, active) => noStore(res).status(status).type('html')
   .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>SpectoV</title><style>${pageStyle}</style>
@@ -232,22 +231,10 @@ upstream.post('/device/enroll', express.urlencoded({ extended: false, limit: '1k
     page(res, 503, '<p>Enrollment is unavailable. Try again.</p>');
   }
 });
-upstream.use('/api', async (req, _res, next) => {
-  req.spectovQualified = false;
-  const principal = session.read(req);
-  const key = readCookie(req, deviceCookie);
-  if (principal && key) {
-    try {
-      const { rowCount } = await pool.query(`SELECT 1 FROM production_device WHERE device_hash=$1 AND tenant_id=$2
-        AND revoked_at IS NULL`, [digest(key), principal.tenantId]);
-      req.spectovQualified = rowCount === 1;
-    } catch (error) {
-      return next(error);
-    }
-  }
-  next();
-});
-const qualified = req => req.spectovQualified === true ? true : 'online';
+// Owner decision, December 5, 2026 (second, replacing the Laptop A / Tablet B policy): every signed-in device
+// gets the same 24-hour offline lease, with the unchanged lease, revocation, recovery and conflict rules. No
+// device needs enrolling. The enrollment routes stay only so existing links answer; they no longer change anything.
+const qualified = () => true;
 const app = createApp(pool, session.read, qualified, session.read);
 app.set('trust proxy', trust);
 upstream.use(app);
