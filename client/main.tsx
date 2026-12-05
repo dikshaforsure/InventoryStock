@@ -421,8 +421,13 @@ function Editor({ item, entry, token, empty, onRevision }: {
   openRef.current = openDraft;
   const refreshRef = useRef(refreshItem);
   refreshRef.current = refreshItem;
+  const showRef = useRef(showDraft);
+  showRef.current = showDraft;
+  // December 6, 2026: a tab that only views this line (another tab on this device is editing it) follows the
+  // newest draft synced from any device, for display only: it saves nothing and claims nothing.
+  const viewedRemote = useRef('');
   useEffect(() => {
-    if (!hosted || !writable || !token) return;
+    if (!hosted || !token) return;
     let busy = false;
     let live = true;
     const tick = async () => {
@@ -435,6 +440,18 @@ function Editor({ item, entry, token, empty, onRevision }: {
         const entries = await serverEntries(true);
         const entry = entries?.find(candidate => candidate.key === 'line:' + item.id);
         const state = entry?.state as { source?: unknown; generation?: unknown } | undefined;
+        if (!writable) {
+          if (!entry || typeof state?.source !== 'string' || !Number.isInteger(state.generation)) return;
+          const remote = state.source + ':' + state.generation;
+          if (viewedRemote.current === remote || isUnsaved(input.current)) return;
+          const shown: Checkpoint | null = await fetch(`/api/checkpoints/${state.source}/${state.generation}`,
+            { cache: 'no-store' }).then(response => response.ok ? response.json() : null, () => null);
+          if (!live || !shown || shown.itemId !== item.id || shown.itemVersion !== latestItem.current.revision) return;
+          viewedRemote.current = remote;
+          showRef.current(shown, false);
+          setRecoveryStatus(`Showing your latest draft from ${entry.device === deviceName() ? 'this device' : entry.device}, synced ${when(entry.syncedAt)}.`);
+          return;
+        }
         if (!entry || entry.device === deviceName() || typeof state?.source !== 'string' || !Number.isInteger(state.generation)) return;
         const remote = state.source + ':' + state.generation;
         if (localStorage.getItem(adoptedKey) === remote || isUnsaved(input.current) || operatingRef.current) return;
@@ -900,7 +917,8 @@ function Editor({ item, entry, token, empty, onRevision }: {
             void (next.head ? isRecoverable(key, item, next.head) : Promise.resolve(false)).catch(() => false)
               .then(reachable => acknowledgeSaved(epoch, reachable, next.head?.itemVersion ?? item.revision));
           }}/>
-        {!writable && <p role="status">This draft is read-only in this tab.</p>}
+        {!writable && <p role="status">{hosted ? 'View only: this line is open for editing in another tab or window on this device. ' +
+          'It shows your latest synced draft. Close the other tab, or press Take ownership to edit here.' : 'This draft is read-only in this tab.'}</p>}
         {!writable && token && (
           <div>
             <button type="button" disabled={operating || unsaved}

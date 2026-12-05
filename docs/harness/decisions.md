@@ -341,3 +341,7 @@ The owner asked for clearer screens for new users, an original look and a workin
 2. **Plain wording.** Each page has a title and a one-line explanation under it; dashboards open with a short "How it works" guide that can be closed (remembered per device). The count page uses numbered sections: "1 Choose who counts each line", "2 Choose who checks the count"; change history is folded away.
 3. **Colours "Kraft & Pine"**, replacing the Flipkart-like blue and yellow: pine-ink header `#1C3A33`, pine actions `#2F6B5A`, kraft-paper page `#F4EFE6`, marigold highlights `#E9A23B`, clay main action `#B5502C`. The app icon uses the same colours.
 4. **Phones (640 px and narrower).** Tables become one card per row, each value labelled with its column; the header links share the width so all fit.
+
+## Production pilot: view-only tabs follow the synced draft (December 6, 2026)
+
+The owner reported a phone tab that opened a line read-only and never showed the values typed on the laptop. Cause: the accepted rule keeps one editing tab per line on each device (another tab on the phone held the line), and the hosted live sync ran only in that editing tab. Now, on the hosted server only, a view-only tab also refreshes every few seconds and shows the newest draft synced from any device, for display only (it saves and claims nothing). Its notice says in plain words why it is view only and how to edit here (close the other tab, or Take ownership). The one-editor-per-device rule is unchanged.
