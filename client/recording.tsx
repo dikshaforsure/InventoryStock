@@ -5,12 +5,12 @@ import { enqueueRecord, listRecords, markRecord, publishWithClaim, cachedCount, 
   type ResolutionEntry } from './checkpoint';
 import { lockWork, requireLease } from './lease';
 import { preview } from './preview';
-import { absentReceipt, isSettled, maySend, refusedSend } from './outcome-state';
+import { absentReceipt, blocksNewRecord, isSettled, maySend, refusedSend } from './outcome-state';
 import { sentReason } from './draft-state';
 import { withSelection } from './selection';
 
 type Props = {
-  item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number};
+  item:{id:string;revision:number;stocktake:string;scope:string;frozen_pack_size:number;lease:{issued:number}};
   storageKey:string;draft:Draft;view:CheckpointView;token?:string;writable:boolean;
   // The visible draft was saved against an earlier revision and has not been reviewed.
   stale:boolean;
@@ -132,13 +132,17 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
   }
   async function refresh(){
     const old=await cachedCount(countKey);
+    // H5-02 Q2: a cached view is continued only within the sign-in that wrote it. After reauthentication
+    // it is replaced from a snapshot before use, so nothing cached under an earlier session is carried over.
+    const session=item.lease.issued;
+    const base=old?.session===session?old:undefined;
     const path='/api/counts/'+encodeURIComponent(item.stocktake)+'/changes';
-    let batch=await read(path+(old?'?after='+old.cursor+'&visibility='+old.visibility:''));
-    if(!batch.snapshot && (!old || batch.after!==old.cursor || batch.rows.length!==batch.cursor-old.cursor ||
-      batch.rows.some((entry:{cursor:number},i:number)=>entry.cursor!==old.cursor+i+1))) batch=await read(path);
-    const rows=new Map((batch.snapshot?[]:old?.rows??[]).map(row=>[row.itemId,row] as const));
+    let batch=await read(path+(base?'?after='+base.cursor+'&visibility='+base.visibility:''));
+    if(!batch.snapshot && (!base || batch.after!==base.cursor || batch.rows.length!==batch.cursor-base.cursor ||
+      batch.rows.some((entry:{cursor:number},i:number)=>entry.cursor!==base.cursor+i+1))) batch=await read(path);
+    const rows=new Map((batch.snapshot?[]:base?.rows??[]).map(row=>[row.itemId,row] as const));
     for(const entry of batch.rows){const row=batch.snapshot?entry:entry.state;rows.set(row.itemId,row);}
-    const next={cursor:batch.cursor,visibility:batch.visibility,rows:[...rows.values()]};
+    const next={cursor:batch.cursor,visibility:batch.visibility,rows:[...rows.values()],session};
     await applyCount(countKey,old,next);setShared(next);
     return next;
   }
@@ -227,7 +231,7 @@ export function Recording({item,storageKey,draft,view,token,writable,stale,heade
     {latest?.conflict && <p role="status" aria-label="Conflict status">Official quantity contested · conflict version {latest.conflict.version}
       <button type="button" disabled={busy} onClick={()=>void perform(()=>inspect(latest.conflict!.id))}>Inspect conflict</button></p>}
     <button type="button" disabled={busy||blocked||!writable||stale||!grant||quantity===null||quantity>2147483647||
-      entries.some(entry=>!isSettled('record',entry.disposition))||
+      entries.some(entry=>blocksNewRecord(entry.disposition))||
       Boolean(latest && latest.revision>item.revision)} onClick={()=>void perform(queue)}>Record Count</button>
     <button type="button" disabled={busy} onClick={()=>void perform(async()=>{await refresh();})}>Refresh shared count</button>
     <ul>{entries.map(({command,disposition})=><li key={command.operationId}>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { readRecoveryCheckpoint, type Checkpoint } from './checkpoint';
+import { readRecoveryCheckpoint, readStaleDrafts, type Checkpoint } from './checkpoint';
 import { preview } from './preview';
 import { sheetLink } from './selection';
 
@@ -14,7 +14,8 @@ export type PausedState = {
 
 const statusName = { open: 'Open', submitted: 'Submitted', returned: 'Returned', approved: 'Approved' } as const;
 const fallback: Record<PausedState['status'], string> = {
-  open: 'This count is closed for counting on this line, so your draft opens read-only.',
+  // H5-02 Q4: the line was retired while its count stays open.
+  open: 'This line is no longer open for counting, so your draft opens read-only.',
   submitted: 'The count is submitted, so your draft opens read-only and stays outside the submission.',
   returned: 'Your access to count this line could not be confirmed, so your draft opens read-only.',
   approved: 'The count is approved and cannot be edited or reopened. Your draft is kept separately and cannot change it.',
@@ -25,8 +26,14 @@ export function Paused({ state }: { state: PausedState }) {
   const [unreadable, setUnreadable] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    readRecoveryCheckpoint(JSON.stringify([state.scope, state.itemId]), { id: state.itemId, revision: state.itemRevision })
-      .then(view => setDraft(view.head ?? null), () => { setUnreadable(true); setDraft(null); });
+    const key = JSON.stringify([state.scope, state.itemId]);
+    const item = { id: state.itemId, revision: state.itemRevision };
+    // H5-02 slice 3: a draft saved before the row changed is still this user's draft. Show the latest one,
+    // with the revision it was drafted against, rather than saying the device holds none.
+    readRecoveryCheckpoint(key, item)
+      .then(async view => view.head ?? (await readStaleDrafts(key, item))
+        .sort((a, b) => b.itemVersion - a.itemVersion || b.generation - a.generation)[0] ?? null)
+      .then(setDraft, () => { setUnreadable(true); setDraft(null); });
   }, [state]);
   // Focus cannot return to an editor field that is closed, so it starts at the draft and the reason is shown.
   useEffect(() => { if (draft !== undefined) heading.current?.focus(); }, [draft]);
