@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { listResolutions, markResolution, stageResolution, type RecordGrant, type ResolutionEntry } from './checkpoint';
 import { lockWork, requireLease } from './lease';
 import { absentReceipt, isSettled, maySend, refusedSend } from './outcome-state';
+import { ArrivalNote, autoResume, useWorkspace } from './workspace';
 
 // N-g: conflict inspection and resolution for a delegated Reviewer who counts nothing.
 // Every resolution is still authorized by the server at commit: delegation, tenant and count,
@@ -24,6 +25,12 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const key = JSON.stringify([state.scope, 'review']);
+  // Production pilot: the conflict being inspected follows the user to their other devices automatically.
+  const workspace = useWorkspace({ scope: state.scope, key: 'review', route: '/', state: { conflictId: conflict?.id ?? '' },
+    label: `Reviewing the conflict for ${state.conflicts.find(entry => entry.id === conflict?.id)?.item ?? 'a line'}`,
+    restore: value => { if (value.conflictId) void perform(() => inspect(String(value.conflictId))); },
+    empty: value => !value.conflictId });
+  useEffect(() => { void autoResume(state.scope, true, () => undefined); }, [state.scope]);
 
   useEffect(() => {
     let live = true;
@@ -147,6 +154,8 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
   return (
     <main>
       <h1>Conflict review</h1>
+      <ArrivalNote />
+      {workspace.panel}
       <p>Delegated counts: {state.counts.join(', ')}</p>
       <section aria-labelledby="open-conflicts">
         <h2 id="open-conflicts">Open conflicts</h2>

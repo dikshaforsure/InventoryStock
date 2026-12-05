@@ -9,6 +9,7 @@ import { admit } from '../dist/server/sessions.js';
 import { database, httpsUrl, required, secret } from './config.mjs';
 import { registerCatalogPage } from './catalog.mjs';
 import { registerDevicePage } from './devices.mjs';
+import { registerWorkspace } from './workspace.mjs';
 import { inviteClaimer, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { loginAttempts, readCookie, sessions } from './session.mjs';
@@ -69,7 +70,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='014-production-invites.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='015-production-workspace.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.
@@ -178,6 +179,7 @@ const liveSession = async req => {
 registerInvitePage(upstream, { pool, origin, liveSession, page });
 registerDevicePage(upstream, { pool, origin, liveSession, page });
 registerCatalogPage(upstream, { pool, origin, liveSession, page });
+registerWorkspace(upstream, { pool, origin, liveSession });
 
 upstream.get('/device/enroll', (req, res) => {
   const code = typeof req.query.code === 'string' && /^[A-Za-z0-9_-]{24}$/.test(req.query.code) ? req.query.code : '';

@@ -33,3 +33,8 @@ main[role=alert] { padding: 1.25rem; border: 1px solid #e0b3a8; border-radius: 0
 [role=status] { color: #24563e; }
 fieldset { border: 1px solid #b8c9bc; border-radius: 0.5rem; margin: 1rem 0; }
 main[role=alert] ~ p { width: min(100% - 2rem, 52rem); margin: -2rem auto 0; }
+.arrival { padding: 0.75rem 1rem; border-left: 4px solid #1f6b4a; background: #e6f2ea; border-radius: 0.4rem; font-weight: 600; }
+.workspace [role=note] { color: #24563e; font-weight: 600; }
+.workspace [role=status] { font-size: 0.85rem; color: #4a5f52; }
+.workspace [role=alert] { padding: 0.75rem; border: 1px solid #e0b3a8; background: #fff6f3; border-radius: 0.5rem; }
+.resume { margin: 0.75rem 0; padding: 0.75rem 1rem; background: #f6faf7; border: 1px solid #b8c9bc; border-radius: 0.5rem; }

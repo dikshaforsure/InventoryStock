@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
 import { adoptScope, SignOutButton } from './session';
+import { ArrivalNote, autoResume, finishWorkspace, SyncedDrafts, useWorkspace, type WorkspaceEntry } from './workspace';
 
 // H4 My Counts and Setup. Setup commands need connectivity. A command whose reply was lost stays
 // recorded on this device under its original ID until its outcome is known, and no other setup
@@ -21,6 +22,18 @@ type Route = { view: 'home' } | { view: 'setup' } | { view: 'assign'; countId: s
   | { view: 'report'; countId: string };
 
 export const isCountsRoute = (hash: string) => /^#\/(counts|setup)(\/|$)/.test(hash);
+// Production pilot: what each screen is called when another device resumes it.
+const screenLabel: Record<Route['view'], string> = { home: 'Viewing My Counts', setup: 'Setting up a count',
+  assign: 'Assigning lines and delegations', sheet: 'Working on a count sheet', report: 'Reading a final report' };
+// A resumed count-sheet entry also carries the sheet's view (filter, sort, line), kept in the sheet's own storage.
+function takeSheetView(scope: string, entry: WorkspaceEntry) {
+  if (!entry.key.startsWith('sheet:')) return;
+  const countId = entry.key.slice('sheet:'.length);
+  const { filter, sort, anchor } = entry.state as Partial<SheetContext>;
+  localStorage.setItem(contextKey(scope, countId), encodeContext({ ...defaults(countId),
+    ...(filter ? { filter } : {}), ...(sort ? { sort } : {}), anchor: typeof anchor === 'string' ? anchor : null }));
+}
+
 function route(hash: string): Route {
   const assign = /^#\/setup\/(.+)$/.exec(hash);
   if (assign) return { view: 'assign', countId: decodeURIComponent(assign[1]) };
@@ -96,6 +109,15 @@ export function CountsApp() {
       window.removeEventListener('pagehide', end); document.removeEventListener('freeze', end);
     };
   }, []);
+
+  // Production pilot: open on another device where this user left off, and track the screen itself.
+  useEffect(() => {
+    if (!home) return;
+    void autoResume(home.scope, route(location.hash).view === 'home', entry => takeSheetView(home.scope, entry));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [home?.scope]);
+  useWorkspace({ scope: home?.scope ?? '', key: 'screen', label: screenLabel[route(hash).view], route: '/' + (hash || '#/counts'),
+    state: { hash }, restore: () => undefined, empty: value => route(String(value.hash)).view === 'home' });
 
   async function refresh() {
     const { lease: _lease, ...next } = await readJson('/api/counts');
@@ -182,13 +204,14 @@ export function CountsApp() {
   return <div className="protected-editor"><main>
     <nav aria-label="Counts"><a href="#/counts">My Counts</a>{home.coordinator && <> · <a href="#/setup">Set up a count</a>
       {' · '}<a href="/admin/invites">People</a> · <a href="/admin/catalog">Catalog</a> · <a href="/admin/devices">Devices</a></>}</nav>
+    <ArrivalNote />
     <p role="status" aria-label="Setup status">{message}</p>
     {pending && <section aria-label="Unconfirmed command">
       <p>{pending.label} has not been confirmed.</p>
       <button disabled={busy} onClick={check}>Check outcome</button> <button disabled={busy} onClick={retry}>Retry with the same command</button>
     </section>}
     {current.view === 'home' && <MyCounts home={home} />}
-    {current.view === 'setup' && (home.coordinator ? <Setup busy={busy || Boolean(pending)} create={(name, items) => {
+    {current.view === 'setup' && (home.coordinator ? <Setup scope={home.scope} busy={busy || Boolean(pending)} create={(name, items) => {
       const countId = crypto.randomUUID();
       start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
     }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
@@ -196,9 +219,9 @@ export function CountsApp() {
     {/* One instance per count, so no state or pending load carries from one count to another. */}
     {current.view === 'sheet' && <Sheet key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
       act={(label, kind, details) => start(label, current.countId, `/api/counts/${encodeURIComponent(current.countId)}/${kind}`, details)} />}
-    {current.view === 'assign' && <Assign key={current.countId} countId={current.countId} busy={busy || Boolean(pending)} reloadKey={message}
+    {current.view === 'assign' && <Assign key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
       assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
-    {current.view === 'assign' && home.coordinator && <Delegations key={'delegations:' + current.countId} countId={current.countId}
+    {current.view === 'assign' && home.coordinator && <Delegations key={'delegations:' + current.countId} countId={current.countId} scope={home.scope}
       busy={busy || Boolean(pending)} reloadKey={message} change={(role, userId, enabled) => start(
         `${enabled ? 'Delegate' : 'Withdraw'} ${roleName[role].toLowerCase()} ${userId}`, current.countId,
         `/api/counts/${encodeURIComponent(current.countId)}/delegations`, { role, userId, enabled })} />}
@@ -208,6 +231,7 @@ export function CountsApp() {
 
 function MyCounts({ home }: { home: Home }) {
   return <section aria-labelledby="my-counts"><h1 id="my-counts">My Counts</h1>
+    <SyncedDrafts />
     {home.counts.length ? <table><thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Your role</th></tr></thead>
       <tbody>{home.counts.map(count => <tr key={count.countId}>
         <th scope="row"><a href={'#/counts/' + encodeURIComponent(count.countId)}>{count.name}</a>
@@ -219,31 +243,40 @@ function MyCounts({ home }: { home: Home }) {
   </section>;
 }
 
-function Setup({ busy, create }: { busy: boolean; create: (name: string, items: string[]) => void }) {
+function Setup({ scope, busy, create }: { scope: string; busy: boolean; create: (name: string, items: string[]) => void }) {
   const [catalog, setCatalog] = useState<CatalogEntry[]>();
   const [name, setName] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [failure, setFailure] = useState('');
+  const workspace = useWorkspace({ scope, key: 'setup', route: '/#/setup', state: { name, chosen },
+    label: `Setting up count "${name.trim() || 'untitled'}" with ${chosen.length} item${chosen.length === 1 ? '' : 's'} chosen`,
+    restore: value => { setName(String(value.name ?? '')); setChosen(Array.isArray(value.chosen) ? value.chosen.map(String) : []); },
+    empty: value => !value.name && !(value.chosen as string[]).length });
   useEffect(() => loadLatest<{ catalog: CatalogEntry[] }>('/api/setup', value => setCatalog(value.catalog), () => setFailure('The catalog is unavailable.')), []);
   if (failure) return <p role="alert">{failure}</p>;
   if (!catalog) return <p role="status">Loading catalog…</p>;
   const valid = name.trim() !== '' && chosen.length > 0;
   return <section aria-labelledby="setup"><h1 id="setup">Set up a count</h1>
+    {workspace.panel}
     <label>Count name<input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
     <fieldset><legend>Catalog items</legend>{catalog.map(entry => <label key={entry.id}>
       <input type="checkbox" checked={chosen.includes(entry.id)} onChange={event =>
         setChosen(previous => event.target.checked ? [...previous, entry.id] : previous.filter(id => id !== entry.id))} />
       {`${entry.name} (pack ${entry.packSize}, on hand ${entry.onHand})`}</label>)}</fieldset>
-    <button disabled={busy || !valid} onClick={() => create(name, chosen)}>Create count</button>
+    <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'setup'); create(name, chosen); }}>Create count</button>
   </section>;
 }
 
-function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: boolean; reloadKey: string;
+function Assign({ countId, scope, busy, reloadKey, assign }: { countId: string; scope: string; busy: boolean; reloadKey: string;
   assign: (pairs: { itemId: string; userId: string }[]) => void }) {
   const [detail, setDetail] = useState<Detail>();
   const [failure, setFailure] = useState('');
   const [counter, setCounter] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
+  const workspace = useWorkspace({ scope, key: 'assign:' + countId, route: '/#/setup/' + encodeURIComponent(countId),
+    state: { counter, chosen }, label: `Assigning ${chosen.length} line${chosen.length === 1 ? '' : 's'}${counter ? ' to ' + counter : ''} in "${detail?.name ?? 'a count'}"`,
+    restore: value => { setCounter(String(value.counter ?? '')); setChosen(Array.isArray(value.chosen) ? value.chosen.map(String) : []); },
+    empty: value => !value.counter && !(value.chosen as string[]).length });
   // Reload after every settled command so the table shows what the server committed.
   useEffect(() => {
     return loadLatest('/api/counts/' + encodeURIComponent(countId), setDetail, () => setFailure('This count is unavailable to you.'));
@@ -253,6 +286,7 @@ function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: b
   const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(counter) && chosen.length > 0;
   return <section aria-labelledby="assign"><h1 id="assign">{detail.name}</h1>
     <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    {workspace.panel}
     <table><caption>Frozen baseline</caption>
       <thead><tr><th scope="col">Assign</th><th scope="col">Item</th><th scope="col">Shelf</th><th scope="col">Expected</th><th scope="col">Pack size</th><th scope="col">Assigned to</th></tr></thead>
       <tbody>{detail.lines.map(line => <tr key={line.itemId}>
@@ -261,7 +295,7 @@ function Assign({ countId, busy, reloadKey, assign }: { countId: string; busy: b
         <th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.packSize}</td>
         <td>{line.assignees?.join(', ') || 'Nobody'}</td></tr>)}</tbody></table>
     <label>Counter<input value={counter} onChange={event => setCounter(event.target.value.trim())} /></label>
-    <button disabled={busy || !valid} onClick={() => assign(chosen.map(itemId => ({ itemId, userId: counter })))}>Assign</button>
+    <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'assign:' + countId); assign(chosen.map(itemId => ({ itemId, userId: counter }))); }}>Assign</button>
   </section>;
 }
 
@@ -272,12 +306,16 @@ const roleName: Record<Role, string> = { reviewer: 'Reviewer', resolver: 'Confli
 type DelegationState = { countId: string; status: string; delegations: { role: Role; userId: string; enabled: boolean }[];
   history: { role: Role; userId: string; enabled: boolean; source: string; changedBy: string; at: string }[] };
 
-function Delegations({ countId, busy, reloadKey, change }: { countId: string; busy: boolean; reloadKey: string;
+function Delegations({ countId, scope, busy, reloadKey, change }: { countId: string; scope: string; busy: boolean; reloadKey: string;
   change: (role: Role, userId: string, enabled: boolean) => void }) {
   const [state, setState] = useState<DelegationState>();
   const [failure, setFailure] = useState('');
   const [role, setRole] = useState<Role>('reviewer');
   const [person, setPerson] = useState('');
+  const workspace = useWorkspace({ scope, key: 'delegate:' + countId, route: '/#/setup/' + encodeURIComponent(countId),
+    state: { role, person }, label: `Delegating ${roleName[role].toLowerCase()} ${person || '(no one yet)'}`,
+    restore: value => { setRole(value.role === 'resolver' ? 'resolver' : 'reviewer'); setPerson(String(value.person ?? '')); },
+    empty: value => !value.person });
   useEffect(() => {
     return loadLatest('/api/counts/' + encodeURIComponent(countId) + '/delegations', setState,
       () => setFailure('Delegations are unavailable to you.'));
@@ -295,11 +333,12 @@ function Delegations({ countId, busy, reloadKey, change }: { countId: string; bu
         <td>{entry.enabled && !closed && <button disabled={busy} aria-label={`Withdraw ${roleName[entry.role].toLowerCase()} ${entry.userId}`}
           onClick={() => change(entry.role, entry.userId, false)}>Withdraw</button>}</td></tr>)
         : <tr><td colSpan={4}>Nobody is delegated.</td></tr>}</tbody></table>
+    {!closed && workspace.panel}
     {!closed && <fieldset><legend>Delegate</legend>
       <label>Role<select value={role} onChange={event => setRole(event.target.value as Role)}>
         <option value="reviewer">Reviewer</option><option value="resolver">Conflict resolver</option></select></label>
       <label>Person<input value={person} onChange={event => setPerson(event.target.value.trim())} /></label>
-      <button disabled={busy || !valid} onClick={() => change(role, person, true)}>Delegate</button></fieldset>}
+      <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'delegate:' + countId); change(role, person, true); }}>Delegate</button></fieldset>}
     <table><caption>Delegation history</caption>
       <thead><tr><th scope="col">Role</th><th scope="col">Person</th><th scope="col">Change</th><th scope="col">By</th><th scope="col">Source</th><th scope="col">At (UTC)</th></tr></thead>
       <tbody>{state.history.map((entry, index) => <tr key={index}><th scope="row">{roleName[entry.role]}</th><td>{entry.userId}</td>
@@ -342,6 +381,11 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
   const [notice, setNotice] = useState('');
   const [returnReason, setReturnReason] = useState('');
   const anchorRow = useRef<HTMLTableRowElement>(null);
+  const workspace = useWorkspace({ scope, key: 'sheet:' + countId, route: '/#/counts/' + encodeURIComponent(countId),
+    state: { returnReason, filter: context.filter, sort: context.sort, anchor: context.anchor },
+    label: returnReason ? `Writing a return reason for "${detail?.name ?? 'a count'}"` : `Working on the count sheet "${detail?.name ?? 'a count'}"`,
+    restore: value => { setReturnReason(String(value.returnReason ?? '')); },
+    empty: value => !value.returnReason && value.filter === 'all' && value.sort === 'shelf' && !value.anchor });
   const update = (change: Partial<SheetContext>) => setContext(previous => {
     const next = { ...previous, ...change };
     if (writable) localStorage.setItem(key, encodeContext(next));
@@ -371,6 +415,7 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
   const shown = detail.lines.filter(filters[filter]).sort(sorts[sort]);
   return <section aria-labelledby="sheet"><h1 id="sheet">{detail.name}</h1>
     <p>Status: {statusName[detail.status] ?? detail.status}</p>
+    {workspace.panel}
     {detail.status === 'returned' && detail.returnReason && <p aria-label="Return reason">Returned: {detail.returnReason}</p>}
     {detail.status === 'approved' && <p><a href={'#/counts/' + encodeURIComponent(countId) + '/report'}>Open final report</a></p>}
     {detail.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}
