@@ -7,6 +7,7 @@ import express from 'express';
 import { createApp } from '../dist/server/app.js';
 import { admit } from '../dist/server/sessions.js';
 import { database, httpsUrl, required, secret } from './config.mjs';
+import { registerDevicePage } from './devices.mjs';
 import { inviteClaimer, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { loginAttempts, readCookie, sessions } from './session.mjs';
@@ -124,6 +125,7 @@ const liveSession = async req => {
 };
 
 registerInvitePage(upstream, { pool, origin, liveSession, page });
+registerDevicePage(upstream, { pool, origin, liveSession, page });
 
 upstream.get('/device/enroll', (req, res) => {
   const code = typeof req.query.code === 'string' && /^[A-Za-z0-9_-]{24}$/.test(req.query.code) ? req.query.code : '';

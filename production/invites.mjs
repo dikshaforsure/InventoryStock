@@ -4,7 +4,7 @@ import { transaction } from './config.mjs';
 export const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const normalEmail = value => typeof value === 'string' && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(value.trim())
   ? value.trim().toLowerCase() : null;
-const escape = value => String(value).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+export const escape = value => String(value).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 // Creates an open invite. Used by the admin CLI (first Coordinator) and the Coordinator's invite page.
 export async function createInvite(db, { tenantId, email, userId, coordinator, invitedBy }) {
@@ -42,20 +42,25 @@ export function inviteClaimer(pool) {
 }
 
 // /admin/invites: a plain page for Coordinators to invite people and see who has joined.
-export function registerInvitePage(app, { pool, origin, liveSession, page }) {
-  async function coordinator(req) {
+// The signed-in principal when it is an enabled Coordinator of its tenant, otherwise null.
+export function coordinatorOf(pool, liveSession) {
+  return async req => {
     const principal = await liveSession(req);
     if (!principal) return null;
     const { rowCount } = await pool.query('SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled',
       [principal.tenantId, principal.userId]);
     return rowCount ? principal : null;
-  }
+  };
+}
+
+export function registerInvitePage(app, { pool, origin, liveSession, page }) {
+  const coordinator = coordinatorOf(pool, liveSession);
   async function render(res, principal, status = 200, notice = '') {
     const { rows } = await pool.query(`SELECT i.email, i.user_id, i.coordinator, i.claimed_at IS NOT NULL AS joined,
         coalesce(a.enabled, true) AS enabled
       FROM production_invite i LEFT JOIN production_account a ON a.tenant_id=i.tenant_id AND a.user_id=i.user_id
       WHERE i.tenant_id=$1 AND i.withdrawn_at IS NULL ORDER BY i.invited_at`, [principal.tenantId]);
-    page(res, status, `<p><a href="/">Back to SpectoV</a></p><h1>People</h1>
+    page(res, status, `<p><a href="/">Back to SpectoV</a> · <a href="/admin/devices">Devices</a></p><h1>People</h1>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
       <p>Invite someone by the email of their Google account. They join the first time they sign in with it.
       Use their user ID when you assign lines or delegate a Reviewer or conflict resolver.</p>

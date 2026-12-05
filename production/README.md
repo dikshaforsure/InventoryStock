@@ -49,7 +49,7 @@ Install the isolated dependency with `npm install --prefix production` and run `
 
 A device enrolled for the tenant (Laptop A) is qualified for protected offline work under the existing 24-hour lease and recovery rules. Every other signed-in browser (Tablet B) is online-only. It works while connected. It locks protected work when it goes offline or misses a server check (every 5 seconds), and saved work stays on the device. It is refused protected recovery, and the lock stays until the page is reloaded online. No device is primary: both use the same server sync, checkpoints and conflict rules.
 
-Enroll a device: `node production/bootstrap.mjs device TENANT LABEL` prints a one-time link (15 minutes). Sign in on that device, open the link and confirm. `device-revoke TENANT LABEL` returns the device to online-only. Re-issuing a code for a label replaces the earlier device.
+Enroll a device: a Coordinator creates a one-time link (15 minutes) at `/admin/devices`, or an operator runs `node production/bootstrap.mjs device TENANT LABEL`. Sign in on that device, open the link and confirm. `device-revoke TENANT LABEL` returns the device to online-only. Re-issuing a code for a label replaces the earlier device.
 
 ## Local staging check
 
@@ -62,7 +62,7 @@ Render terminates HTTPS and forwards plain HTTP to `PORT`; `INGRESS=platform` ru
 1. Google Cloud console → APIs & Services → Credentials → Create OAuth client ID → Web application. Authorized redirect URI: `https://<your-service>.onrender.com/login/callback`. Configure the consent screen (External, Testing) and add your pilot users' Gmail addresses as test users.
 2. Render → New → Blueprint → this repository. Fill `PUBLIC_ORIGIN`, `OIDC_REDIRECT_URI`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `PILOT_COORDINATOR_EMAIL`.
 3. Open the site and sign in with the Coordinator's Google account. Open `/admin/invites` to invite people by their Google email with a user ID, then create a count, assign lines to those user IDs and delegate a Reviewer or conflict resolver in the app.
-4. Laptop A: run `node production/bootstrap.mjs device pilot laptop-a` with `DATABASE_URL` set to the database's external URL (add `?sslmode=require`), then open the printed link on the laptop while signed in. Tablet B needs nothing: every other browser is online-only.
+4. Laptop A: as Coordinator open `/admin/devices`, enter `laptop-a` and create an enrollment link. Open the link on the laptop within 15 minutes while signed in to SpectoV (as anyone in the tenant) and confirm. Tablet B needs nothing: every other browser is online-only. To undo, use Make online-only on the same page.
 
 Suggested demo roles: one Coordinator (you), two counters (`counter-1`, `counter-2`), one Reviewer who is also the conflict resolver (`reviewer-1`).
 

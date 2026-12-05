@@ -120,6 +120,28 @@ try {
     assert.equal((await admin('device-revoke', 'pilot', `laptop-${run}`)).code, 0);
     assert.equal((await api(both, '/api/counts')).json().lease.qualified, 'online');
   });
+  await check('devices: a Coordinator qualifies a device in-app, and only a Coordinator can', async () => {
+    const label = `tablet-${run}`;
+    const counterSession = (await signIn(`sub-counter-${run}`)).session;
+    assert.equal((await api(counterSession, '/admin/devices')).status, 403);
+    assert.equal((await api(counterSession, '/admin/devices', { method: 'POST', headers: { origin },
+      form: { action: 'issue', label } })).status, 403);
+    assert.equal((await api(session, '/admin/devices', { method: 'POST', headers: { origin: 'https://evil.test' },
+      form: { action: 'issue', label } })).status, 403);
+    const issued = await api(session, '/admin/devices', { method: 'POST', headers: { origin }, form: { action: 'issue', label } });
+    assert.equal(issued.status, 200, issued.body);
+    const code = issued.body.match(/\/device\/enroll\?code=([A-Za-z0-9_-]{24})/)[1];
+    const enrolled = await api(counterSession, '/device/enroll', { method: 'POST', form: { code }, headers: { origin } });
+    assert.equal(enrolled.status, 200, enrolled.body);
+    const both = `${counterSession}; ${cookieOf(enrolled, '__Host-spectov-device')}`;
+    assert.equal((await api(both, '/api/counts')).json().lease.qualified, true);
+    assert.match((await api(session, '/admin/devices')).body, /Qualified for offline work/);
+    const revoked = await api(session, '/admin/devices', { method: 'POST', headers: { origin }, form: { action: 'revoke', label } });
+    assert.equal(revoked.status, 200, revoked.body);
+    assert.equal((await api(both, '/api/counts')).json().lease.qualified, 'online');
+    assert.equal((await api(session, '/admin/devices', { method: 'POST', headers: { origin },
+      form: { action: 'issue', label: 'Bad Name' } })).status, 400);
+  });
   await check('invites: the first Coordinator joins by verified email and invites a counter in-app', async () => {
     const boss = `boss-${run}@example.test`;
     assert.equal((await admin('invite', 'pilot', boss, `boss-${run}`, 'coordinator')).code, 0);
