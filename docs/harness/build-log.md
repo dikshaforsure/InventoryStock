@@ -1187,3 +1187,23 @@ The owner ran RUN-H5-QUALIFICATION.cmd for 3db00ef9f4099fef8b5da0812ffb3afdc0c11
   - physical.log SHA-256 2cfaa8085ca67ec741d8519d0c49a353febffa940d46be957cca2af603336a2a, matching physical.sha256.
 
 3db00ef is qualified. Next: a separately launched, read-only independent review of 3db00ef, then owner acceptance. Owner decision still open: the D-05 (c) value or a deferral. The 5b2f4e4 physical failures stay recorded. Nothing pushed or deployed.
+
+### H5-01 independent review of 3db00ef: HUMAN_DECISION_REQUIRED
+
+A separately launched, read-only Claude Code session (fresh context, started by the owner from a proposal card) wrote work/h5-qual/INDEPENDENT-REVIEW-3db00ef.md (SHA-256 46353d308a0b5f8b9766cf22b50e2187132422420c24d319811206d8df224c52). Disposition **HUMAN_DECISION_REQUIRED**: 0 BLOCKING, 0 SHOULD-FIX, 6 new NOTEs (R-1 to R-6), and the 5b2f4e4 notes N-4, N-5, N-6 and N-8 carried unchanged.
+
+The reviewer judged that:
+- B-1, S-1 and S-2 are fixed.
+- The disclosed A11 test changes are justified.
+- No area outside the five changed files changed.
+- The automated run-1796449657 and the in-sequence physical-1796450249 are complete and bound to 3db00ef.
+
+The new notes:
+- **R-1.** resume() broadcasts 'ending' when its grant fetch fails. After a re-sign-in, that can end a later session's tabs and show "You are signed out" while that session is live. This fails toward locking. I confirmed it in the code (client/session.tsx, resume).
+- **R-2.** No test detects a session signature that omits the session key. The sign-in-time match still guards it. A direct verifier unit test would pin it.
+- **R-3.** N-7: sign-out still cannot start offline. Not blocking; owner or H5-02.
+- **R-4.** Another account's pending sign-out waits on the device until that account signs in again. The wording could say so.
+- **R-5.** The in-sequence physical pass settles the standalone-rerun question for 3db00ef. It does not explain the 5b2f4e4 failures, which stay on record.
+- **R-6.** D-05 (c) is not written. This is the only thing between 3db00ef and acceptance.
+
+Next: the owner writes the D-05 (c) value or an explicit deferral, then decides on acceptance of H5-01 at 3db00ef. R-1 to R-4 are candidates for H5-02 or a later fix. Nothing pushed or deployed.

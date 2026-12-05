@@ -144,3 +144,5 @@ H5-01 independent review of 5b2f4e4: RETRYABLE_FAILURE (B-1 BLOCKING: an unconfi
 H5-01 review fixes committed at 3db00ef (B-1, S-1, S-2; developmental full 126/126, db 12/12, invariants true). Kit retargeted to 3db00ef; preflight PASS. Next: the owner runs RUN-H5-QUALIFICATION.cmd, then a fresh independent review, then acceptance. Open: D-05 (c) value or deferral; standalone-physical acceptability.
 
 H5-01 candidate 3db00ef qualified by the owner kit run: automated run-1796449657 complete (full 126/126) and physical-1796450249 complete in sequence. Next: a fresh independent review of 3db00ef, then owner acceptance. Open: D-05 (c) value or deferral.
+
+H5-01 independent review of 3db00ef: HUMAN_DECISION_REQUIRED (0 BLOCKING, 0 SHOULD-FIX; B-1, S-1, S-2 fixed; evidence complete). Acceptance waits on the owner's D-05 (c) retention value or explicit deferral. Notes R-1 to R-4 are for H5-02 or later.
