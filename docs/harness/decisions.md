@@ -214,3 +214,31 @@ The H5-01 review of 3db00ef (work/h5-qual/INDEPENDENT-REVIEW-3db00ef.md, finding
 3. **Later.** A retention deadline must be set as written policy before any deletion job is proposed. It may be set at any time.
 
 This records the deferral only. It is not an acceptance of H5-01. No push or deployment. SPEC.md and PLAN.md are unchanged.
+
+## H5-01 owner acceptance (December 5, 2026)
+
+To the question "Do you accept H5-01 at 3db00ef?", the project owner answered: "Accept H5-01".
+
+1. **Accepted:** H5-01 at **3db00ef9f4099fef8b5da0812ffb3afdc0c11f61** on branch h5 (work/h5). The commit history is:
+   - 3db00ef: the review fixes B-1, S-1 and S-2;
+   - its parent 5b2f4e4: a merge of slice 6 eb35efb and the accepted H4 follow-up 1bbecad;
+   - from accepted H4 2ecf87e, slices 0 to 6.
+   - **Qualification:** automated run work/h5-qual/run-1796449657 (full 126/126) and physical-1796450249, both complete and in sequence.
+   - **Review:** work/h5-qual/INDEPENDENT-REVIEW-3db00ef.md, HUMAN_DECISION_REQUIRED only for D-05 (c), with no BLOCKING or SHOULD-FIX finding. The owner has since deferred D-05 (c).
+   - **Superseded:** the previous candidate 5b2f4e4. Its review was RETRYABLE_FAILURE. Its physical failures physical-1796442179 and physical-1796443919 stay on record, with the cause not established.
+2. **Known, non-blocking, for H5-02 or later:**
+   - R-1: a resume broadcast can end a later session's tabs.
+   - R-2: no test pins the session key in the grant signature.
+   - R-3 / N-7: sign-out cannot start offline.
+   - R-4: another account's pending sign-out waits on the device.
+   - N-4: trust proxy behind TLS termination.
+   - N-5: reads are checked at admission only.
+   - N-6: the snapshot backfill is not in owner evidence.
+   - N-8: the discard confirmation does not name unknown-outcome commands.
+3. **Still in force:**
+   - D-05 (c) is deferred, with no server deletion.
+   - SF-1 is deferred.
+   - H3 is accepted by owner exception, LATER CHECK REQUIRED.
+4. **Next:** H5-02 may start from 3db00ef.
+
+No push or deployment. SPEC.md and PLAN.md are unchanged. No tag or branch was created or moved by this record.

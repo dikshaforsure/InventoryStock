@@ -1211,3 +1211,7 @@ Next: the owner writes the D-05 (c) value or an explicit deferral, then decides 
 ### D-05 (c) deferred by the owner
 
 The owner explicitly deferred the D-05 (c) retention deadline ("Defer it explicitly"). It is recorded in decisions.md. With R-6 resolved, H5-01 at 3db00ef has no open item before acceptance: it is qualified, and its review found nothing BLOCKING or SHOULD-FIX. Next: the owner's acceptance decision. Nothing pushed or deployed.
+
+### H5-01 accepted by the owner at 3db00ef
+
+The owner accepted H5-01 at 3db00ef9f4099fef8b5da0812ffb3afdc0c11f61 ("Accept H5-01"). It is recorded in decisions.md with its evidence, its review and the known non-blocking notes. H5-02 may start from 3db00ef. Nothing pushed or deployed.

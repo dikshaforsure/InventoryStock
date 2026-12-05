@@ -148,3 +148,5 @@ H5-01 candidate 3db00ef qualified by the owner kit run: automated run-1796449657
 H5-01 independent review of 3db00ef: HUMAN_DECISION_REQUIRED (0 BLOCKING, 0 SHOULD-FIX; B-1, S-1, S-2 fixed; evidence complete). Acceptance waits on the owner's D-05 (c) retention value or explicit deferral. Notes R-1 to R-4 are for H5-02 or later.
 
 D-05 (c) retention deadline explicitly deferred by the owner (no server deletion; any deletion job needs separate authorization). H5-01 at 3db00ef awaits only the owner's acceptance.
+
+H5-01 ACCEPTED by the owner at 3db00ef (December 5, 2026). Notes R-1 to R-4 and N-4/N-5/N-6/N-8 are known and non-blocking. D-05 (c) and SF-1 are deferred; H3 is LATER CHECK REQUIRED. Next: H5-02 from 3db00ef. No push or deployment.
