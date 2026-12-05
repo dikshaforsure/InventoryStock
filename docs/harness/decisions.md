@@ -272,3 +272,24 @@ Approved, as written in section 2 of that plan:
 Carried notes: R-1, R-2, R-4, N-6 and N-8 are folded in. R-3 / N-7 is handled by Q6. N-4 and N-5 stay logged. Logged, not in scope: on an open count, a direct-SQL DELETE of a count_assignment row also deletes that user's server checkpoints (ON DELETE CASCADE in db/002 and db/003), like SF-1.
 
 Still in force: D-05 (c) is deferred, with no server deletion, and DELETE and TRUNCATE stay refused; SF-1 is deferred; H3 remains LATER CHECK REQUIRED. No push or deployment. SPEC.md and PLAN.md are unchanged.
+
+## Production pilot: ownership and device policy (December 5, 2026)
+
+Separate from H5-02 and H6. The owner had Claude take over the production pilot from Codex. Branch `prod-pilot`, worktree `work/prod`, based on accepted H5-01 `3db00ef`. Codex's uncommitted foundation was adopted unchanged as `723307f`. The H5-02 and H6 records, the qualification kit and `work/h5` are unaffected. The accepted H5-02 revision is merged into `prod-pilot` when it lands. No push and no deployment.
+
+Owner decision, second pilot device: **online only.**
+1. Laptop A is enrolled for the tenant and is qualified for protected offline work, under the unchanged 24-hour lease and recovery rules.
+2. Tablet B, like any other signed-in browser, is online-only:
+   - it may work while connected;
+   - protected work locks as soon as it is offline or fails a server check;
+   - its saved work stays on the device;
+   - it is refused protected offline editing, offline command queueing and protected recovery.
+3. Neither device is primary. The server stays the synchronization point. Explicit sync, current authorization, checkpoint acknowledgements and the existing conflict rules stay mandatory. Connectivity, sign-in and device switching never upload pending work by themselves.
+
+Implemented at `cec7c31` on `prod-pilot`:
+- server and client: an additive `'online'` device profile and lease kind; existing qualified and unqualified profiles are unchanged;
+- production: device enrollment by a one-time code.
+
+Verified in `production/pilot-devices.spec.mjs`: Laptop A → Tablet B → Laptop A in two separate Edge profiles over HTTPS with OIDC sign-in, 3 of 3 runs. Both observations were kept in one conflict, which a delegated resolver settled. The H-phase browser suite was not run at `cec7c31`, because ports 4173 and 4174 were in use by another session.
+
+Not changed by this decision: the H5 physical qualification and its fixture profile, SPEC.md and PLAN.md.
