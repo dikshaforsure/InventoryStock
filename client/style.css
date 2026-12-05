@@ -270,3 +270,10 @@ button.back:hover:not(:disabled) { background: var(--brand-soft); }
   .assignees { justify-content: flex-end; }
   .toasts { top: auto; bottom: 1rem; right: 0.6rem; width: calc(100vw - 1.2rem); }
 }
+
+/* One editor at a time (December 6, 2026): the view-only notice and the screen it covers. */
+.viewonly { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; margin: 0.6rem 0 1rem; padding: 0.75rem 1rem;
+  background: var(--gold-soft); border: 1px solid #E8C98F; border-left: 4px solid var(--gold); border-radius: var(--radius); color: #5A3F0F; }
+.viewonly p { margin: 0; flex: 1 1 18rem; }
+.viewonly button { margin: 0; }
+[inert] { opacity: 0.6; }

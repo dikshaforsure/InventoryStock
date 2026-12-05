@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { hostedDevice } from './hosted';
+import { useEditor, viewOnlyText } from './editor';
 
 // Production pilot: automatic cross-device resume for screens other than the item editor (owner decision,
 // December 5, 2026: "automatic, not a button"). A screen's workflow stage and unsaved inputs are captured on
@@ -114,9 +115,18 @@ export function ArrivalNote() {
 // Capture, automatic sync and restore for one screen. `state` is the screen's current unsaved state;
 // `restore` puts a saved state back. Returns a small status panel (nothing where the feature is off).
 export function useWorkspace<T extends Record<string, unknown>>(options: { scope: string; key: string; label: string; route: string;
-  state: T; restore: (state: T) => void; empty: (state: T) => boolean }) {
-  const { scope, key, label, route, state, restore, empty } = options;
+  state: T; restore: (state: T) => void; empty: (state: T) => boolean; lock?: boolean }) {
+  const { scope, key, label, route, state, restore, empty, lock = true } = options;
   const [enabled, setEnabled] = useState(false);
+  // December 6, 2026: one editor at a time. Another tab or device holding this screen makes it view-only here:
+  // nothing is saved or synced from here, the screen follows the editor's synced work every few seconds, and
+  // every control except "Take ownership" is inert.
+  const editor = useEditor(enabled && lock && scope ? 'ws:' + key : undefined);
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
+  const restoreRef = useRef(restore);
+  restoreRef.current = restore;
+  const panelRef = useRef<HTMLElement>(null);
   const [ready, setReady] = useState(false);
   const [note, setNote] = useState('');
   const [status, setStatus] = useState('');
@@ -175,7 +185,7 @@ export function useWorkspace<T extends Record<string, unknown>>(options: { scope
   // Capture every change on this device, then sync automatically a moment after typing stops.
   const serialized = JSON.stringify(state);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || editorRef.current.mode !== 'editor') return;
     if (empty(state)) {
       localStorage.removeItem(localKey(scope, key));
       // Nothing unfinished here any more: the synced copy goes too, so no device resumes stale work.
@@ -196,6 +206,45 @@ export function useWorkspace<T extends Record<string, unknown>>(options: { scope
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, serialized, label, route]);
 
+  // View-only: follow what the editor syncs.
+  useEffect(() => {
+    if (!editor.readOnly || !ready) return;
+    let live = true;
+    const follow = async () => {
+      if (!navigator.onLine || document.visibilityState !== 'visible') return;
+      const entries = await serverEntries(true);
+      if (!live || !entries) return;
+      const remote = entries.find(entry => entry.key === key);
+      if (remote && remote.version !== base.current) {
+        base.current = remote.version;
+        writeLocal(scope, key, { state: remote.state, baseVersion: remote.version, label: remote.label, route: remote.route,
+          savedAt: remote.syncedAt, synced: true });
+        restoreRef.current(remote.state as T);
+        setStatus(`Showing the latest from ${remote.device}, synced ${when(remote.syncedAt)}.`);
+      } else if (!remote && base.current !== null) {
+        base.current = null;
+        localStorage.removeItem(localKey(scope, key));
+        restoreRef.current({} as T);
+        setStatus('');
+      }
+    };
+    void follow();
+    const timer = window.setInterval(() => void follow(), 4000);
+    document.addEventListener('visibilitychange', follow);
+    return () => { live = false; clearInterval(timer); document.removeEventListener('visibilitychange', follow); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor.readOnly, ready, scope, key]);
+  // View-only: everything on this screen beside the panel is inert (kept up to date as the screen re-renders).
+  useEffect(() => {
+    const parent = panelRef.current?.parentElement;
+    if (!editor.readOnly || !parent) return;
+    const apply = () => { for (const child of parent.children) if (child !== panelRef.current) child.setAttribute('inert', ''); };
+    apply();
+    const watch = new MutationObserver(apply);
+    watch.observe(parent, { childList: true });
+    return () => { watch.disconnect(); for (const child of parent.children) child.removeAttribute('inert'); };
+  }, [editor.readOnly]);
+
   function keepMine() { setConflict(undefined); void sync(true); }
   function useTheirs(entry: WorkspaceEntry) {
     base.current = entry.version;
@@ -206,8 +255,10 @@ export function useWorkspace<T extends Record<string, unknown>>(options: { scope
     setStatus(`Using the version from ${entry.device}, ${when(entry.syncedAt)}.`);
   }
 
-  const panel = enabled ? <section aria-label="Cross-device state" className="workspace">
-    {note && <p role="note" aria-label="Restored work">{note}</p>}
+  const panel = enabled ? <section aria-label="Cross-device state" className="workspace" ref={panelRef}>
+    {editor.readOnly && <div className="viewonly" role="status"><p>{viewOnlyText(editor.holder)}</p>
+      <button type="button" onClick={() => void editor.take()}>Take ownership</button></div>}
+    {note && !editor.readOnly && <p role="note" aria-label="Restored work">{note}</p>}
     {conflict && <div role="alert" aria-label="Workspace conflict">
       <p>This work was changed on two devices. {conflict.device} synced a different version at {when(conflict.syncedAt)}.
         Choose which to keep:</p>
@@ -216,7 +267,7 @@ export function useWorkspace<T extends Record<string, unknown>>(options: { scope
     </div>}
     {status && <p role="status" aria-label="Sync status">{status}</p>}
   </section> : null;
-  return { panel, enabled };
+  return { panel, enabled, readOnly: editor.readOnly };
 }
 
 type Head = { itemId: string };

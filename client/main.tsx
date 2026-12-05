@@ -19,6 +19,7 @@ import { CountsApp, isCountsRoute } from './counts';
 import { Framed } from './shell';
 import { hostedDevice } from './hosted';
 import { recallLive, remember } from './offline';
+import { useEditor, viewOnlyText } from './editor';
 import { announceLine, ArrivalNote, deviceName, serverEntries, useCountName, useHosted, when } from './workspace';
 import { selectedItem, sheetLink, withSelection } from './selection';
 import { Paused, type PausedState } from './paused';
@@ -317,7 +318,10 @@ function Editor({ item, entry, token, empty, onRevision }: {
   const initial = entry.head;
   const [view, setView] = useState(entry);
   const [lostClaim, setLostClaim] = useState(false);
-  const writable = Boolean(token && view.claim?.token === token && !lostClaim);
+  // December 6, 2026 (hosted): one editor for this line across all the account's tabs and devices. The first to open
+  // it edits; any other opens it view-only, follows the synced draft and can take ownership.
+  const lineEditor = useEditor(hostedDevice() && token ? 'line:' + item.id : undefined);
+  const writable = Boolean(token && view.claim?.token === token && !lostClaim) && !lineEditor.readOnly;
   const key = localKey(item);
   const [draft, setDraft] = useState<Draft>(initial ?? {
     mode: 'cartons', cartons: '', loose: '', focus: null,
@@ -731,6 +735,12 @@ function Editor({ item, entry, token, empty, onRevision }: {
     setStatus(reachable ? 'Saved on this device' : 'Saved, but this draft could not be confirmed as reopenable. Your inputs are still here.');
   }
 
+  // Hosted: take the line from the other tab or device, and this device's editor claim if another tab here holds it.
+  async function takeLine() {
+    await lineEditor.take();
+    if (view.claim?.token !== token || lostClaim) await takeOver();
+  }
+
   async function takeOver() {
     if (!token || isUnsaved(input.current)) return;
     const epoch = input.current.epoch;
@@ -917,13 +927,13 @@ function Editor({ item, entry, token, empty, onRevision }: {
             void (next.head ? isRecoverable(key, item, next.head) : Promise.resolve(false)).catch(() => false)
               .then(reachable => acknowledgeSaved(epoch, reachable, next.head?.itemVersion ?? item.revision));
           }}/>
-        {!writable && <p role="status">{hosted ? 'View only: this line is open for editing in another tab or window on this device. ' +
-          'It shows your latest synced draft. Close the other tab, or press Take ownership to edit here.' : 'This draft is read-only in this tab.'}</p>}
+        {!writable && <p role="status" className={hosted ? 'viewonly' : undefined}>{hosted ? viewOnlyText(lineEditor.readOnly ? lineEditor.holder : deviceName())
+          : 'This draft is read-only in this tab.'}</p>}
         {!writable && token && (
           <div>
             <button type="button" disabled={operating || unsaved}
-              onClick={takeOver}>Take ownership</button>
-            <button type="button" disabled={operating} onClick={() => save(true)}>Save as a separate draft</button>
+              onClick={hosted ? takeLine : takeOver}>Take ownership</button>
+            {!hosted && <button type="button" disabled={operating} onClick={() => save(true)}>Save as a separate draft</button>}
           </div>
         )}
         {!hosted && <button type="button" disabled={!editable || operating}

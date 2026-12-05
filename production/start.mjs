@@ -11,6 +11,7 @@ import { database, httpsUrl, required, secret } from './config.mjs';
 import { registerCatalogPage } from './catalog.mjs';
 import { registerDevicePage } from './devices.mjs';
 import { registerWorkspace } from './workspace.mjs';
+import { registerEditor } from './editor.mjs';
 import { registerPeople } from './people.mjs';
 import { inviteClaimer, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
@@ -252,6 +253,7 @@ registerInvitePage(upstream, { pool, origin, liveSession, page });
 registerDevicePage(upstream, { pool, origin, liveSession, page });
 registerCatalogPage(upstream, { pool, origin, liveSession, page });
 registerWorkspace(upstream, { pool, origin, liveSession });
+registerEditor(upstream, { pool, origin, liveSession });
 registerPeople(upstream, { pool, liveSession });
 
 upstream.get('/device/enroll', (req, res) => {
