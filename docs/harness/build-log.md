@@ -1132,3 +1132,37 @@ Findings, each confirmed by me against the code at 5b2f4e4:
 - Notes N-1 to N-8: physical gate passed only standalone (owner decision); D-05 (c) open (owner value or deferral); B3 wording acceptable; Origin check needs trust proxy behind TLS termination; reads checked at admission only; snapshot backfill not in owner evidence; sign-out cannot start offline; the discard confirmation does not name unknown-outcome commands.
 
 Disposition: 5b2f4e4 is not accepted. Next: a new candidate fixing B-1, S-1 and S-2 with a two-tab failed-first-attempt test, then a new kit run and a fresh review. Owner decisions needed: the D-05 (c) value or deferral, and whether a standalone physical rerun is acceptable. Nothing pushed or deployed.
+
+### H5-01 review fixes at 3db00ef (candidate after 5b2f4e4)
+
+On the owner's instruction ("Yes, fix them"), commit 3db00ef9f4099fef8b5da0812ffb3afdc0c11f61 on h5 (parent 5b2f4e4) fixes the review findings B-1, S-1 and S-2. It changes client/session.tsx, server/sessions.ts, server/app.ts and the two H5 specs. No migration, service-worker, shell or earlier-test file changed.
+- **B-1.** A page that starts to sign out broadcasts 'ending' for its scope before any delivery attempt. Every page of the scope locks and goes to the signed-out page, even if no attempt reaches the server. 'ended' is still broadcast on confirmation.
+- **S-1.** The session grant now carries `session` (the registry key of the session that asked for it), and the signature covers it. Sign-out ends the session the grant names, matched on tenant, user and sign-in time. If another live session of the same user sends it, it ends the earlier session, and the page reloads under the later one. Revocation accepts only a grant of the presenting session.
+- **S-2.** The client settles a pending sign-out only on 200 (or 410, expired). A 401 no longer settles. An ended session may still POST its own sign-out (app.ts sets `ended`; `confirmEnded` in sessions.ts). It gets its receipt if the fingerprint matches, or `already-ended`. It writes nothing and reaches no other route.
+- **Test change, disclosed.** The A11 assertions changed:
+  - An identical retry from the ended session, or from another session of the user, now returns the same receipt. Before, it returned 401 from the ended session and payload-mismatch from another session.
+  - A new command ID from the ended session returns already-ended.
+  The old assertions encoded the behaviour the review found ambiguous (S-2). Everything else in A11 is unchanged.
+- **New tests.**
+  - API: review S-1 (the later session ends the earlier one; forged session field, foreign grant and a revoke with another session's grant all give 403) and review S-2 (another account's 401 and 403; already-ended after revocation; an ended session presenting another session's grant gives 401).
+  - Browser: review B-1 (two tabs, every attempt aborted, both end at once, the draft is kept, it settles once on reconnect), review S-1, and review S-2.
+- **Developmental results** (not owner evidence):
+  - build OK; unit 30/30, routes 2/2, test:db 12/12;
+  - H5 suites 25/25 (API) and 14/14 (browser);
+  - full 126/126 on fresh database h5_revfull_1796448995;
+  - H4 invariants 14/14 true.
+- **Mutation checks.** Each mutation was applied, the named tests failed, and the source was restored:
+  - no 'ending' broadcast: B-1 test fails;
+  - settling on 401: S-2 browser test fails;
+  - sign-out ending the presenting session: both S-1 tests fail.
+  - One mutation is **not detected**: signing the grant without the session key. The fixture never gives two sessions the same sign-in time, and the sign-in-time match already blocks it. The session key in the signature is defence in depth.
+- **Not fixed, still open:**
+  - N-7: sign-out cannot start offline, because the grant fetch must succeed.
+  - N-4, N-5, N-6 and N-8 stand as noted.
+- **Kit.** RUN-H5-QUALIFICATION.cmd now targets 3db00ef. qualify-h5.ps1 expects h501-api 25, h501 14 and full 126. New hashes:
+  - RUN-H5-QUALIFICATION.cmd 4cef1cdc1dc627f25555189e5bc4710a3c019d6b3a87c92b35f90a8d4163188a
+  - qualify-h5.ps1 741ca47c07ea475d919bed81f0f349d8160863ed14d5b95733eed66b19a8aa83
+  - The other three files are unchanged.
+  Preflight PASSED for 3db00ef.
+
+Next: the owner runs RUN-H5-QUALIFICATION.cmd on a quiet machine, then a fresh independent review of 3db00ef, then owner acceptance. Owner decisions still open: the D-05 (c) value or a deferral; whether a standalone physical rerun is acceptable. Nothing pushed or deployed.

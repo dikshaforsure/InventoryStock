@@ -140,3 +140,5 @@ H5-01 second owner kit run at 5b2f4e4: automated complete again (run-1796443371)
 H5-01 physical step passed (owner-launched, standalone): physical-1796446053 at 5b2f4e4. With automated runs run-1796441665 and run-1796443371, the candidate is qualified. Next: a separately launched, read-only independent review, then owner acceptance. Still open: D-05 (c) retention value.
 
 H5-01 independent review of 5b2f4e4: RETRYABLE_FAILURE (B-1 BLOCKING: an unconfirmed sign-out leaves the account's other tabs unlocked; S-1 and S-2 SHOULD-FIX in sign-out settlement). 5b2f4e4 is not accepted. Next: a new candidate fixing B-1, S-1 and S-2, then the kit and a fresh review. Owner decisions open: D-05 (c) value or deferral; standalone physical rerun acceptability.
+
+H5-01 review fixes committed at 3db00ef (B-1, S-1, S-2; developmental full 126/126, db 12/12, invariants true). Kit retargeted to 3db00ef; preflight PASS. Next: the owner runs RUN-H5-QUALIFICATION.cmd, then a fresh independent review, then acceptance. Open: D-05 (c) value or deferral; standalone-physical acceptability.
