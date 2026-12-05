@@ -35,7 +35,8 @@ const nav: Record<Role, Link[]> = {
     ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']],
   counter: [['dashboard', '/#/counts', 'My lines']],
   reviewer: [['dashboard', '/#/counts', 'Review queue']],
-  resolver: [['dashboard', '/#/counts', 'Open conflicts'], ['conflicts', '/', 'Resolve']],
+  // The conflict screen opens from Open conflicts, and only when there is something to resolve.
+  resolver: [['dashboard', '/#/counts', 'Open conflicts']],
 };
 const initials = (name: string) => (name.match(/[a-z0-9]+/gi) ?? ['?']).slice(0, 2).map(part => part[0]).join('').toUpperCase();
 
@@ -71,7 +72,8 @@ function ProfileMenu({ me, role }: { me?: Me | null; role: Role }) {
   </div>;
 }
 
-export function Shell({ me, role, active, children, inner = false }: { me?: Me | null; role: Role; active: string; children: ReactNode; inner?: boolean }) {
+export function Shell({ me, role, active: wanted, children, inner = false }: { me?: Me | null; role: Role; active: string; children: ReactNode; inner?: boolean }) {
+  const active = nav[role].some(([id]) => id === wanted) ? wanted : 'dashboard';
   return <div className="shell v2">
     <header className="topbar">
       <a className="brand" href="/#/counts"><AppIcon size={34} /><span><b>{brand}</b><small>Stock counts <i>✦</i></small></span></a>

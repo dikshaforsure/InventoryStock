@@ -396,11 +396,13 @@ type OpenConflict = { id: string; itemId: string; countId: string; countName?: s
 function ResolverHome({ home }: { home: Home }) {
   const [conflicts, setConflicts] = useState<OpenConflict[]>();
   const [counts, setCounts] = useState(0);
+  // The server answers 403 while no open count names this person as its conflict resolver.
+  const [unnamed, setUnnamed] = useState(false);
   useEffect(() => {
     let live = true;
     fetch('/api/review', { cache: 'no-store' }).then(async response => {
       const value = response.ok ? await response.json() : { counts: [], conflicts: [] };
-      if (live) { setConflicts(value.conflicts ?? []); setCounts((value.counts ?? []).length); }
+      if (live) { setConflicts(value.conflicts ?? []); setCounts((value.counts ?? []).length); setUnnamed(response.status === 403); }
     }, () => { if (live) setConflicts([]); });
     return () => { live = false; };
   }, []);
@@ -417,6 +419,8 @@ function ResolverHome({ home }: { home: Home }) {
     <div className="card">{!conflicts ? <p role="status">Loading conflicts…</p> : groups.size ? [...groups].map(([name, list]) =>
       <div key={name}><h2>{name}</h2><ul className="attention">{list.map(conflict => <li key={conflict.id}>
         {conflict.item} <span className="muted">· shelf {conflict.shelf}</span></li>)}</ul></div>)
+      : unnamed ? <p>No open count has you as its conflict resolver yet. Your Coordinator chooses the conflict resolver for each
+        count under <b>Assign people</b>; its conflicts appear here once you are chosen.</p>
       : <p className="muted">No open conflicts. You will see them here when counters disagree.</p>}
       {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/">Resolve conflicts</a></p>}</div>
   </section>;
