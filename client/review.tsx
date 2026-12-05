@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { listResolutions, markResolution, stageResolution, type RecordGrant, type ResolutionEntry } from './checkpoint';
 import { lockWork, requireLease } from './lease';
 import { absentReceipt, isSettled, maySend, refusedSend } from './outcome-state';
-import { ArrivalNote, autoResume, useWorkspace } from './workspace';
+import { ArrivalNote, autoResume, useCountName, useWorkspace } from './workspace';
 
 // N-g: conflict inspection and resolution for a delegated Reviewer who counts nothing.
 // Every resolution is still authorized by the server at commit: delegation, tenant and count,
@@ -156,7 +156,7 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
       <h1>Conflict review</h1>
       <ArrivalNote />
       {workspace.panel}
-      <p>Delegated counts: {state.counts.join(', ')}</p>
+      <p>Delegated counts: {state.counts.map((count, index) => <span key={count}>{index ? ', ' : ''}<CountName id={count} /></span>)}</p>
       <section aria-labelledby="open-conflicts">
         <h2 id="open-conflicts">Open conflicts</h2>
         {state.conflicts.length ? (
@@ -194,3 +194,5 @@ export function Review({ initial, read }: { initial: ReviewState; read: (path: s
     </main>
   );
 }
+
+function CountName({ id }: { id: string }) { return <>{useCountName(id)}</>; }

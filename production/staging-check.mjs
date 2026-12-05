@@ -49,10 +49,10 @@ try {
     assert.equal(res.status, 200);
     assert.match(res.body, /<div id="root">|<script/);
   });
-  await check('an unenrolled browser gets an online-only lease', async () => {
+  await check('every signed-in browser gets the offline lease without enrollment (owner decision, second, December 5, 2026)', async () => {
     const res = await request(`${origin}/api/counts`, { headers: { cookie: session } });
     assert.equal(res.status, 200);
-    assert.equal(JSON.parse(res.body).lease.qualified, 'online');
+    assert.equal(JSON.parse(res.body).lease.qualified, true);
     assert.equal(JSON.parse(res.body).coordinator, true);
     const setup = await request(`${origin}/api/setup`, { headers: { cookie: session } });
     assert.equal(setup.status, 200);
@@ -99,7 +99,7 @@ try {
       assert.equal((await api(deviceC, '/api/setup')).status, 403);
     });
   }
-  await check('an enrolled device gets the qualified offline lease; revoking it returns the device to online-only', async () => {
+  await check('old enrollment links still answer safely, and enrolling or revoking no longer changes the lease', async () => {
     const issued = await admin('device', 'pilot', `laptop-${run}`);
     assert.equal(issued.code, 0, issued.out);
     const code = issued.out.match(/code=([A-Za-z0-9_-]{24})/)[1];
@@ -116,11 +116,11 @@ try {
     assert.equal(again.status, 403);
     const both = `${session}; ${device}`;
     assert.equal((await api(both, '/api/counts')).json().lease.qualified, true);
-    assert.equal((await api(session, '/api/counts')).json().lease.qualified, 'online');
+    assert.equal((await api(session, '/api/counts')).json().lease.qualified, true);
     assert.equal((await admin('device-revoke', 'pilot', `laptop-${run}`)).code, 0);
-    assert.equal((await api(both, '/api/counts')).json().lease.qualified, 'online');
+    assert.equal((await api(both, '/api/counts')).json().lease.qualified, true);
   });
-  await check('devices: a Coordinator qualifies a device in-app, and only a Coordinator can', async () => {
+  await check('the retired devices page stays Coordinator-only and changes no lease', async () => {
     const label = `tablet-${run}`;
     const counterSession = (await signIn(`sub-counter-${run}`)).session;
     assert.equal((await api(counterSession, '/admin/devices')).status, 403);
@@ -138,7 +138,7 @@ try {
     assert.match((await api(session, '/admin/devices')).body, /Qualified for offline work/);
     const revoked = await api(session, '/admin/devices', { method: 'POST', headers: { origin }, form: { action: 'revoke', label } });
     assert.equal(revoked.status, 200, revoked.body);
-    assert.equal((await api(both, '/api/counts')).json().lease.qualified, 'online');
+    assert.equal((await api(both, '/api/counts')).json().lease.qualified, true);
     assert.equal((await api(session, '/admin/devices', { method: 'POST', headers: { origin },
       form: { action: 'issue', label: 'Bad Name' } })).status, 400);
   });

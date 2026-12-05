@@ -16,6 +16,7 @@ import './style.css';
 import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
 import { CountsApp, isCountsRoute } from './counts';
+import { announceLine, ArrivalNote, deviceName, serverEntries, useCountName, useHosted, when } from './workspace';
 import { selectedItem, sheetLink, withSelection } from './selection';
 import { Paused, type PausedState } from './paused';
 import { adoptScope, isSignedOutPage, SignedOut, SignOutButton } from './session';
@@ -303,6 +304,8 @@ function App() {
 function Editor({ item, entry, token, empty, onRevision }: {
   item: Item; entry: CheckpointView; token?: string; empty: boolean; onRevision:(item:Item)=>void;
 }) {
+  // Production pilot: counts set up in the app are stored under their ID; show the count's name instead.
+  const countTitle = useCountName(item.stocktake);
   const initial = entry.head;
   const [view, setView] = useState(entry);
   const [lostClaim, setLostClaim] = useState(false);
@@ -368,6 +371,53 @@ function Editor({ item, entry, token, empty, onRevision }: {
   const describeDraft = (d: Draft) => (d.mode === 'units' ? d.loose + ' units' : d.cartons + ' cartons + ' + d.loose + ' units') +
     (d.reason?.trim() ? ' · reason: ' + d.reason.trim() : '');
   const editable = writable && !staleHead;
+  // Owner decision, December 5, 2026: on the hosted server the draft saves as it is typed, syncs whenever online,
+  // and the other device opens the latest synced draft by itself. Every save, sync and open is the same
+  // operation the buttons perform, with the same claim, lease, revision and authorization checks.
+  const hosted = useHosted();
+  const syncedKey = 'spectov-line-synced:' + key;
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
+  useEffect(() => {
+    if (!hosted || !writable || !unsaved || operating || !editable) return;
+    const timer = window.setTimeout(() => { if (isUnsaved(input.current)) void saveRef.current(); }, 700);
+    return () => clearTimeout(timer);
+  }, [hosted, draft, writable, unsaved, operating, editable]);
+  const head = local ? local.source + ':' + local.generation : '';
+  useEffect(() => {
+    if (!hosted || !writable || !local || !status.startsWith('Saved') || localStorage.getItem(syncedKey) === head) return;
+    if (remoteStatus.startsWith('Synced')) {
+      localStorage.setItem(syncedKey, head);
+      announceLine(item.id, `Counting ${item.item}`, { source: local.source, generation: local.generation });
+      return;
+    }
+    const go = () => { if (navigator.onLine && !syncing) void syncRef.current(); };
+    if (!remoteStatus && !operating) go();
+    addEventListener('online', go);
+    const timer = window.setInterval(go, 30000);
+    return () => { removeEventListener('online', go); clearInterval(timer); };
+  }, [hosted, writable, local, status, remoteStatus, operating, syncing, head]);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!hosted || opened.current || !writable || !token || !navigator.onLine) return;
+    opened.current = true;
+    void serverEntries(true).then(async entries => {
+      const entry = entries?.find(candidate => candidate.key === 'line:' + item.id);
+      const state = entry?.state as { source?: unknown; generation?: unknown } | undefined;
+      if (!entry || entry.device === deviceName() || typeof state?.source !== 'string' || !Number.isInteger(state.generation)) return;
+      const mine = viewRef.current.head;
+      // Work saved here and not yet synced stays: it syncs next, and the newest synced draft wins on the account.
+      if (mine && localStorage.getItem(syncedKey) !== mine.source + ':' + mine.generation) return;
+      if (mine && mine.source === state.source && mine.generation >= (state.generation as number)) return;
+      if (isUnsaved(input.current)) return;
+      if (await openDraft({ source: state.source, generation: state.generation as number }, false)) {
+        setRecoveryStatus(`Opened your latest draft from ${entry.device}, synced ${when(entry.syncedAt)}.`);
+      }
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hosted, writable, token]);
 
   useEffect(() => {
     let live = true;
@@ -633,8 +683,8 @@ function Editor({ item, entry, token, empty, onRevision }: {
     }
   }
 
-  async function openDraft(choice: DraftChoice, fromDevice: boolean) {
-    if (!writable || !token) return;
+  async function openDraft(choice: DraftChoice, fromDevice: boolean): Promise<boolean> {
+    if (!writable || !token) return false;
     const epoch = input.current.epoch;
     setRecovering(true);
     setRecoveryStatus('');
@@ -670,8 +720,10 @@ function Editor({ item, entry, token, empty, onRevision }: {
         replaceIfUnchanged(epoch, checkpoint, false);
         setParent(choice);
       }
+      return true;
     } catch {
       setRecoveryStatus('Could not open that draft.');
+      return false;
     } finally {
       setRecovering(false);
     }
@@ -699,10 +751,12 @@ function Editor({ item, entry, token, empty, onRevision }: {
   return (
     <main>
       {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
-      <h1>{item.stocktake}</h1>
+      <h1>{countTitle}</h1>
       {/* H5-02 Q8: a device with no record of this account says what that means, without naming anything as lost.
         Find drafts lists the drafts the server holds for this account; nothing is invented or sent. */}
-      {empty && <p role="status" aria-label="Device storage">This device has no saved work for this account. If browser data was
+      <ArrivalNote />
+      {hosted && <p className="muted">Your count saves on this device as you type and syncs to your account automatically, also after working offline.</p>}
+      {empty && !hosted && <p role="status" aria-label="Device storage">This device has no saved work for this account. If browser data was
         cleared, drafts never synced and recordings never sent from this device are gone. Find drafts lists the drafts synced
         to the server.</p>}
       <p>{item.shelf}</p>
@@ -781,7 +835,7 @@ function Editor({ item, entry, token, empty, onRevision }: {
         <Recording item={item} storageKey={key} view={view} draft={{...draft,focus:focus.current}} token={token} writable={writable}
           stale={stale} onChanged={refreshItem}
           parent={parent} onConfirmed={confirmRecording}
-          headers={recoveryHeaders} read={receiveJson} inputEpoch={() => input.current.epoch} blocked={saving || syncing || recovering || Boolean(item.count?.signInRequired)}
+          headers={recoveryHeaders} read={receiveJson} auto={hosted} inputEpoch={() => input.current.epoch} blocked={saving || syncing || recovering || Boolean(item.count?.signInRequired)}
           onBusy={setRecordingBusy} onQueued={(next, epoch, from)=>{
             if (viewRef.current !== from) { setRecoveryStatus('Record Count was queued from the draft you had open before.'); return; }
             setView(next);
@@ -802,12 +856,12 @@ function Editor({ item, entry, token, empty, onRevision }: {
             <button type="button" disabled={operating} onClick={() => save(true)}>Save as a separate draft</button>
           </div>
         )}
-        <button type="button" disabled={!editable || operating}
-          onClick={() => save()}>Save draft on this device</button>
+        {!hosted && <button type="button" disabled={!editable || operating}
+          onClick={() => save()}>Save draft on this device</button>}
         <p role="status" aria-label="Device save">{status}</p>
-        <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || operating} onClick={sync}>
+        {!hosted && <button type="button" disabled={!writable || !local || !status.startsWith('Saved') || operating} onClick={sync}>
           Sync saved draft
-        </button>
+        </button>}
         <p role="status" aria-label="Device sync">{remoteStatus}</p>
         <button type="button" disabled={operating} onClick={findDrafts}>Find drafts</button>
         {choices && (

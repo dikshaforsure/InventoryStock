@@ -293,3 +293,19 @@ Implemented at `cec7c31` on `prod-pilot`:
 Verified in `production/pilot-devices.spec.mjs`: Laptop A → Tablet B → Laptop A in two separate Edge profiles over HTTPS with OIDC sign-in, 3 of 3 runs. Both observations were kept in one conflict, which a delegated resolver settled. The full H-phase browser suite later passed at `cec7c31`: 126 of 126 in Edge, on a freshly seeded database, run alone once ports 4173 and 4174 were free.
 
 Not changed by this decision: the H5 physical qualification and its fixture profile, SPEC.md and PLAN.md.
+
+## Production pilot: automatic offline work and sync (December 5, 2026, second decision)
+
+Asked during the StateSync audit, the owner chose, for the hosted production server:
+1. **Every signed-in device works offline.** Each device gets the same 24-hour offline lease, with no enrollment. This replaces the Laptop A / Tablet B decision above. The lease, revocation, reauthentication, recovery and conflict rules are unchanged. The Offline devices page is removed from navigation, and enrollment no longer changes the lease.
+2. **Counter drafts are automatic.** They save on the device as they are typed and sync to the account by themselves whenever online. The user's other device opens the latest synced draft by itself. Drafts stay private and have no business effect.
+3. **Queued recordings send by themselves** after reconnecting. Record Count stays the user's explicit act. Delivery uses the same server checks, receipts and conflict handling as the Send button. A recording whose outcome is unknown is looked up first and then retried under the same operation ID: the accepted identical retry, which receipts keep to one effect.
+
+Scope: active only where the server answers `/api/workspace`, which is the hosted production server. The H-phase test server keeps the explicit buttons, so the accepted H1 to H5 suites still verify the underlying rules unchanged.
+
+This supersedes, for the hosted product only, SPEC.md's "Synchronization requires explicit action" and decision item 3 above ("never upload pending work by themselves"). Unchanged and still true:
+- a device that another device has displaced as the active editor is locked and must sign in again before anything is sent;
+- expired commands never execute;
+- competing recordings are kept for a resolver.
+
+SPEC.md and PLAN.md are not edited. Verified by `production/pilot-auto.spec.mjs`, which replaces `pilot-devices.spec.mjs`.

@@ -28,16 +28,16 @@ async function person(subject) {
 const setupStatus = page => page.getByRole('status', { name: 'Setup status' });
 const recordingStatus = page => page.getByRole('status', { name: 'Recording status' });
 
-async function queue(page, loose, reason) {
+// Recordings send by themselves when online (owner decision, December 5, 2026): Record Count is the only act.
+async function recordCount(page, loose, reason) {
   await page.getByLabel('Calculator mode').selectOption('units');
   await page.getByLabel('Loose units', { exact: true }).fill(loose);
   if (reason) await page.getByLabel('Variance reason').fill(reason);
   await page.getByRole('button', { name: 'Record Count', exact: true }).click();
-  await expect(recordingStatus(page)).toHaveText('Record Count queued on this device.');
 }
 async function record(page, loose, reason) {
-  await queue(page, loose, reason);
-  await page.getByRole('button', { name: 'Send recording' }).click();
+  await recordCount(page, loose, reason);
+  await expect(recordingStatus(page)).toHaveText('Server confirmed Record Count.', { timeout: 30_000 });
 }
 
 test('every role end to end: setup, counting, a resolved conflict, submit, approve and the report CSV', async () => {
@@ -63,11 +63,11 @@ test('every role end to end: setup, counting, a resolved conflict, submit, appro
     await c.getByRole('button', { name: 'Save items' }).click();
     await expect(c.getByRole('status')).toHaveText('Saved 2 items.');
     // Text typed into an admin form and not submitted survives leaving the page.
-    await c.getByRole('link', { name: 'Offline devices' }).click();
-    await c.getByLabel('Device name').fill('lap');
     await c.getByRole('link', { name: 'People' }).click();
-    await c.getByRole('link', { name: 'Offline devices' }).click();
-    await expect(c.getByLabel('Device name')).toHaveValue('lap');
+    await c.getByLabel('User ID').fill('lap');
+    await c.getByRole('link', { name: 'Catalog' }).click();
+    await c.getByRole('link', { name: 'People' }).click();
+    await expect(c.getByLabel('User ID')).toHaveValue('lap');
     await expect(c.getByRole('note')).toHaveText('Restored text you had not saved yet.');
     await c.getByRole('link', { name: 'Dashboard' }).click();
     await expect(c.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
@@ -108,14 +108,20 @@ test('every role end to end: setup, counting, a resolved conflict, submit, appro
     await c.getByRole('link', { name: 'Dashboard' }).click();
     await expect(c.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
-    // Counter B records Gloves and keeps it queued; counter A records and sends first, so B's queued recording
-    // is based on an older revision and becomes a competing observation when B sends it.
+    // Counter B records Gloves while offline, so it waits on the device; counter A records first, so B's
+    // recording is based on an older revision and becomes a competing observation when B reconnects.
     const b = await person(`sub-${counterB}`);
     people.push(b);
     await expect(b.page.getByRole('heading', { name: 'My Counts' })).toBeVisible();
     await b.page.getByRole('link', { name: countName, exact: true }).click();
     await b.page.getByRole('link', { name: `Count Gloves ${run}` }).click();
-    await queue(b.page, '9', 'One pack open');
+    // A line opens online first (its lease and recording authority come from the server), then may go offline.
+    await expect(b.page.getByLabel('Loose units', { exact: true })).toBeVisible();
+    const gloveItem = new URL(b.page.url()).searchParams.get('item');
+    await b.page.waitForLoadState('networkidle');
+    await b.context.setOffline(true);
+    await recordCount(b.page, '9', 'One pack open');
+    await expect(recordingStatus(b.page)).toHaveText('Record Count queued on this device.');
 
     const a = await person(`sub-${counterA}`);
     people.push(a);
@@ -129,8 +135,18 @@ test('every role end to end: setup, counting, a resolved conflict, submit, appro
     await record(a.page, '12');
     await expect(recordingStatus(a.page)).toHaveText('Server confirmed Record Count.');
 
-    await b.page.getByRole('button', { name: 'Send recording' }).click();
-    await expect(recordingStatus(b.page)).toHaveText('Server kept this as a competing observation. The official quantity is contested.');
+    // Reconnecting after a longer offline period needs a fresh sign-in first (accepted reauthentication rule);
+    // the queued recording then sends by itself and is kept as a competing observation.
+    await b.context.setOffline(false);
+    await b.page.goto('/?item=' + encodeURIComponent(gloveItem));
+    if (await b.page.getByRole('link', { name: 'Sign in' }).isVisible()) {
+      staging.setSubject(`sub-${counterB}`);
+      await b.page.goto('/login');
+      await b.page.waitForURL(url => !url.pathname.startsWith('/login'));
+      await b.page.goto('/?item=' + encodeURIComponent(gloveItem));
+    }
+    await expect(recordingStatus(b.page)).toHaveText('Server kept this as a competing observation. The official quantity is contested.',
+      { timeout: 30_000 });
 
     // Resolver: sign-in lands on Conflict review; they choose counter A's observation.
     const r = await person(`sub-${resolver}`);

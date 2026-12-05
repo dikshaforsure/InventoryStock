@@ -237,3 +237,46 @@ export function SyncedDrafts() {
     <ul>{drafts.map(itemId => <li key={itemId}>{itemId.split('/').pop()} ·{' '}
       <a href={'/?item=' + encodeURIComponent(itemId)}>Continue counting</a></li>)}</ul></section>;
 }
+
+// Counts set up in the app are stored under their ID: show the count's name when it can be read.
+const countIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export function useCountName(stocktake: string) {
+  const [name, setName] = useState(stocktake);
+  useEffect(() => {
+    if (!countIdPattern.test(stocktake) || !navigator.onLine) return;
+    let live = true;
+    fetch('/api/counts/' + encodeURIComponent(stocktake), { cache: 'no-store' })
+      .then(response => response.ok ? response.json() : undefined)
+      .then(detail => { if (live && typeof detail?.name === 'string' && detail.name) setName(detail.name); }, () => undefined);
+    return () => { live = false; };
+  }, [stocktake]);
+  return name;
+}
+
+
+// Owner decision, December 5, 2026 (second): on the hosted server, counter drafts save on the device as they are
+// typed, sync to the account by themselves whenever online, and queued recordings send by themselves after
+// reconnecting. The hosted server is the one that answers /api/workspace; once seen, this device remembers it,
+// so the automatic behaviour also holds after an offline reload. The H-phase test server keeps explicit buttons.
+const hostedKey = 'spectov-hosted';
+export function useHosted() {
+  const [hosted, setHosted] = useState(() => localStorage.getItem(hostedKey) === '1');
+  useEffect(() => {
+    let live = true;
+    void serverEntries().then(entries => {
+      if (entries === null) return;
+      localStorage.setItem(hostedKey, '1');
+      if (live) setHosted(true);
+    });
+    return () => { live = false; };
+  }, []);
+  return hosted;
+}
+
+// The counter's line: after its draft synced, tell the account which draft is the latest, so the user's other
+// device opens it by itself. The checkpoint itself is the record; this only points at it.
+export function announceLine(itemId: string, label: string, state: { source: string; generation: number }) {
+  void fetch('/api/workspace', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: 'line:' + itemId, label, route: '/?item=' + encodeURIComponent(itemId), state,
+      device: deviceName(), baseVersion: null, force: true }) }).catch(() => undefined);
+}

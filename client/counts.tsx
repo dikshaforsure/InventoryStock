@@ -251,9 +251,8 @@ export function CountsApp() {
 
 // Production pilot: the Coordinator's sections, shared with the server-rendered pages.
 const sections: [string, string, string][] = [['dashboard', '#/counts', 'Dashboard'], ['setup', '#/setup', 'Set up a count'],
-  ['reports', '#/reports', 'Reports'], ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog'],
-  ['devices', '/admin/devices', 'Offline devices']];
-const groupTitle: Record<number, string> = { 0: 'Work', 3: 'Manage', 5: 'Settings' };
+  ['reports', '#/reports', 'Reports'], ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
+const groupTitle: Record<number, string> = { 0: 'Work', 3: 'Manage' };
 const percent = (part: number, whole: number) => whole ? Math.round(100 * part / whole) : 0;
 const Progress = ({ done, total }: { done: number; total: number }) => <span className="progress">
   <span className="bar"><span style={{ width: percent(done, total) + '%' }} /></span>{done} of {total} counted</span>;
@@ -333,15 +332,31 @@ let handedPerson: string | undefined;
 const takePerson = () => (handedPerson ??= chosenPerson());
 
 function MyCounts({ home }: { home: Home }) {
-  return <section aria-labelledby="my-counts"><h1 id="my-counts">My Counts</h1>
+  // Production pilot: what this person should do next, by role. Its links are named by the action alone, so a
+  // search for a count's link by name still finds only the table's link.
+  const sheet = (count: Summary) => '#/counts/' + encodeURIComponent(count.countId);
+  const work = [
+    ...home.counts.filter(count => count.roles.includes('reviewer') && count.status === 'submitted')
+      .map(count => ({ count, label: 'Review', text: 'is submitted and waiting for your approval or return.' })),
+    ...home.counts.filter(count => count.roles.includes('counter') && count.status === 'returned')
+      .map(count => ({ count, label: 'Correct', text: 'was returned to you for corrections.' })),
+    ...home.counts.filter(count => count.roles.includes('counter') && count.status === 'open' && count.mine > 0)
+      .map(count => ({ count, label: 'Continue counting',
+        text: count.counted < count.lines ? `has ${count.lines - count.counted} of ${count.lines} lines still to count.` : 'is fully counted and can be submitted.' })),
+  ];
+  return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">My Counts</h1>
+    {home.counts.length > 0 && <div className="card"><h2>Your work</h2>{work.length
+      ? <ul className="attention">{work.map(({ count, label, text }) => <li key={label + count.countId}>
+          <b>{count.name}</b> {text} <a className="button-link" href={sheet(count)}>{label}</a></li>)}</ul>
+      : <p className="muted">Nothing is waiting for you right now.</p>}</div>}
     <SyncedDrafts />
-    {home.counts.length ? <table><thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Your role</th></tr></thead>
+    {home.counts.length ? <div className="card"><table><thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Your role</th></tr></thead>
       <tbody>{home.counts.map(count => <tr key={count.countId}>
         <th scope="row"><a href={'#/counts/' + encodeURIComponent(count.countId)}>{count.name}</a>
           {home.coordinator && <> · <a href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>Assign</a></>}</th>
         <td>{statusName[count.status] ?? count.status}</td>
         <td>{count.roles.includes('counter') ? `${count.mine} lines assigned to you; ${count.counted} of ${count.lines} counted` : `${count.counted} of ${count.lines} counted`}</td>
-        <td>{count.roles.join(', ')}</td></tr>)}</tbody></table>
+        <td>{count.roles.join(', ')}</td></tr>)}</tbody></table></div>
       : <p>No counts are assigned to you.</p>}
   </section>;
 }
