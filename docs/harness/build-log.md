@@ -1064,3 +1064,26 @@ What it adds to the H4 kit:
 - The failure lister was checked on a synthetic failing report, because the dry run had no failures.
 
 Not run: the owner-launched kit, the physical step, the independent review. Nothing pushed or deployed.
+
+### H5-01 owner kit run at 5b2f4e4: automated gates complete, physical step failed
+
+**Automated run** work/h5-qual/run-1796441665: **H5-01 AUTOMATED QUALIFICATION COMPLETE** for 5b2f4e4c0b69f860c0479b82e88f991e5947372c.
+- Every gate passed. Counts: unit 30, routes 2, test:db 12. Migrations 009 to 011 passed over 1bbecad data. The production check refused 31 routes.
+- Focused suites: H3-01 1, H3-02 39, H4-01 7, H4-02 7, H5-01 API 23, H5-01 browser 11. Full suite 121. No test was skipped, unexpected or flaky, and no failure lists were written.
+- Invariants true. Identity, manifest and primary-repository status were unchanged.
+- proof/kit.sha256 matches the kit hashes recorded for slice 7.
+- hashes.sha256 SHA-256 7b2e140d6e87250854c61079f4c42d1ab4d521145cc1ccebb2b6144d4ba991f7.
+
+**Physical step** work/h5-qual/physical-1796442179: **FAILED**. physical.log SHA-256 7ec553a08235972b5a01bbf6eb0e038e85918917ea656fc7b6ee4dac08aadae8.
+- The target fingerprint matched the accepted inputs. The run reached offline-queued: the item was recovered through the exchange, the recording was queued offline, and the database was untouched.
+- After the intended Browser.crash, Edge relaunched on the same profile with the server stopped. page.goto("http://127.0.0.1:4173/") failed with net::ERR_CONNECTION_REFUSED. The offline shell did not serve the navigation, so the offline-locked check was never reached.
+
+**Investigation** (read-only on the preserved profile work/h5/.local/h2d-physical-edge, and a developmental repro; neither is evidence):
+- The profile's service worker database holds the app registration for http://127.0.0.1:4173/ (shell-worker.js). CacheStorage holds one spectov-shell cache for that origin. So the shell was installed and stored before the crash.
+- The service worker database was reopened about 22 seconds after the relaunch (LOG 09:14:38; crash report 09:14:16).
+- Nothing h5 changes since 1bbecad touches the service worker, its registration or the shell manifest. The client changes are the session scope, sign-out, discard and count-sheet locks; the server changes are API admission.
+- The same crash-and-reopen sequence, run headless with Edge against the model fixture at 5b2f4e4, served the reopened page from the shell 5 times out of 5.
+- The physical step passed twelve times at earlier candidates (H3-02 to 1bbecad). Its one earlier failure (1796366771) was a different stage.
+- Cause not established. The evidence fits a timing-dependent Edge relaunch after the crash better than a candidate defect, but it does not prove it.
+
+Disposition under the owner reporting rule: this is a physical-step failure, reported as the blocker. The run is not a PASS. Next: a rerun of the physical step alone (run-physical-h5.ps1), as the owner did for the H4 follow-up. If it fails again, investigate further before the review. Nothing pushed or deployed.

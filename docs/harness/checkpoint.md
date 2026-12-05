@@ -132,3 +132,5 @@ H5-01 slice 6 committed at eb35efb (browser suite B1 to B10 and the retried sign
 h5 merged the accepted H4 follow-up 1bbecad at 5b2f4e4 (no conflicts; db 12/12, full 121/121; H4 invariants true). Next: slice 7 (self-audit, kit, preflight).
 
 H5-01 slice 7: self-audit done and the work/h5-qual kit built; preflight PASS and developmental dry run complete at candidate 5b2f4e4 (not owner evidence). Open: the owner's D-05 (c) retention deadline value. Next: the owner-launched kit run (RUN-H5-QUALIFICATION.cmd), the physical step, then an independent review.
+
+H5-01 owner kit run at 5b2f4e4: automated gates complete (run-1796441665); physical step failed after the crash, with the offline shell not serving the reopened page (physical-1796442179; cause not established). Next: physical-step rerun (run-physical-h5.ps1). Still open: D-05 (c) retention value.
