@@ -4,7 +4,8 @@ import pg from 'pg';
 export function required(name) {
   const value = process.env[name];
   if (!value?.trim()) throw new Error(`Set ${name}`);
-  return value;
+  // Values pasted into a hosting dashboard often carry a stray space or newline.
+  return value.trim();
 }
 
 export async function secret(name) {

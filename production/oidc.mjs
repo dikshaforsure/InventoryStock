@@ -92,7 +92,10 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
       } catch (error) {
         // The caller learns nothing. The operator log gets the stage and the library's error code or message,
         // never tokens, codes, URLs or email addresses.
-        const detail = error?.message ? `: ${[error.code, error.message].filter(Boolean).join(" ").slice(0, 200)}` : '';
+        // A provider error (for example invalid_client or invalid_grant) names its OAuth error code and
+        // description; neither carries a token or a secret.
+        const provider = typeof error?.error === 'string' ? `${error.status ?? ''} ${error.error} ${error.error_description ?? ''}` : '';
+        const detail = error?.message ? `: ${[error.code, provider || error.message].filter(Boolean).join(' ').slice(0, 240)}` : '';
         console.warn(`OIDC login rejected at ${stage}${detail}`);
         throw new Error('OIDC login rejected');
       }
