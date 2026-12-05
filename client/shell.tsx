@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { recall, remember } from './offline';
 
 // Production pilot (owner decision, December 5, 2026, third): one shell for every screen, with the navigation of
 // the signed-in person's account role. The role only shapes the interface; the server still authorizes every action.
@@ -11,7 +12,12 @@ export const brand = 'InventoryStocks';
 // The profile is read once per page load; only the hosted server answers /api/me.
 let loading: Promise<Me | null> | undefined;
 export function loadMe(): Promise<Me | null> {
-  loading ??= fetch('/api/me', { cache: 'no-store' }).then(response => response.ok ? response.json() : null, () => null);
+  loading ??= fetch('/api/me', { cache: 'no-store' }).then(async response => {
+    if (!response.ok) return null;
+    const me = await response.json();
+    remember('/api/me', me);
+    return me;
+  }, () => recall<Me>('/api/me')?.body ?? null);
   return loading;
 }
 export function useMe() {

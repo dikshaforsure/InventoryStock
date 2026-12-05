@@ -73,31 +73,53 @@ export function lockWork() {
 // deadline (24 h from the last server contact) has not passed, such a lock is settled with the server instead:
 // the live session is checked again and a fresh lease replaces the old one. A refusal, no connection or a passed
 // deadline still locks and needs a fresh sign-in, as before; so does a server 401 or a displaced editor.
+// Offline (owner request, December 5, 2026): the open page keeps working until the same deadline, measured by this
+// device's clock; a clock set back ends it. Nothing is sent until the device is online again.
 let deadlineWall = 0;
+let lastWall = 0;
+let lastGrant: Grant | undefined;
 let renewing = false;
 const hostedDevice = () => { try { return localStorage.getItem('spectov-hosted') === '1'; } catch { return false; } };
-const mayRenew = () => hostedDevice() && connected() && Date.now() < deadlineWall;
+const insideLease = () => hostedDevice() && Date.now() < deadlineWall;
+
+function continueOffline(): boolean {
+  const now = Date.now();
+  if (!lastGrant || now < lastWall || now >= deadlineWall) return false;
+  const serverNow = lastGrant.expires - (deadlineWall + 1000 - now);
+  valid = liveBudget(sample(), { ...lastGrant, serverNow });
+  lastWall = now;
+  return valid(sample());
+}
 
 function renew(): boolean {
-  if (!valid || !mayRenew()) return false;
+  if (!valid || !insideLease()) return false;
+  if (!connected()) return continueOffline();
   if (renewing) return true;
   renewing = true;
   const start = sample();
   fetch('/api/session/grant', { cache: 'no-store' })
-    .then(response => response.ok ? response.json() : Promise.reject(new Error('refused')))
+    .then(response => response.ok ? response.json() : Promise.reject(new Error('refused')), error => {
+      // The connection dropped meanwhile: continue offline inside the lease instead of locking.
+      renewing = false;
+      if (valid && !continueOffline()) lockWork();
+      return Promise.reject(error);
+    })
     .then(({ lease }: { lease: Grant }) => {
       renewing = false;
       if (!valid) return;
       valid = liveBudget(start, lease);
+      lastGrant = lease;
+      lastWall = Date.now();
       deadlineWall = Date.now() + (lease.expires - lease.serverNow) - 1000;
-    }, () => { renewing = false; if (valid) lockWork(); });
+    }, error => { renewing = false; if (!(error instanceof TypeError) && valid) lockWork(); });
   return true;
 }
 
 // A page frozen or put in the back-forward cache locked itself on the way out (pagehide, freeze). On return,
-// a hosted device that is online inside its lease reloads, so the server checks the session again.
+// a hosted device inside its lease reloads: online the server checks the session again, offline the page opens
+// from what this device last saw.
 if (typeof window !== 'undefined') {
-  const reopen = () => { if (mayRenew()) location.reload(); };
+  const reopen = () => { if (insideLease()) location.reload(); };
   window.addEventListener('pageshow', event => { if (event.persisted) reopen(); });
   document.addEventListener('resume', reopen);
 }
@@ -105,6 +127,8 @@ if (typeof window !== 'undefined') {
 export function beginLease(start: Sample, grant: Grant, locked: () => void) {
   onLock = locked;
   valid = liveBudget(start, grant);
+  lastGrant = grant;
+  lastWall = Date.now();
   deadlineWall = Date.now() + (grant.expires - grant.serverNow) - 1000;
   online = grant.qualified === 'online';
   clearInterval(heartbeat);

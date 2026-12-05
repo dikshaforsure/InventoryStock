@@ -1,3 +1,4 @@
+import { forgetAll } from './offline';
 import { useEffect, useState } from 'react';
 import { lockWork } from './lease';
 
@@ -149,6 +150,8 @@ async function deliver(pending: SentSignOut): Promise<boolean> {
 export async function signOut() {
   const scope = expected;
   if (scope === undefined) return;
+  // What this device kept for opening screens offline goes with the session; drafts stay, locked (D-05).
+  forgetAll();
   let pending = readPending(scope);
   if (!pending) {
     const response = await fetch('/api/session/grant', { cache: 'no-store' }).catch(error => {
