@@ -79,6 +79,19 @@ async function provisionRole(db, tenant, user, role, target, delegator) {
     ON CONFLICT DO NOTHING`, [tenant, target, user, delegator]);
 }
 
+// Disabling refuses future sign-ins and ends every session that began up to now (H5-01 watermark).
+async function disable(db, tenant, user) {
+  const result = await db.query('UPDATE production_account SET enabled=false WHERE tenant_id=$1 AND user_id=$2', [tenant, user]);
+  if (!result.rowCount) throw new Error('No such account in this tenant');
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(['session-user', tenant, user])]);
+  const now = Date.now();
+  await db.query(`INSERT INTO session_revocation (tenant_id, user_id, revoked_through) VALUES ($1,$2,$3)
+    ON CONFLICT (tenant_id, user_id) DO UPDATE SET revoked_through=GREATEST(session_revocation.revoked_through, EXCLUDED.revoked_through)`,
+    [tenant, user, now]);
+  await db.query(`UPDATE auth_session SET ended_at=$3, end_reason='revoked', ended_by='production-admin'
+    WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at <= $3`, [tenant, user, now]);
+}
+
 const [command, tenant, ...args] = process.argv.slice(2);
 const [user, role, target, delegator] = args;
 const roleArgs = { coordinator: 2, counter: 3, reviewer: 4, resolver: 4 };
@@ -86,6 +99,7 @@ const valid = slug.test(tenant ?? '') && (
   (command === 'tenant' && args.length === 0) ||
   (command === 'catalog' && args.length === 1 && user.length > 0) ||
   (command === 'user' && args.length === 3 && slug.test(user)) ||
+  (command === 'disable' && args.length === 1 && slug.test(user)) ||
   (command === 'role' && Object.hasOwn(roleArgs, role) && args.length === roleArgs[role] && slug.test(user) &&
     (target === undefined || text(target, 160)) && (delegator === undefined || slug.test(delegator))));
 
@@ -102,6 +116,7 @@ try {
     if (!result.rowCount) throw new Error('Provision the tenant first');
     if (command === 'catalog') return catalog(db, tenant, user);
     if (command === 'user') return account(db, tenant, ...args);
+    if (command === 'disable') return disable(db, tenant, user);
     return provisionRole(db, tenant, ...args);
   });
   console.log(`${command} operation complete`);

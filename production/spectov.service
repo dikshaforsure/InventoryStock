@@ -13,6 +13,10 @@ LoadCredential=database-url:/etc/spectov/credentials/database-url
 LoadCredential=tls-key:/etc/spectov/credentials/tls-key
 Environment=DATABASE_URL_FILE=%d/database-url
 Environment=TLS_KEY_FILE=%d/tls-key
+LoadCredential=oidc-client-secret:/etc/spectov/credentials/oidc-client-secret
+LoadCredential=session-secret:/etc/spectov/credentials/session-secret
+Environment=OIDC_CLIENT_SECRET_FILE=%d/oidc-client-secret
+Environment=SESSION_SECRET_FILE=%d/session-secret
 ExecStart=/usr/bin/node /opt/spectov/production/start.mjs
 Restart=on-failure
 TimeoutStopSec=15

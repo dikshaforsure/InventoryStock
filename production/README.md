@@ -1,6 +1,6 @@
 # SpectoV production foundation
 
-This package starts the compiled shell and the existing fail-closed API behind a single-origin HTTPS listener. The OIDC module is standalone. H5-02 acceptance and the owner’s integration decision gate session, recovery, command, receipt, client and device-policy wiring.
+This package starts the compiled shell and the existing fail-closed API behind a single-origin HTTPS listener, with OIDC sign-in wired in (see Sign-in below). Device policy and recovery are not wired yet: device policy waits for an owner decision, and recovery waits for H5-02.
 
 ## Build and start templates
 
@@ -38,3 +38,15 @@ Catalog files contain a nonempty JSON array of `id`, `name`, `shelf`, `packSize`
 Install the isolated dependency with `npm install --prefix production` and run `npm test --prefix production` after installing the root dependencies. Configure an HTTPS issuer and a confidential `client_secret_basic` client that signs ID tokens with RS256. Supply `OIDC_CLIENT_SECRET_FILE` or an injected `OIDC_CLIENT_SECRET`. Register the exact HTTPS callback URL. The module uses openid-client for discovery, authorization code exchange, PKCE, state, nonce, ID-token signature and claim checks. Account resolution uses only the verified issuer and subject and checks whether the local account is enabled.
 
 `productionOidc(pool)` creates the login adapter. `beginLogin()` returns the provider URL and an attempt with a five-minute lifetime. Future HTTP wiring must store the attempt server-side with its initiating browser, consume it atomically by state, and construct the callback URL from the configured origin. `completeLogin(callbackUrl, takeAttempt)` returns the mapped local identity and verified authentication time. The caller owns session issuance and rotation, cookies, callback routing, tenant switching, provider logout and any subsequent authorization. Keep these paths closed until integration is authorized.
+
+## Sign-in
+
+`GET /login` starts an OIDC sign-in and binds the attempt to the browser with a short-lived `__Host-spectov-login` cookie. `GET /login/callback` completes it and sets `__Host-spectov-session`: a signed cookie (Secure, HttpOnly, SameSite=Lax) naming the tenant, user, sign-in time and session ID, valid for 24 hours to match the server lease. The cookie grants nothing by itself. Every request is admitted through the H5-01 session registry, so sign-out, Coordinator revocation and account disabling end it on the server. A page navigation to `/` without a live session redirects to `/login`. Supply `SESSION_SECRET_FILE` (at least 32 bytes). Rotating it signs everyone out.
+
+`node production/bootstrap.mjs disable TENANT USER` refuses future sign-ins for that account and ends every session it has open.
+
+`DEVICE_POLICY` defaults to `locked`: no device is qualified, so every protected API route is refused even after sign-in. `staging-all` qualifies every signed-in browser and is accepted only with a loopback `PUBLIC_ORIGIN`. Real device enrollment replaces this once the owner decides the device policy.
+
+## Local staging check
+
+`node production/staging-check.mjs [staging-all|locked]` runs the server against a synthetic HTTPS identity provider and checks sign-in, the redirect, the binding and replay refusals, unprovisioned identities, cookie tampering and account disabling. It needs `openssl`, a build, ports 4183 to 4185 and a migrated disposable database in `DATABASE_URL` (for example on port 55481).

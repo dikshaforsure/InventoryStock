@@ -5,7 +5,10 @@ import https from 'node:https';
 import { once } from 'node:events';
 import express from 'express';
 import { createApp } from '../dist/server/app.js';
-import { database, httpsUrl, required } from './config.mjs';
+import { admit } from '../dist/server/sessions.js';
+import { database, httpsUrl, required, secret } from './config.mjs';
+import { productionOidc } from './oidc.mjs';
+import { loginAttempts, sessions } from './session.mjs';
 
 const loopback = '127.0.0.1';
 const origin = httpsUrl(required('PUBLIC_ORIGIN'), 'PUBLIC_ORIGIN');
@@ -55,7 +58,52 @@ upstream.get('/health/ready', async (_req, res) => {
   }
   return healthResponse(res, 503, 'unavailable');
 });
-const app = createApp(pool);
+const session = sessions(await secret('SESSION_SECRET'));
+const attempts = loginAttempts();
+const login = await productionOidc(pool);
+const noStore = res => res.set('Cache-Control', 'no-store');
+const rejected = res => noStore(res).status(403).type('html')
+  .send('<!doctype html><title>SpectoV</title><p>Sign-in was not completed. <a href="/login">Try again</a></p>');
+
+upstream.get('/login', async (req, res) => {
+  try {
+    const { authorizationUrl, attempt } = await login.beginLogin();
+    noStore(res).append('Set-Cookie', attempts.put(req, attempt)).redirect(303, authorizationUrl.href);
+  } catch {
+    noStore(res).sendStatus(503);
+  }
+});
+upstream.get('/login/callback', async (req, res) => {
+  try {
+    const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => attempts.take(req, state));
+    noStore(res).append('Set-Cookie', session.issue(principal)).redirect(303, '/');
+  } catch {
+    rejected(res);
+  }
+});
+// A navigation to the app without a live session goes to sign-in. Once installed, the shell worker
+// serves the entry page from its cache and this redirect no longer fires: a client link to /login
+// is due after H5-02 merges (it changes the same client files).
+upstream.get(['/', '/index.html'], async (req, res, next) => {
+  if (req.get('sec-fetch-mode') !== 'navigate' && !req.accepts('html')) return next();
+  const principal = session.read(req);
+  try {
+    if (principal && await admit(pool, principal)) return next();
+  } catch {
+    return noStore(res).sendStatus(503);
+  }
+  noStore(res).redirect(303, '/login');
+});
+
+// Device policy is an open owner decision. Until it is made no device is qualified, which keeps every
+// protected route closed. 'staging-all' qualifies every signed-in browser and is refused off loopback.
+const devicePolicy = process.env.DEVICE_POLICY ?? 'locked';
+if (!['locked', 'staging-all'].includes(devicePolicy)) throw new Error('Invalid DEVICE_POLICY');
+if (devicePolicy === 'staging-all' && !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) {
+  throw new Error('DEVICE_POLICY=staging-all is limited to a loopback PUBLIC_ORIGIN');
+}
+const qualified = () => devicePolicy === 'staging-all';
+const app = createApp(pool, session.read, qualified, session.read);
 app.set('trust proxy', ip => ip === loopback);
 upstream.use(app);
 
