@@ -1,0 +1,40 @@
+# SpectoV production foundation
+
+This package starts the compiled shell and the existing fail-closed API behind a single-origin HTTPS listener. The OIDC module is standalone. H5-02 acceptance and the owner’s integration decision gate session, recovery, command, receipt, client and device-policy wiring.
+
+## Build and start templates
+
+Run `sh production/build.sh` with Node 22.16 or later. The script installs from the repository lockfile and runs the existing TypeScript and Vite build. A runtime copy needs the root package manifest and lockfile, production dependencies (`npm ci --omit=dev`), `dist/server`, `dist/client`, `db`, and `production`. For Linux, adapt `spectov.service` to the installed Node and release paths and use a dedicated `spectov` account. Use `runtime.env.example` to prepare `/etc/spectov/runtime.env`. Start directly with `node production/start.mjs` using the same configuration.
+
+Supply a certificate chain and matching PEM key for `PUBLIC_ORIGIN`. The unit loads the TLS key and runtime database URL through systemd credentials. For direct start and admin operations use `TLS_KEY_FILE`, `TLS_CERT_FILE` and `DATABASE_URL_FILE`. An injected `DATABASE_URL` is also supported as a single alternative to its file. The files contain only the credential contents and belong outside the checkout or under the ignored `.local/` directory for staging. Use distinct administrative and runtime PostgreSQL credentials. At this stage readiness requires `SELECT` on `public.production_migration`. Use a verified PostgreSQL TLS connection for a remote database. Provision and migrate through the admin CLI before switching the runtime to the database. Rotate the TLS certificate and key together and restart the service to reload them.
+
+`TLS_BIND` defaults to `127.0.0.1`. The HTTPS listener accepts the configured authority only, forwards to the fixed IPv4 loopback application port, strips inbound forwarding and fixture headers, and supplies its own forwarding metadata. The private application listener admits requests carrying per-process proxy proof. The service binds HTTPS directly and uses no HTTP redirect listener. Use `/health/live` for process liveness and `/health/ready` for connectivity and the required schema marker. Both probes send `Cache-Control: no-store`. Readiness returns 503 with a generic body while the database or migration is unavailable.
+
+For local staging set `PUBLIC_ORIGIN=https://127.0.0.1:4184`, `TLS_PORT=4184`, `APP_PORT=4183`, and use a disposable PostgreSQL database on port `55481`. Verify all three ports are free before starting and trust only the disposable staging certificate when testing TLS.
+
+## Empty database and administration
+
+Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus `012-production-accounts.sql` in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
+
+Run each administrative operation with the intended production database configured and verified first. Tenant and user IDs are lower-case slugs of up to 64 characters. Subjects are case-sensitive opaque identifiers taken from the provider and the issuer must match the configured issuer exactly. A verified issuer and subject have one provisioned account mapping to one tenant in this foundation.
+
+```sh
+node production/bootstrap.mjs tenant example-tenant
+node production/bootstrap.mjs user example-tenant example-admin https://issuer.example.test opaque-subject
+node production/bootstrap.mjs role example-tenant example-admin coordinator
+node production/bootstrap.mjs catalog example-tenant /path/to/catalog.json
+```
+
+For existing count data, `role TENANT USER counter ITEM_ID` provisions a line assignment. `role TENANT USER reviewer COUNT_ID COORDINATOR` and `role TENANT USER resolver COUNT_ID COORDINATOR` provision count-scoped delegations with the existing database provenance trigger. The delegator must be an enabled coordinator in the same tenant. Repeated provisioning leaves existing grants and disabled privileges in place. Role operations require an enabled provisioned user. Catalog import does not create counts or observations.
+
+Catalog files contain a nonempty JSON array of `id`, `name`, `shelf`, `packSize`, and `onHand` records. Use globally distinct catalog IDs that are lower-case slugs, positive integer pack sizes, and nonnegative integer quantities. The runner validates the whole file before catalog writes, upserts entries owned by the chosen tenant, and rolls back on cross-tenant or unowned-ID collisions. Example row:
+
+```json
+[{"id":"example-tenant-bins","name":"Bins","shelf":"Store A","packSize":6,"onHand":24}]
+```
+
+## Standalone OIDC
+
+Install the isolated dependency with `npm install --prefix production` and run `npm test --prefix production` after installing the root dependencies. Configure an HTTPS issuer and a confidential `client_secret_basic` client that signs ID tokens with RS256. Supply `OIDC_CLIENT_SECRET_FILE` or an injected `OIDC_CLIENT_SECRET`. Register the exact HTTPS callback URL. The module uses openid-client for discovery, authorization code exchange, PKCE, state, nonce, ID-token signature and claim checks. Account resolution uses only the verified issuer and subject and checks whether the local account is enabled.
+
+`productionOidc(pool)` creates the login adapter. `beginLogin()` returns the provider URL and an attempt with a five-minute lifetime. Future HTTP wiring must store the attempt server-side with its initiating browser, consume it atomically by state, and construct the callback URL from the configured origin. `completeLogin(callbackUrl, takeAttempt)` returns the mapped local identity and verified authentication time. The caller owns session issuance and rotation, cookies, callback routing, tenant switching, provider logout and any subsequent authorization. Keep these paths closed until integration is authorized.

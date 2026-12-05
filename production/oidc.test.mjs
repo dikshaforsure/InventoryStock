@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { test } from 'node:test';
+import { createLogin } from './oidc.mjs';
+
+const issuer = 'https://issuer.example.test';
+const redirectUri = 'https://spectov.example.test/login/callback';
+const clientId = 'synthetic-client';
+const clientSecret = 'synthetic-test-only';
+const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const otherKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS256', use: 'sig' };
+const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+async function fixture({ claims = {}, wrongSignature = false, missingToken = false, registered = true,
+  discoveryIssuer = issuer, tokenError = false } = {}) {
+  const metadata = {
+    issuer: discoveryIssuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
+    jwks_uri: `${issuer}/jwks`, id_token_signing_alg_values_supported: ['RS256'],
+    code_challenge_methods_supported: ['S256'], response_types_supported: ['code'],
+  };
+  const now = Math.floor(Date.now() / 1000);
+  let expectedAttempt;
+  let exchanges = 0;
+  let lookups = 0;
+  const pool = {
+    async query(sql, params) {
+      lookups++;
+      assert.match(sql, /WHERE issuer=\$1 AND subject=\$2 AND enabled/);
+      assert.deepEqual(params, [issuer, 'IdP-Subject-Preserves-Case']);
+      return registered ? { rowCount: 1, rows: [{ tenantId: 'local-tenant', userId: 'local-user' }] }
+        : { rowCount: 0, rows: [] };
+    },
+  };
+  const login = await createLogin({ issuer, redirectUri, clientId, clientSecret, pool,
+    async fetch(url, options) {
+      switch (String(url)) {
+        case `${issuer}/.well-known/openid-configuration`:
+          return Response.json(metadata);
+        case metadata.jwks_uri:
+          return Response.json({ keys: [jwk] });
+        case metadata.token_endpoint: {
+          exchanges++;
+          assert.equal(options.method, 'POST');
+          const headers = new Headers(options.headers);
+          const [scheme, encoded] = headers.get('authorization').split(' ');
+          assert.equal(scheme, 'Basic');
+          assert.deepEqual(Buffer.from(encoded, 'base64').toString().split(':').map(decodeURIComponent),
+            [clientId, clientSecret]);
+          const body = new URLSearchParams(options.body);
+          assert.equal(body.get('redirect_uri'), redirectUri);
+          assert.equal(body.get('code'), 'code');
+          assert.equal(body.get('code_verifier'), expectedAttempt.verifier);
+          if (tokenError) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+          const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode({
+            iss: issuer, aud: clientId, sub: 'IdP-Subject-Preserves-Case', exp: now + 300, iat: now,
+            auth_time: now, nonce: expectedAttempt.nonce, ...claims,
+            email: 'ignored@example.test', tenant_id: 'untrusted-tenant', roles: ['coordinator'],
+          })}`;
+          const signature = sign('RSA-SHA256', Buffer.from(payload), wrongSignature ? otherKey : privateKey);
+          return Response.json({ access_token: 'ignored-access-token', token_type: 'Bearer',
+            ...(missingToken ? {} : { id_token: `${payload}.${signature.toString('base64url')}` }) });
+        }
+        default: throw new Error('Unexpected OIDC endpoint');
+      }
+    },
+  });
+  const { authorizationUrl, attempt } = await login.beginLogin();
+  expectedAttempt = attempt;
+  const attempts = new Map([[attempt.state, attempt]]);
+  const callback = new URL(redirectUri);
+  callback.searchParams.set('code', 'code');
+  callback.searchParams.set('state', attempt.state);
+  const takeAttempt = state => {
+    const value = attempts.get(state);
+    attempts.delete(state);
+    return value;
+  };
+  return { authorizationUrl, attempt, now, callback, takeAttempt,
+    complete: (url = callback, take = takeAttempt) => login.completeLogin(url, take),
+    counts: () => ({ exchanges, lookups }) };
+}
+
+test('authorization code with PKCE, state and nonce maps only the verified issuer and subject', async () => {
+  const { authorizationUrl, attempt, now, complete, counts } = await fixture();
+  const params = authorizationUrl.searchParams;
+  assert.equal(params.get('response_type'), 'code');
+  assert.equal(params.get('scope'), 'openid');
+  assert.equal(params.get('max_age'), '0');
+  assert.equal(params.get('state'), attempt.state);
+  assert.equal(params.get('nonce'), attempt.nonce);
+  assert.equal(params.get('code_challenge_method'), 'S256');
+  assert.equal(params.get('code_challenge'), createHash('sha256').update(attempt.verifier).digest('base64url'));
+  const { sessionId, ...principal } = await complete();
+  assert.match(sessionId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(principal, { tenantId: 'local-tenant', userId: 'local-user', authenticatedAt: now * 1000 });
+  await assert.rejects(complete(), /^Error: OIDC login rejected$/);
+  assert.deepEqual(counts(), { exchanges: 1, lookups: 1 });
+});
+
+const rejectedCallbacks = {
+  'wrong state': ({ callback }) => callback.searchParams.set('state', 'wrong-state'),
+  'duplicate state': ({ callback }) => callback.searchParams.append('state', 'duplicate-state'),
+  'duplicate code': ({ callback }) => callback.searchParams.append('code', 'duplicate-code'),
+  'different callback origin': ({ callback }) => { callback.hostname = 'elsewhere.example.test'; },
+  'different callback path': ({ callback }) => { callback.pathname = '/different'; },
+  'expired attempt': ({ attempt }) => { attempt.expiresAt = Date.now() - 1; },
+  'provider authorization denial': ({ callback }) => callback.searchParams.set('error', 'access_denied'),
+  'wrong response issuer': ({ callback }) => callback.searchParams.set('iss', 'https://elsewhere.example.test'),
+};
+for (const [name, change] of Object.entries(rejectedCallbacks)) {
+  test(`rejects ${name} before token exchange`, async () => {
+    const flow = await fixture();
+    change(flow);
+    await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+    assert.deepEqual(flow.counts(), { exchanges: 0, lookups: 0 });
+  });
+}
+
+test('redirect on a different browser has no bound login attempt', async () => {
+  const flow = await fixture();
+  await assert.rejects(flow.complete(flow.callback, () => undefined), /OIDC login rejected/);
+  assert.deepEqual(flow.counts(), { exchanges: 0, lookups: 0 });
+});
+
+const rejectedTokens = {
+  'wrong signing key': { wrongSignature: true },
+  'wrong token issuer': { claims: { iss: 'https://elsewhere.example.test' } },
+  'wrong audience': { claims: { aud: 'another-client' } },
+  'expired token': { claims: { exp: 1 } },
+  'missing ID token': { missingToken: true },
+  'missing subject': { claims: { sub: undefined } },
+  'wrong nonce': { claims: { nonce: 'wrong-nonce' } },
+  'missing authentication time': { claims: { auth_time: undefined } },
+  'stale authentication time': { claims: { auth_time: 1 } },
+  'token endpoint denial': { tokenError: true },
+};
+for (const [name, options] of Object.entries(rejectedTokens)) {
+  test(`rejects ${name} before account lookup`, async () => {
+    const flow = await fixture(options);
+    await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+    assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
+  });
+}
+
+test('valid ID token for an unknown or disabled account is denied', async () => {
+  const flow = await fixture({ registered: false });
+  await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
+});
+
+test('discovery refuses an issuer mismatch', async () => {
+  await assert.rejects(fixture({ discoveryIssuer: 'https://elsewhere.example.test' }), /issuer/i);
+});

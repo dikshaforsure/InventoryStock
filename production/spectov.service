@@ -1,0 +1,27 @@
+[Unit]
+Description=SpectoV HTTPS foundation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=spectov
+Group=spectov
+WorkingDirectory=/opt/spectov
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/spectov/runtime.env
+LoadCredential=database-url:/etc/spectov/credentials/database-url
+LoadCredential=tls-key:/etc/spectov/credentials/tls-key
+Environment=DATABASE_URL_FILE=%d/database-url
+Environment=TLS_KEY_FILE=%d/tls-key
+ExecStart=/usr/bin/node /opt/spectov/production/start.mjs
+Restart=on-failure
+TimeoutStopSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
