@@ -57,6 +57,8 @@ export function abortPending(transaction: IDBTransaction) {
 
 export function lockWork() {
   valid = undefined;
+  isLocked = true;
+  if (typeof window !== 'undefined') setTimeout(recoverIfLive, 1000);
   clearInterval(heartbeat);
   heartbeat = undefined;
   const callback = onLock;
@@ -98,7 +100,10 @@ function renew(): boolean {
   renewing = true;
   const start = sample();
   fetch('/api/session/grant', { cache: 'no-store' })
-    .then(response => response.ok ? response.json() : Promise.reject(new Error('refused')), error => {
+    .then(response => response.ok ? response.json()
+      // Hosted: a server that is restarting or briefly unavailable (5xx) is treated like no connection, not a refusal.
+      : response.status >= 500 && hostedDevice() ? Promise.reject(new TypeError('unavailable'))
+      : Promise.reject(new Error('refused')), error => {
       // The connection dropped meanwhile: continue offline inside the lease instead of locking.
       renewing = false;
       if (valid && !continueOffline()) lockWork();
@@ -111,28 +116,52 @@ function renew(): boolean {
       lastGrant = lease;
       lastWall = Date.now();
       deadlineWall = Date.now() + (lease.expires - lease.serverNow) - 1000;
-    }, error => { renewing = false; if (!(error instanceof TypeError) && valid) lockWork(); });
+    }, error => {
+      renewing = false;
+      if (error?.message === 'unavailable') { if (valid && !continueOffline()) lockWork(); return; }
+      if (!(error instanceof TypeError) && valid) lockWork();
+    });
   return true;
 }
 
 // A page frozen or put in the back-forward cache locked itself on the way out (pagehide, freeze). On return,
 // a hosted device inside its lease reloads: online the server checks the session again, offline the page opens
 // from what this device last saw.
-// Owner request (December 5, 2026): a tab left in the background stays signed in for the whole 7-day session.
-// A page that held a lease and has since locked (frozen, hidden past the 24-hour deadline, or locked on the way
-// out) reloads when it is shown again and the device is online, so the server decides from the session cookie:
-// a live session opens the work; a signed-out, revoked or expired one stays locked. A page that never held a
-// lease (signed out, refused) does not reload.
+// Owner request (December 5, 2026, repeated): in the same browser the sign-in lasts the whole 7 days, whether the tab
+// was minimised, frozen, discarded or closed. On the hosted server a locked page never waits for a sign-in on its own
+// judgement: whenever it is locked and visible with a connection (on locking, on return to the tab, on focus, on
+// reconnecting) it asks the server, and if the session cookie is still live it reopens. A signed-out, revoked or
+// expired session answers 401 and the page stays locked. A sign-out in progress or pending holds this off, and a
+// page reopens at most once every 15 seconds.
+let isLocked = false;
+let probing = false;
+let held = false;
+export const holdRecovery = () => { held = true; };
+const signOutPending = () => { try { return Object.keys(localStorage).some(key => key.startsWith('spectov-h5-sign-out:')); } catch { return true; } };
+function recoverIfLive() {
+  if (!isLocked || held || probing || !hostedDevice() || !connected() || document.visibilityState !== 'visible' || signOutPending()) return;
+  let last = 0;
+  try { last = Number(sessionStorage.getItem('spectov-recovered') ?? 0); } catch { /* none */ }
+  if (Date.now() - last < 15_000) return;
+  probing = true;
+  fetch('/api/session/grant', { cache: 'no-store' }).then(response => {
+    if (!response.ok || held || signOutPending()) return;
+    try { sessionStorage.setItem('spectov-recovered', String(Date.now())); } catch { /* reload anyway */ }
+    location.reload();
+  }, () => undefined).finally(() => { probing = false; });
+}
 if (typeof window !== 'undefined') {
-  const lockedButOnline = () => hostedDevice() && lastGrant !== undefined && valid === undefined && connected();
-  const reopen = () => { if (insideLease() || lockedButOnline()) location.reload(); };
-  window.addEventListener('pageshow', event => { if (event.persisted) reopen(); });
+  const reopen = () => { if (insideLease()) location.reload(); else recoverIfLive(); };
+  window.addEventListener('pageshow', event => { if (event.persisted) reopen(); else recoverIfLive(); });
   document.addEventListener('resume', reopen);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && lockedButOnline()) location.reload(); });
+  document.addEventListener('visibilitychange', recoverIfLive);
+  window.addEventListener('focus', recoverIfLive);
+  window.addEventListener('online', recoverIfLive);
 }
 
 export function beginLease(start: Sample, grant: Grant, locked: () => void) {
   onLock = locked;
+  isLocked = false;
   valid = liveBudget(start, grant);
   lastGrant = grant;
   lastWall = Date.now();

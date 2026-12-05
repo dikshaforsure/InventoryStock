@@ -18,7 +18,7 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const nonblank = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.trim() !== '' && value.length <= max && !value.includes('\0');
-export const succeeded = ['created', 'assigned', 'submitted', 'returned', 'approved', 'delegated', 'withdrawn'];
+export const succeeded = ['created', 'assigned', 'unassigned', 'submitted', 'returned', 'approved', 'delegated', 'withdrawn'];
 const action: Record<CommandKind, CountAction> = { create: 'create', assign: 'assign', submit: 'submit', return: 'return', approve: 'approve',
   delegate: 'delegate', withdraw: 'delegate' };
 // H5 decision 2: the delegated roles and the table that holds each.
@@ -191,14 +191,17 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
 
   app.post('/api/counts/:countId/assignments', async (req, res) => {
     const { countId } = req.params;
-    const { assignments } = req.body ?? {};
+    const { assignments, remove = false } = req.body ?? {};
+    // Production pilot (owner request, December 5, 2026): on the hosted server a Coordinator can also take a counter
+    // off a line of an open count. The assignment is deactivated, never deleted; recordings already made stay.
+    if (typeof remove !== 'boolean' || remove && !hostedPolicy.enabled) { res.sendStatus(400); return; }
     if (!nonblank(countId, 128) || !Array.isArray(assignments) || !assignments.length || assignments.length > 200 ||
         !assignments.every(a => a && typeof a.itemId === 'string' && a.itemId.length <= 128 && typeof a.userId === 'string' && slug.test(a.userId)) ||
         new Set(assignments.map(a => JSON.stringify([a.itemId, a.userId]))).size !== assignments.length) {
       res.sendStatus(400); return;
     }
     const pairs: { itemId: string; userId: string }[] = assignments.map(a => ({ itemId: a.itemId, userId: a.userId }));
-    await runCommand(req, res, 'assign', countId, [pairs], async (db, p) => {
+    await runCommand(req, res, 'assign', countId, remove ? [pairs, 'remove'] : [pairs], async (db, p) => {
       const { rows: [count] } = await db.query('SELECT status, revision, is_open FROM shared_count WHERE tenant_id=$1 AND count_id=$2',
         [p.tenantId, countId]);
       if (!count) return { refuse: 404 };
@@ -207,6 +210,11 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       const { rows: lines } = await db.query('SELECT item_id FROM shared_row WHERE tenant_id=$1 AND count_id=$2 AND item_id=ANY($3)',
         [p.tenantId, countId, pairs.map(pair => pair.itemId)]);
       if (new Set(lines.map(line => line.item_id)).size !== new Set(pairs.map(pair => pair.itemId)).size) return { refuse: 422 };
+      if (remove) {
+        for (const { itemId, userId } of pairs) await db.query(`UPDATE count_assignment SET assignment_active=false, can_count=false
+          WHERE tenant_id=$1 AND user_id=$2 AND item_id=$3`, [p.tenantId, userId, itemId]);
+        return { status: 200, outcome: { disposition: 'unassigned', assignments: pairs.length } };
+      }
       for (const { itemId, userId } of pairs) {
         await db.query(`INSERT INTO count_assignment(tenant_id,user_id,item_id) VALUES ($1,$2,$3)
           ON CONFLICT (tenant_id,user_id,item_id) DO UPDATE SET assignment_active=true, can_count=true`, [p.tenantId, userId, itemId]);

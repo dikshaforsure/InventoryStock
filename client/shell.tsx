@@ -31,7 +31,7 @@ export const hostedDevice = () => { try { return localStorage.getItem('spectov-h
 
 type Link = [id: string, href: string, label: string];
 const nav: Record<Role, Link[]> = {
-  coordinator: [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'New count'], ['reports', '/#/reports', 'Reports'],
+  coordinator: [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'Counts'], ['reports', '/#/reports', 'Reports'],
     ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']],
   counter: [['dashboard', '/#/counts', 'My lines']],
   reviewer: [['dashboard', '/#/counts', 'Review queue']],
