@@ -1087,3 +1087,22 @@ Not run: the owner-launched kit, the physical step, the independent review. Noth
 - Cause not established. The evidence fits a timing-dependent Edge relaunch after the crash better than a candidate defect, but it does not prove it.
 
 Disposition under the owner reporting rule: this is a physical-step failure, reported as the blocker. The run is not a PASS. Next: a rerun of the physical step alone (run-physical-h5.ps1), as the owner did for the H4 follow-up. If it fails again, investigate further before the review. Nothing pushed or deployed.
+
+### H5-01 second owner kit run and physical-step diagnosis (candidate 5b2f4e4)
+
+**Owner run 2.** Automated run work/h5-qual/run-1796443371: **H5-01 AUTOMATED QUALIFICATION COMPLETE**. All gates passed, including full 121 and every focused suite. The kit hashes are unchanged. hashes.sha256 SHA-256 924ab9fb39aad644ab29e40e000c02830238901fc3d2339835df606a84329af4. Physical step work/h5-qual/physical-1796443919 **FAILED** the same way as physical-1796442179: offline-queued, then after Browser.crash the reopened page got net::ERR_CONNECTION_REFUSED. physical.log SHA-256 326a4df70053f86b490cc9d9e082924cbace9a2dd16e83955a55665bc15c6384.
+
+**Diagnosis** (developmental; nothing here is owner evidence, and the folders are labelled dryrun-*):
+- **The mechanism of the refused reopen.** In the profile from physical-1796443919, `Default/Service Worker/Database` no longer exists after the relaunch, while CacheStorage still holds the shell cache. Edge discarded its service worker database on starting after the crash. With no registration, the navigation went to the network, and the server was stopped. In the profile from physical-1796442179 the database exists, holds the app's registration, and was reopened about 22 s after the relaunch.
+- **Excluded:**
+  - h5 code: no change to the service worker, the registration, the shell manifest, site-data clearing or the fixtures; the /api middleware does not cover static files.
+  - Path length: a headed repro with the physical launch options and a profile path as long as the physical one served the reopened page 3 times out of 3.
+  - Headless (5 of 5) and headed (3 of 3) repros of the crash-and-reopen also served the page.
+- **Standalone physical step at h5 passes.** I ran run-physical-h5.ps1 alone on this machine (work/h5-qual/dryrun-physical-1796444287-claude-pass). It reached delivered-once. physical.log SHA-256 facade649689698ab28480cd3b1e8dfb302b72469bd2b8be002156a74df50601.
+- **The owner's sequence fails.** The full automated run (dryrun-1796444412-claude-seq, complete) followed at once by the physical step (dryrun-physical-1796444949-claude-seq-fail) failed. This time it failed earlier, at startup: after a successful recovery exchange the page locked itself ("Protected work is locked…"). This is the same stage as the earlier H3 physical failure 1796366771 at 71fb14d, which predates H5. physical.log SHA-256 fbb6d33ca3590bf053b4a3ca95749ef7d6fd0693429c8e1939fee28dd7a2b4b9.
+- **Conclusion.**
+  - Under the heavy disk and CPU load that follows the automated run, the physical step fails in more than one way: Edge's service worker database discarded after the crash, and the client's lease continuity check failing at startup.
+  - Started on its own, it passes at the same candidate.
+  - No evidence points to an H5 defect. The kit's sequence (physical directly after the automated gates) is the same as the H4 kit's, so why load now tips it over is not established.
+
+Disposition: the physical gate is still unmet for 5b2f4e4. No owner run has passed it. Proposed next step for the owner: run the physical step alone on a settled machine (run-physical-h5.ps1), as the owner did for the H4 follow-up. Nothing pushed or deployed.
