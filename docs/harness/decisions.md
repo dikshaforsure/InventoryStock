@@ -345,3 +345,11 @@ The owner asked for clearer screens for new users, an original look and a workin
 ## Production pilot: view-only tabs follow the synced draft (December 6, 2026)
 
 The owner reported a phone tab that opened a line read-only and never showed the values typed on the laptop. Cause: the accepted rule keeps one editing tab per line on each device (another tab on the phone held the line), and the hosted live sync ran only in that editing tab. Now, on the hosted server only, a view-only tab also refreshes every few seconds and shows the newest draft synced from any device, for display only (it saves and claims nothing). Its notice says in plain words why it is view only and how to edit here (close the other tab, or Take ownership). The one-editor-per-device rule is unchanged.
+
+## Production pilot: one editor at a time across devices (December 6, 2026, second decision)
+
+The owner asked that the same work opened on two devices never be editable on both: "the later one should be read only by default with an option of take ownership", with the same syncing everywhere in the app. This replaces, on the hosted server only, the December 5 rule that let every device edit and opened the newest synced draft by itself (two editors adopting each other's drafts is what made sync stop after the first update).
+1. **One editor.** For each account and screen (a count line, Create a new count, a count's assignments, its Reviewer and resolver choices, and the resolver's screen), the first tab to open it edits it. Any other tab or device opening the same screen is view-only: inputs are read-only or inert and it saves nothing. Table `production_editor` (migration `017-production-editor.sql`), endpoint `/api/editor`. The editing tab renews its hold every 5 seconds; the hold ends when that tab closes, or lapses after 2 minutes without renewal (device asleep).
+2. **Follow.** A view-only screen shows the editor's synced work within a few seconds.
+3. **Take ownership.** Moves the hold to this tab; the previous editor becomes view-only within seconds and follows.
+4. **Offline.** A tab that cannot reach the server edits as before, so offline counting is never blocked. Navigation-only state (which screen is open, sheet filter and sort) is not locked. The People and Catalog pages submit each change at once and have no drafts to lock.

@@ -165,7 +165,7 @@ export function CountsApp() {
     void autoResume(home.scope, route(location.hash).view === 'home', entry => takeSheetView(home.scope, entry));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [home?.scope]);
-  useWorkspace({ scope: home?.scope ?? '', key: 'screen', label: screenLabel[route(hash).view], route: '/' + (hash || '#/counts'),
+  useWorkspace({ scope: home?.scope ?? '', lock: false, key: 'screen', label: screenLabel[route(hash).view], route: '/' + (hash || '#/counts'),
     state: { hash }, restore: () => undefined, empty: value => route(String(value.hash)).view === 'home' });
 
   // Production pilot: the Dashboard and Reports stay current: they reload on arrival and every 15 seconds while shown.
@@ -720,7 +720,7 @@ function Sheet({ countId, scope, busy, reloadKey, act }: { countId: string; scop
   const [notice, setNotice] = useState('');
   const [returnReason, setReturnReason] = useState('');
   const anchorRow = useRef<HTMLTableRowElement>(null);
-  const workspace = useWorkspace({ scope, key: 'sheet:' + countId, route: '/#/counts/' + encodeURIComponent(countId),
+  const workspace = useWorkspace({ scope, lock: false, key: 'sheet:' + countId, route: '/#/counts/' + encodeURIComponent(countId),
     state: { returnReason, filter: context.filter, sort: context.sort, anchor: context.anchor },
     label: returnReason ? `Writing a return reason for "${detail?.name ?? 'a count'}"` : `Working on the count sheet "${detail?.name ?? 'a count'}"`,
     restore: value => { setReturnReason(String(value.returnReason ?? '')); },
