@@ -29,3 +29,17 @@ test('duration cap, qualification, gaps and clock anomalies fail closed', () => 
     assert.equal(check(after(1)), false);
   }
 });
+
+test('an online-only lease is live only while connected and never comes back by itself', () => {
+  let connected = true;
+  const online = { ...grant, qualified: 'online' };
+  const check = liveBudget(start, online, () => connected);
+  assert.equal(check(after(400)), true);
+  connected = false;
+  assert.equal(check(after(800)), false);
+  connected = true;
+  assert.equal(check(after(1200)), false);
+  assert.equal(liveBudget(start, { ...online, qualified: 'offline' }, () => true)(start), false);
+  // The online-only lease keeps every other bound: it still expires early.
+  assert.equal(liveBudget(start, online, () => true)(after(4000)), false);
+});

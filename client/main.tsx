@@ -11,7 +11,7 @@ import {
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type DraftChoice, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
 import { preview } from './preview';
-import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
+import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import './style.css';
 import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
@@ -215,7 +215,7 @@ function App() {
     };
   }, []);
 
-  if (error) return <main role="alert">{error}</main>;
+  if (error) return <main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>;
   // The session controls follow the page's own controls, so the existing document order is unchanged.
   if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;
   if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /><SignOutButton /></div>;
@@ -617,6 +617,7 @@ function Editor({ item, entry, token, onRevision }: {
       {selectedItem && <nav aria-label="Count sheet"><a href={sheetLink(item.stocktake)}>Back to count sheet</a></nav>}
       <h1>{item.stocktake}</h1>
       <p>{item.shelf}</p>
+      {item.lease.qualified === 'online' && <p aria-label="Device mode">{onlineOnlyNotice}</p>}
       {item.count?.status === 'returned' && item.count.returnReason &&
         <p aria-label="Return reason">Returned: {item.count.returnReason} · count revision {item.count.revision}</p>}
       {item.count?.signInRequired && <p role="alert">Sign in again to record. Recording after Return needs a fresh sign-in.</p>}

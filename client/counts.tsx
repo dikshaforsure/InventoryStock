@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { beginLease, lockWork, lockedMessage, requireLease, sample, type Grant } from './lease';
+import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
 import { adoptScope, SignOutButton } from './session';
 
@@ -172,7 +172,7 @@ export function CountsApp() {
     await settle(waiting, response.ok ? (succeeded ? 200 : 409) : response.status, outcome);
   });
 
-  if (error) return <main role="alert">{error}</main>;
+  if (error) return <main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>;
   if (!home) return <main role="status">Loading My Counts…</main>;
   const current = route(hash);
   return <div className="protected-editor"><main>

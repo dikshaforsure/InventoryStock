@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -8,7 +8,7 @@ import { createApp } from '../dist/server/app.js';
 import { admit } from '../dist/server/sessions.js';
 import { database, httpsUrl, required, secret } from './config.mjs';
 import { productionOidc } from './oidc.mjs';
-import { loginAttempts, sessions } from './session.mjs';
+import { loginAttempts, readCookie, sessions } from './session.mjs';
 
 const loopback = '127.0.0.1';
 const origin = httpsUrl(required('PUBLIC_ORIGIN'), 'PUBLIC_ORIGIN');
@@ -51,7 +51,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='012-production-accounts.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='013-production-devices.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.
@@ -95,13 +95,58 @@ upstream.get(['/', '/index.html'], async (req, res, next) => {
   noStore(res).redirect(303, '/login');
 });
 
-// Device policy (owner decision 2026-12-05): online only. No device is qualified for protected offline
-// work, so no physical device qualification applies; any browser holding a live session may work, and
-// every write is still re-checked against the session registry at commit. 'locked' refuses every
-// protected route and is the default when the policy is not configured.
-const devicePolicy = process.env.DEVICE_POLICY ?? 'locked';
-if (!['locked', 'online'].includes(devicePolicy)) throw new Error('Invalid DEVICE_POLICY');
-const qualified = () => devicePolicy === 'online';
+// Device policy (owner decision 2026-12-05). A device enrolled for this tenant is qualified for protected
+// offline work under the existing 24-hour lease and recovery rules. Every other signed-in browser is
+// online-only: it works while connected, locks when it is not, and is refused protected recovery.
+const deviceCookie = '__Host-spectov-device';
+const digest = value => createHash('sha256').update(value).digest('hex');
+const page = (res, status, body) => noStore(res).status(status).type('html')
+  .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>SpectoV device</title>${body}`);
+const liveSession = async req => {
+  const principal = session.read(req);
+  return principal && await admit(pool, principal) ? principal : null;
+};
+
+upstream.get('/device/enroll', (req, res) => {
+  const code = typeof req.query.code === 'string' && /^[A-Za-z0-9_-]{24}$/.test(req.query.code) ? req.query.code : '';
+  page(res, code ? 200 : 400, code ? `<h1>Qualify this device for offline work</h1>
+    <p>Only do this on the device your Coordinator named. Work saved here stays usable offline for up to 24 hours after sign-in.</p>
+    <form method="post"><input type="hidden" name="code" value="${code}"><button type="submit">Qualify this device</button></form>`
+    : '<p>This enrollment link is incomplete.</p>');
+});
+upstream.post('/device/enroll', express.urlencoded({ extended: false, limit: '1kb' }), async (req, res) => {
+  if (req.get('origin') !== origin.origin) return page(res, 403, '<p>Enrollment must be confirmed on this site.</p>');
+  try {
+    const principal = await liveSession(req);
+    if (!principal) return page(res, 401, '<p>Sign in first. <a href="/login">Sign in</a></p>');
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const key = randomBytes(32).toString('base64url');
+    const result = await pool.query(`UPDATE production_device SET device_hash=$3, enrolled_at=now()
+      WHERE code_hash=$1 AND tenant_id=$2 AND device_hash IS NULL AND revoked_at IS NULL AND code_expires_at > now()
+      RETURNING label`, [digest(code), principal.tenantId, digest(key)]);
+    if (result.rowCount !== 1) return page(res, 403, '<p>This enrollment code is not valid, was already used or has expired.</p>');
+    noStore(res).append('Set-Cookie', `${deviceCookie}=${key}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=34560000`);
+    page(res, 200, `<p>This device is now qualified for offline work as <b>${result.rows[0].label}</b>. <a href="/">Continue</a></p>`);
+  } catch {
+    page(res, 503, '<p>Enrollment is unavailable. Try again.</p>');
+  }
+});
+upstream.use('/api', async (req, _res, next) => {
+  req.spectovQualified = false;
+  const principal = session.read(req);
+  const key = readCookie(req, deviceCookie);
+  if (principal && key) {
+    try {
+      const { rowCount } = await pool.query(`SELECT 1 FROM production_device WHERE device_hash=$1 AND tenant_id=$2
+        AND revoked_at IS NULL`, [digest(key), principal.tenantId]);
+      req.spectovQualified = rowCount === 1;
+    } catch (error) {
+      return next(error);
+    }
+  }
+  next();
+});
+const qualified = req => req.spectovQualified === true ? true : 'online';
 const app = createApp(pool, session.read, qualified, session.read);
 app.set('trust proxy', ip => ip === loopback);
 upstream.use(app);

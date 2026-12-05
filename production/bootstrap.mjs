@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { database, httpsUrl, transaction } from './config.mjs';
 
@@ -92,6 +93,24 @@ async function disable(db, tenant, user) {
     WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at <= $3`, [tenant, user, now]);
 }
 
+// A one-time code, valid for 15 minutes, that qualifies the device redeeming it for offline work.
+// Re-issuing a code for a label replaces that device: the earlier one becomes online-only.
+async function device(db, tenant, label) {
+  const code = randomBytes(18).toString('base64url');
+  const hash = createHash('sha256').update(code).digest('hex');
+  await db.query(`INSERT INTO production_device (tenant_id,label,code_hash,code_expires_at)
+    VALUES ($1,$2,$3,now() + interval '15 minutes') ON CONFLICT (tenant_id,label) DO UPDATE
+    SET code_hash=EXCLUDED.code_hash, code_expires_at=EXCLUDED.code_expires_at, device_hash=NULL, enrolled_at=NULL, revoked_at=NULL`,
+    [tenant, label, hash]);
+  return `Within 15 minutes, sign in on the device and open /device/enroll?code=${code}`;
+}
+
+async function deviceRevoke(db, tenant, label) {
+  const result = await db.query(`UPDATE production_device SET revoked_at=now() WHERE tenant_id=$1 AND label=$2
+    AND revoked_at IS NULL`, [tenant, label]);
+  if (!result.rowCount) throw new Error('No such active device in this tenant');
+}
+
 const [command, tenant, ...args] = process.argv.slice(2);
 const [user, role, target, delegator] = args;
 const roleArgs = { coordinator: 2, counter: 3, reviewer: 4, resolver: 4 };
@@ -100,6 +119,7 @@ const valid = slug.test(tenant ?? '') && (
   (command === 'catalog' && args.length === 1 && user.length > 0) ||
   (command === 'user' && args.length === 3 && slug.test(user)) ||
   (command === 'disable' && args.length === 1 && slug.test(user)) ||
+  (['device', 'device-revoke'].includes(command) && args.length === 1 && slug.test(user)) ||
   (command === 'role' && Object.hasOwn(roleArgs, role) && args.length === roleArgs[role] && slug.test(user) &&
     (target === undefined || text(target, 160)) && (delegator === undefined || slug.test(delegator))));
 
@@ -107,7 +127,7 @@ if (!valid) throw new Error('See production/README.md for tenant, user, role and
 
 const pool = await database();
 try {
-  await transaction(pool, async db => {
+  const message = await transaction(pool, async db => {
     if (command === 'tenant') {
       await db.query('INSERT INTO production_tenant VALUES ($1) ON CONFLICT DO NOTHING', [tenant]);
       return;
@@ -117,9 +137,11 @@ try {
     if (command === 'catalog') return catalog(db, tenant, user);
     if (command === 'user') return account(db, tenant, ...args);
     if (command === 'disable') return disable(db, tenant, user);
+    if (command === 'device') return device(db, tenant, user);
+    if (command === 'device-revoke') return deviceRevoke(db, tenant, user);
     return provisionRole(db, tenant, ...args);
   });
-  console.log(`${command} operation complete`);
+  console.log(typeof message === 'string' ? message : `${command} operation complete`);
 } catch (error) {
   console.error(error.code ? `${command} failed (${error.code})` : error.message);
   process.exitCode = 1;

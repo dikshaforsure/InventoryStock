@@ -75,8 +75,12 @@ function checkpointFrom(input: unknown) {
   };
 }
 
+// A device profile: true for a device qualified for protected offline work, 'online' for an online-only
+// device (pilot decision 2026-12-05: it may work while connected, never offline and never through
+// protected recovery), false for neither.
+export type DeviceProfile = boolean | 'online';
 export function createApp(pool: Pool, authenticate: (request: Request) => Principal | null = () => null,
-  qualifiedProfile: (request: Request, principal: Principal) => boolean = () => false,
+  qualifiedProfile: (request: Request, principal: Principal) => DeviceProfile = () => false,
   reauthenticate: (request: Request) => Principal | null = () => null,
   beginRecovery?: (request: Request, item: RecoveryItem) => Promise<string | null>,
   verifyTarget: (request: Request) => Promise<boolean> = async () => true) {
@@ -169,7 +173,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
 
   // With a transaction client, the session check holds its lock until that transaction ends.
   const current = async (request: Request, principal: Principal, db?: PoolClient) =>
-    qualifiedProfile(request, principal) && await verifyTarget(request) && sameSession(principal, reauthenticate(request)) &&
+    Boolean(qualifiedProfile(request, principal)) && await verifyTarget(request) && sameSession(principal, reauthenticate(request)) &&
     await live(db ?? pool, principal);
   registerRecordings(app, pool, current);
   registerSessions(app, pool, current);
@@ -213,7 +217,7 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     const selected = selection(request);
     if (selected === undefined) { response.sendStatus(400); return; }
     const item = await assignedRow(principal, selected);
-    if (!item || !qualifiedProfile(request, principal) || !await verifyTarget(request)) {
+    if (!item || qualifiedProfile(request, principal) !== true || !await verifyTarget(request)) {
       response.sendStatus(403);
       return;
     }

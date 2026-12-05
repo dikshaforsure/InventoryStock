@@ -1,6 +1,6 @@
 # SpectoV production foundation
 
-This package starts the compiled shell and the existing fail-closed API behind a single-origin HTTPS listener, with OIDC sign-in wired in (see Sign-in below). Devices are online-only. Recovery is not wired; it waits for H5-02.
+This package starts the compiled shell and the existing fail-closed API behind a single-origin HTTPS listener, with OIDC sign-in wired in (see Sign-in below). Enrolled devices are qualified for offline work and every other browser is online-only (see Devices). Recovery is not wired; it waits for H5-02.
 
 ## Build and start templates
 
@@ -14,7 +14,7 @@ For local staging set `PUBLIC_ORIGIN=https://127.0.0.1:4184`, `TLS_PORT=4184`, `
 
 ## Empty database and administration
 
-Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus `012-production-accounts.sql` in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
+Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus `012-production-accounts.sql` and `013-production-devices.sql` in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
 
 Run each administrative operation with the intended production database configured and verified first. Tenant and user IDs are lower-case slugs of up to 64 characters. Subjects are case-sensitive opaque identifiers taken from the provider and the issuer must match the configured issuer exactly. A verified issuer and subject have one provisioned account mapping to one tenant in this foundation.
 
@@ -45,8 +45,12 @@ Install the isolated dependency with `npm install --prefix production` and run `
 
 `node production/bootstrap.mjs disable TENANT USER` refuses future sign-ins for that account and ends every session it has open.
 
-`DEVICE_POLICY` is `online` for the pilot (owner decision, 2026-12-05): devices only resume work online, so none is qualified for protected offline work and no device qualification applies. Any browser with a live session may work, and every write is re-checked against the session registry. The editor still saves drafts on the device during a brief disconnection, within the sign-in's 24-hour lease. Those drafts reach the server only through a live session. If the policy is not set it defaults to `locked`, which refuses every protected route even after sign-in.
+### Devices (owner decision 2026-12-05)
+
+A device enrolled for the tenant (Laptop A) is qualified for protected offline work under the existing 24-hour lease and recovery rules. Every other signed-in browser (Tablet B) is online-only. It works while connected. It locks protected work when it goes offline or misses a server check (every 5 seconds), and saved work stays on the device. It is refused protected recovery, and the lock stays until the page is reloaded online. No device is primary: both use the same server sync, checkpoints and conflict rules.
+
+Enroll a device: `node production/bootstrap.mjs device TENANT LABEL` prints a one-time link (15 minutes). Sign in on that device, open the link and confirm. `device-revoke TENANT LABEL` returns the device to online-only. Re-issuing a code for a label replaces the earlier device.
 
 ## Local staging check
 
-`node production/staging-check.mjs [online|locked]` runs the server against a synthetic HTTPS identity provider and checks sign-in, the redirect, the binding and replay refusals, unprovisioned identities, cookie tampering account disabling, and (online) the first vertical slice: a Coordinator creates and assigns a count, a counter saves a draft on one device and resumes it after signing in on another. It needs `openssl`, a build, ports 4183 to 4185 and a migrated disposable database in `DATABASE_URL` (for example on port 55481).
+`node production/staging-check.mjs` runs the server against a synthetic HTTPS identity provider and checks sign-in, the redirect, the binding and replay refusals, unprovisioned identities, cookie tampering account disabling, device enrollment and revocation, and the first vertical slice: a Coordinator creates and assigns a count, a counter saves a draft on one device and resumes it after signing in on another. It needs `openssl`, a build, ports 4183 to 4185 and a migrated disposable database in `DATABASE_URL` (for example on port 55481).
