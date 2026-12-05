@@ -53,24 +53,24 @@ test('every role end to end: setup, counting, a resolved conflict, submit, appro
   const countName = `Audit ${run}`;
   const people = [];
   try {
-    // Coordinator: lands on My Counts, adds catalog items, sets up the count, assigns and delegates.
+    // Coordinator: lands on the Dashboard, adds catalog items, sets up the count, gives tasks and delegates.
     const coord = await person(`sub-${coordinator}`);
     people.push(coord);
     const c = coord.page;
-    await expect(c.getByRole('heading', { name: 'My Counts' })).toBeVisible();
+    await expect(c.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
     await c.getByRole('link', { name: 'Catalog' }).click();
     await c.getByLabel(/One item per line/).fill(`gloves-${run}, Gloves ${run}, Aisle 1, 10, 10\ntape-${run}, Tape ${run}, Aisle 2, 6, 12`);
     await c.getByRole('button', { name: 'Save items' }).click();
     await expect(c.getByRole('status')).toHaveText('Saved 2 items.');
     // Text typed into an admin form and not submitted survives leaving the page.
-    await c.getByRole('link', { name: 'Devices' }).click();
+    await c.getByRole('link', { name: 'Offline devices' }).click();
     await c.getByLabel('Device name').fill('lap');
     await c.getByRole('link', { name: 'People' }).click();
-    await c.getByRole('link', { name: 'Devices' }).click();
+    await c.getByRole('link', { name: 'Offline devices' }).click();
     await expect(c.getByLabel('Device name')).toHaveValue('lap');
     await expect(c.getByRole('note')).toHaveText('Restored text you had not saved yet.');
-    await c.getByRole('link', { name: 'Back to SpectoV' }).click();
-    await expect(c.getByRole('heading', { name: 'My Counts' })).toBeVisible();
+    await c.getByRole('link', { name: 'Dashboard' }).click();
+    await expect(c.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
     await c.getByRole('link', { name: 'Set up a count' }).click();
     await c.getByLabel('Count name').fill(countName);
@@ -78,9 +78,15 @@ test('every role end to end: setup, counting, a resolved conflict, submit, appro
     await c.getByLabel(`Tape ${run} (pack 6, on hand 12)`).check();
     await c.getByRole('button', { name: 'Create count' }).click();
     await expect(setupStatus(c)).toHaveText('Create count: done.');
-    await c.getByRole('checkbox', { name: `Assign Gloves ${run}` }).check();
-    await c.getByRole('checkbox', { name: `Assign Tape ${run}` }).check();
-    await c.getByLabel('Counter').fill(counterA);
+    // People lists everyone under their role; "Give a task" opens the count with that person already chosen.
+    await c.getByRole('link', { name: 'People' }).click();
+    const rowA = c.getByRole('row', { name: new RegExp(counterA) });
+    await expect(rowA).toContainText('No open task');
+    await rowA.getByRole('combobox').selectOption({ label: countName });
+    await rowA.getByRole('button', { name: 'Give a task' }).click();
+    await expect(c.getByRole('heading', { name: countName })).toBeVisible();
+    await expect(c.getByLabel('Counter')).toHaveValue(counterA);
+    await c.getByRole('button', { name: 'Select all lines' }).click();
     await c.getByRole('button', { name: 'Assign' }).click();
     await expect(setupStatus(c)).toHaveText('Assign counters: done.');
     await c.getByRole('checkbox', { name: `Assign Gloves ${run}` }).check();
@@ -93,6 +99,14 @@ test('every role end to end: setup, counting, a resolved conflict, submit, appro
       await c.getByRole('button', { name: 'Delegate', exact: true }).click();
       await expect(setupStatus(c)).toContainText('done.');
     }
+    await c.getByRole('link', { name: 'People' }).click();
+    for (const [group, user, task] of [['Counters', counterA, 'counting'], ['Reviewers', reviewer, 'reviewing'],
+      ['Conflict resolvers', resolver, 'resolving conflicts in']]) {
+      await expect(c.locator('section', { has: c.getByRole('heading', { name: new RegExp('^' + group) }) })
+        .getByRole('row', { name: new RegExp(user) })).toContainText(`${task} ${countName}`);
+    }
+    await c.getByRole('link', { name: 'Dashboard' }).click();
+    await expect(c.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
     // Counter B records Gloves and keeps it queued; counter A records and sends first, so B's queued recording
     // is based on an older revision and becomes a competing observation when B sends it.
@@ -153,10 +167,16 @@ test('every role end to end: setup, counting, a resolved conflict, submit, appro
 
     // The Coordinator sees the approved count and its report.
     await c.goto('/#/counts');
-    await c.getByRole('link', { name: countName, exact: true }).click();
+    await c.getByRole('table').getByRole('link', { name: countName, exact: true }).click();
     await expect(c.getByText('Status: Approved')).toBeVisible();
     await c.getByRole('link', { name: 'Open final report' }).click();
     await expect(c.getByRole('button', { name: 'Download CSV' })).toBeVisible();
+    await c.getByRole('link', { name: 'Reports' }).click();
+    await c.getByRole('link', { name: `Final report: ${countName}` }).click();
+    await expect(c.getByRole('heading', { name: `Final report: ${countName}` })).toBeVisible();
+    // A signed-in Coordinator who opens the bare site address lands on the Dashboard, not an error.
+    await c.goto('/');
+    await expect(c.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   } finally {
     for (const { context } of people) await context.close();
   }

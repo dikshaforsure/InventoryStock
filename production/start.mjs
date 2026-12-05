@@ -10,6 +10,7 @@ import { database, httpsUrl, required, secret } from './config.mjs';
 import { registerCatalogPage } from './catalog.mjs';
 import { registerDevicePage } from './devices.mjs';
 import { registerWorkspace } from './workspace.mjs';
+import { registerPeople } from './people.mjs';
 import { inviteClaimer, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { loginAttempts, readCookie, sessions } from './session.mjs';
@@ -159,18 +160,43 @@ const keepDrafts = `(() => {
     if (event.target.querySelector('input:not([type=hidden]), textarea')) sessionStorage.removeItem(key);
   });
 })();`;
-// Server-rendered pages (sign-in notices, enrollment, People, Catalog, Devices) share the app's look.
-const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;color:#162920;background:#f0f4ed}
-header{padding:.9rem 1.5rem;background:#1f4d3a;color:#fff;font-weight:700;font-size:1.15rem}
-main{width:min(100% - 2rem,52rem);margin:2rem auto;padding:1.25rem;background:#fff;border:1px solid #b8c9bc;border-radius:.75rem}
-a{color:#1f6b4a}h1{font-size:1.5rem;margin:.5rem 0 1rem}label{display:inline-block;margin:.4rem 1rem .4rem 0}
-input,textarea{font:inherit;padding:.5rem;border:1px solid #72877a;border-radius:.3rem}textarea{width:100%}
-button{font:inherit;padding:.55rem .9rem;background:#1f6b4a;color:#fff;border:0;border-radius:.4rem;cursor:pointer}
-table{width:100%;border-collapse:collapse;margin-top:1.25rem}th,td{text-align:left;padding:.55rem .6rem;border-bottom:1px solid #dbe5dd}
-thead th{font-size:.8rem;text-transform:uppercase;color:#4a5f52}[role=status]{padding:.6rem .8rem;background:#eef6f0;border-radius:.4rem}`;
-const page = (res, status, body) => noStore(res).status(status).type('html')
+// Server-rendered pages (sign-in notices, enrollment, People, Catalog, Devices) share the app's look. A page
+// given an active section is a Coordinator page and gets the full shell: top bar, sidebar and footer.
+const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#1c2b23;background:#f3f6f4}
+.topbar{display:flex;align-items:center;gap:1rem;height:3.5rem;padding:0 1.5rem;background:#17402f;color:#fff}
+.brand{font-weight:800;font-size:1.2rem;color:#fff;text-decoration:none;letter-spacing:.02em}.brand small{font-weight:500;opacity:.75;margin-left:.5rem;font-size:.85rem}
+.topbar .who{margin-left:auto;font-size:.9rem;opacity:.9}
+.layout{display:grid;grid-template-columns:15rem 1fr;min-height:calc(100vh - 3.5rem)}
+.sidebar{background:#fff;border-right:1px solid #dbe5dd;padding:1rem .75rem}.sidebar a{display:block;padding:.6rem .8rem;margin:.1rem 0;border-radius:.45rem;color:#2c4337;text-decoration:none;font-weight:600}
+.sidebar a:hover{background:#eef5f0}.sidebar a.active{background:#1f6b4a;color:#fff}.sidebar .group{margin:1.1rem .8rem .3rem;font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:#7a8d81}
+.content{display:flex;flex-direction:column}main{width:min(100% - 2rem,62rem);margin:1.5rem auto;flex:1}
+.plain main{width:min(100% - 2rem,40rem);margin:3rem auto;padding:1.5rem;background:#fff;border:1px solid #dbe5dd;border-radius:.75rem}
+footer{padding:1rem 1.5rem;color:#6b7f72;font-size:.82rem;border-top:1px solid #dbe5dd;background:#fff}
+.card{background:#fff;border:1px solid #dbe5dd;border-radius:.75rem;padding:1.1rem 1.25rem;margin-bottom:1rem;box-shadow:0 1px 2px rgb(0 0 0/.04)}
+a{color:#1f6b4a}h1{font-size:1.6rem;margin:0 0 1rem}h2{font-size:1.1rem;margin:0 0 .3rem}.muted{color:#6b7f72;font-size:.9rem}
+label{display:inline-flex;flex-direction:column;gap:.3rem;margin:.4rem 1rem .4rem 0;font-weight:600;font-size:.9rem}label.check{flex-direction:row;align-items:center}
+input,textarea,select{font:inherit;padding:.5rem .6rem;border:1px solid #b5c4ba;border-radius:.4rem;background:#fff}textarea{width:100%}
+.row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.25rem}form.inline{display:inline-flex;gap:.4rem;align-items:center;margin:0}
+button{font:inherit;padding:.5rem .95rem;background:#1f6b4a;color:#fff;border:0;border-radius:.4rem;cursor:pointer;font-weight:600}
+button:hover{background:#17402f}button.secondary{background:#e5efe8;color:#17402f}button.secondary:hover{background:#d3e4d8}button.danger{background:#fff;color:#9b2c1a;border:1px solid #e3b5ab}button.danger:hover{background:#fbeae6}
+table{width:100%;border-collapse:collapse;margin-top:.75rem}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #e6ede8;vertical-align:middle}
+thead th{font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:#6b7f72}td.actions{white-space:nowrap}
+.count{display:inline-block;min-width:1.6rem;padding:0 .45rem;border-radius:1rem;background:#e5efe8;color:#17402f;font-size:.8rem;text-align:center}
+.badge{display:inline-block;padding:.15rem .55rem;border-radius:1rem;font-size:.78rem;font-weight:700}.badge.joined{background:#dcf1e3;color:#17603c}
+.badge.invited{background:#fff3d6;color:#7a5600}.badge.disabled{background:#f6e0dc;color:#8a2c1b}
+.chip{display:inline-block;margin:.1rem 0;padding:.15rem .5rem;border-radius:.35rem;background:#eef3f8;color:#2a4766;font-size:.82rem}
+[role=status]{padding:.7rem .9rem;background:#e8f5ec;border-left:4px solid #1f6b4a;border-radius:.4rem}[role=note]{padding:.6rem .9rem;background:#eef3f8;border-radius:.4rem}
+@media (max-width:760px){.layout{grid-template-columns:1fr}.sidebar{display:flex;flex-wrap:wrap;border-right:0;border-bottom:1px solid #dbe5dd}.sidebar .group{display:none}}`;
+const sections = [['dashboard', '/#/counts', 'Dashboard'], ['setup', '/#/setup', 'Set up a count'], ['reports', '/#/reports', 'Reports'],
+  ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog'], ['devices', '/admin/devices', 'Offline devices']];
+const sidebar = active => `<aside class="sidebar"><nav aria-label="Sections">${sections.map(([id, href, label], index) =>
+  `${index === 0 ? '<div class="group">Work</div>' : index === 3 ? '<div class="group">Manage</div>' : index === 5 ? '<div class="group">Settings</div>' : ''}<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav></aside>`;
+const footer = '<footer>SpectoV stock counts · Your work saves on this device and follows you to your other devices automatically.</footer>';
+const page = (res, status, body, active) => noStore(res).status(status).type('html')
   .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>SpectoV</title><style>${pageStyle}</style>
-<header>SpectoV</header><main>${body}</main><script>${keepDrafts}</script>`);
+<header class="topbar"><a class="brand" href="/#/counts">SpectoV<small>Stock counts</small></a>${active ? '<span class="who">Coordinator</span>' : ''}</header>
+${active ? `<div class="layout">${sidebar(active)}<div class="content"><main>${body}</main>${footer}</div></div>`
+    : `<div class="plain"><main>${body}</main></div>`}<script>${keepDrafts}</script>`);
 const liveSession = async req => {
   const principal = session.read(req);
   return principal && await admit(pool, principal) ? principal : null;
@@ -180,6 +206,7 @@ registerInvitePage(upstream, { pool, origin, liveSession, page });
 registerDevicePage(upstream, { pool, origin, liveSession, page });
 registerCatalogPage(upstream, { pool, origin, liveSession, page });
 registerWorkspace(upstream, { pool, origin, liveSession });
+registerPeople(upstream, { pool, liveSession });
 
 upstream.get('/device/enroll', (req, res) => {
   const code = typeof req.query.code === 'string' && /^[A-Za-z0-9_-]{24}$/.test(req.query.code) ? req.query.code : '';

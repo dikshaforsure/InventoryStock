@@ -30,19 +30,22 @@ export function registerDevicePage(app, { pool, origin, liveSession, page }) {
       FROM production_device WHERE tenant_id=$1 ORDER BY label`, [principal.tenantId]);
     const state = row => row.revoked_at ? 'Online-only (revoked)' : row.enrolled_at ? 'Qualified for offline work'
       : row.pending ? 'Link issued, not used yet' : 'Link expired';
-    page(res, status, `<p><a href="/#/counts">Back to SpectoV</a> · <a href="/admin/invites">People</a> · <a href="/admin/catalog">Catalog</a></p><h1>Devices</h1>
+    page(res, status, `<h1>Offline devices</h1>
       ${notice}
-      <p>A device you qualify here can keep working offline for up to 24 hours after sign-in. Every other device works
-      online only. Create a link, then open it on the device while signed in to SpectoV. It works once, for 15 minutes.</p>
+      <section class="card"><h2>What is this?</h2>
+      <p>SpectoV works on any phone, tablet or laptop while it is online; nothing to set up. Use this page only for a device
+      that must keep counting <b>without a connection</b> (for example a laptop in a warehouse with no signal). That device
+      keeps working offline for up to 24 hours after sign-in, and its unsent counts are kept safe until it reconnects.</p>
+      <p class="muted">How: name the device and create a link, then open the link on that device while signed in. The link works once, for 15 minutes.</p>
       <form method="post"><input type="hidden" name="action" value="issue">
         <label>Device name <input name="label" required pattern="[a-z0-9][a-z0-9-]{0,63}" placeholder="e.g. laptop-a"></label>
         <button type="submit">Create enrollment link</button>
-      </form>
+      </form></section>
       <table><thead><tr><th>Device</th><th>Status</th><th></th></tr></thead><tbody>
       ${rows.map(row => `<tr><td>${escape(row.label)}</td><td>${state(row)}</td><td>${row.enrolled_at && !row.revoked_at
         ? `<form method="post"><input type="hidden" name="action" value="revoke"><input type="hidden" name="label"
           value="${escape(row.label)}"><button type="submit">Make online-only</button></form>` : ''}</td></tr>`).join('')}
-      </tbody></table>`);
+      </tbody></table>`, 'devices');
   }
   app.get('/admin/devices', async (req, res) => {
     const principal = await coordinator(req).catch(() => null);

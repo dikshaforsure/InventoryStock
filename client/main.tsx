@@ -267,6 +267,13 @@ function App() {
         if (!cancelled && error?.message === 'Item unavailable') setUnavailable(true);
         if (!cancelled) setError(error instanceof IncompatibleCheckpointError
           || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.');
+        // Production pilot: someone with no line to open here (a Coordinator, a Reviewer) belongs on My Counts.
+        // Only the hosted server answers /api/workspace, so the accepted error stays as it was elsewhere.
+        if (!cancelled && error?.message !== lockedMessage && !new URLSearchParams(location.search).has('item')) {
+          fetch('/api/workspace', { cache: 'no-store' }).then(response => {
+            if (!cancelled && response.ok && response.headers.get('content-type')?.includes('json')) location.replace('/#/counts');
+          }).catch(() => undefined);
+        }
       });
     return () => {
       cancelled = true;
