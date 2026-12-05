@@ -7,18 +7,25 @@ import { lockWork } from './lease';
 //   tenant reaches nothing under the new one (I-H5-3, decision 5).
 // - Sign-out (decision 4, D-05 a) locks this page at once, keeps local work on the device, and is kept
 //   on the device until the server confirms it, so a lost reply is sent again with the same command ID.
-// - Every page of the same scope ends when one signs out. The page is replaced, so its memory and its
-//   history entry are gone (Back shows nothing of it).
+// - Every page of the same scope ends as soon as one starts to sign out, before the server is reached,
+//   so a sign-out that cannot be delivered still locks every tab (review B-1 of 5b2f4e4). The page is
+//   replaced, so its memory and its history entry are gone (Back shows nothing of it).
+// - Only the server's confirmation settles a pending sign-out (review S-2). The grant names the session
+//   it belongs to, so after a new sign-in the pending sign-out ends that earlier session, never the new
+//   one (review S-1).
 export const signedOutPath = '/?signed-out';
 export const isSignedOutPage = () => new URLSearchParams(location.search).has('signed-out');
-type PendingSignOut = { scope: string; grant: { issued: number; signature: string }; operationId: string };
+type SessionGrant = { issued: number; signature: string; session: string };
+type PendingSignOut = { scope: string; grant: SessionGrant; operationId: string };
 const pendingPrefix = 'spectov-h5-sign-out:';
 const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('spectov-session') : undefined;
 
 let expected: string | undefined;
 
+// 'ending': a page of the scope has started to sign out; 'ended': the server confirmed it.
 channel?.addEventListener('message', event => {
-  if (event.data?.kind === 'ended' && expected !== undefined && event.data.scope === expected) leave();
+  const kind = event.data?.kind;
+  if ((kind === 'ending' || kind === 'ended') && expected !== undefined && event.data.scope === expected) leave();
 });
 
 function leave() {
@@ -46,7 +53,7 @@ export function adoptScope(scope: string): boolean {
   if (expected !== undefined && expected !== scope) { lockWork(); return false; }
   expected = scope;
   const pending = readPending(scope);
-  if (pending) { lockWork(); void deliver(pending); return false; }
+  if (pending) { lockWork(); void resume(pending); return false; }
   return true;
 }
 
@@ -57,28 +64,42 @@ function readPending(scope: string): PendingSignOut | undefined {
   } catch { return undefined; }
 }
 
-// One attempt. A reply that proves the session has ended (signed out now or before, or no longer
-// presented by this browser) settles it; anything else keeps it for the next attempt.
-async function deliver(pending: PendingSignOut): Promise<boolean> {
+// A page that loads with a pending sign-out of its scope. If the browser now presents a later session
+// of the same account, that session sends it: it ends the earlier session, and this page then reloads
+// under the later one. Otherwise it is this session's own sign-out and the page ends.
+async function resume(pending: PendingSignOut) {
+  const current = await fetch('/api/session/grant', { cache: 'no-store' })
+    .then(async response => response.ok ? (await response.json()).grant?.session as string : undefined, () => undefined);
+  if (current === undefined || current === pending.grant.session) {
+    channel?.postMessage({ kind: 'ending', scope: pending.scope });
+    await deliver(pending);
+    return;
+  }
+  if (await attempt(pending) === 'settled') location.reload();
+  else location.replace(signedOutPath);
+}
+
+// One attempt. Only a reply of the server settles it: 200 is its receipt (signed out now, earlier, or
+// already ended), 410 says the command can no longer be sent. Any other reply, 401 included (it can come
+// from another account's or another session's check), keeps it for the next attempt.
+async function attempt(pending: PendingSignOut): Promise<'settled' | 'expired' | 'unconfirmed'> {
   let response: Response;
   try {
     response = await send('/api/session/sign-out', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-spectov-scope': pending.scope },
       body: JSON.stringify({ grant: pending.grant, operationId: pending.operationId }),
     });
-  } catch {
-    if (!isSignedOutPage()) location.replace(signedOutPath);
-    return false;
-  }
-  if (response.status === 200 || response.status === 401) {
-    localStorage.removeItem(pendingPrefix + pending.scope);
-    channel?.postMessage({ kind: 'ended', scope: pending.scope });
-    if (!isSignedOutPage()) location.replace(signedOutPath);
-    return true;
-  }
-  if (response.status === 410) localStorage.removeItem(pendingPrefix + pending.scope);
+  } catch { return 'unconfirmed'; }
+  if (response.status === 200) { localStorage.removeItem(pendingPrefix + pending.scope); return 'settled'; }
+  if (response.status === 410) { localStorage.removeItem(pendingPrefix + pending.scope); return 'expired'; }
+  return 'unconfirmed';
+}
+
+async function deliver(pending: PendingSignOut): Promise<boolean> {
+  const result = await attempt(pending);
+  if (result === 'settled') channel?.postMessage({ kind: 'ended', scope: pending.scope });
   if (!isSignedOutPage()) location.replace(signedOutPath);
-  return false;
+  return result === 'settled';
 }
 
 export async function signOut() {
@@ -87,13 +108,15 @@ export async function signOut() {
   let pending = readPending(scope);
   if (!pending) {
     const response = await fetch('/api/session/grant', { cache: 'no-store' });
-    if (response.status === 401) { leave(); return; }
+    if (response.status === 401) { channel?.postMessage({ kind: 'ending', scope }); leave(); return; }
     if (!response.ok) throw new Error('Sign-out is unavailable');
     const { grant } = await response.json();
     pending = { scope, grant, operationId: grant.signature + '.' + crypto.randomUUID() };
     localStorage.setItem(pendingPrefix + scope, JSON.stringify(pending));
   }
+  // Every page of the scope locks and ends now, before the server is reached (review B-1).
   lockWork();
+  channel?.postMessage({ kind: 'ending', scope });
   await deliver(pending);
 }
 

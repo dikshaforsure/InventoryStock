@@ -154,6 +154,13 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     }
     // H5-01: a signed-out or revoked session is refused on every route (I-H5-2).
     if (!await admit(pool, response.locals.principal)) {
+      // The one exception: a retried sign-out of this very session may learn that it is settled
+      // (confirmEnded, review S-2). It reaches nothing else and changes nothing.
+      if (request.method === 'POST' && request.path === '/session/sign-out') {
+        response.locals.ended = true;
+        next();
+        return;
+      }
       response.sendStatus(401);
       return;
     }

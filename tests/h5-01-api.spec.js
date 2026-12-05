@@ -91,9 +91,16 @@ test('H5-01 A11: sign-out ends only that session, with one receipt, and the sess
     expect((await get(device, url)).status, url).toBe(401);
   }
   expect((await get(other, '/api/counts')).status).toBe(200);
-  // An identical retry from the ended session cannot authenticate; from another session it is a changed command.
-  expect((await post(device, '/api/session/sign-out', body)).status).toBe(401);
-  expect((await post(other, '/api/session/sign-out', body)).body).toEqual({ disposition: 'payload-mismatch', operationId: body.operationId });
+  // Review S-2 of 5b2f4e4: an identical retry, from the ended session or from another session of the user,
+  // is answered with the same receipt (never a bare 401), and nothing more is ended or recorded.
+  expect(await post(device, '/api/session/sign-out', body)).toEqual(result);
+  expect(await post(other, '/api/session/sign-out', body)).toEqual(result);
+  expect((await get(other, '/api/counts')).status).toBe(200);
+  // The ended session still reaches nothing else. A new sign-out from it is told only that it has ended.
+  const again = operation(body.grant);
+  expect(await post(device, '/api/session/sign-out', { ...body, operationId: again })).toEqual({ status: 200,
+    body: { disposition: 'already-ended', operationId: again, kind: 'sign-out' } });
+  expect((await post(device, '/api/sessions/revoke', { userId: 'h5-counter', ...body })).status).toBe(401);
   expect(await receipts('north', 'h5-counter')).toBe(before + 1);
   expect((await sessions('north', 'h5-counter')).filter(row => row.reason === 'sign-out').length).toBeGreaterThanOrEqual(1);
   // The record of an ended session is final and retained (D-05).
@@ -214,6 +221,64 @@ test('H5-01 I-H5-2: sign-out waits for a write that already holds its commit-tim
   } finally {
     writer.release();
   }
+});
+
+test('H5-01 review S-1: a sign-out grant names its session, so a later session ends the earlier one, never itself', async ({ playwright }) => {
+  const first = await signIn(playwright, 'h5counter');
+  expect((await get(first, '/api/counts')).status).toBe(200);
+  const grant = await sessionGrant(first);
+  const firstKey = grant.session;
+  expect(firstKey).toMatch(/^[0-9a-f]{64}$/);
+  // The user signs in again before the first sign-out reached the server.
+  const second = await signIn(playwright, 'h5counter');
+  expect((await get(second, '/api/counts')).status).toBe(200);
+  const own = await sessionGrant(second);
+  expect(own.session).not.toBe(firstKey);
+  const before = await receipts('north', 'h5-counter');
+  // A grant whose named session was changed, or a grant of another user, is refused with no effect.
+  expect((await post(second, '/api/session/sign-out', { grant: { ...grant, session: own.session }, operationId: operation(grant) })).status).toBe(403);
+  const foreign = await sessionGrant(await signIn(playwright, 'h5other'));
+  expect((await post(second, '/api/session/sign-out', { grant: foreign, operationId: operation(foreign) })).status).toBe(403);
+  // Revocation accepts only a grant of the presenting session.
+  expect((await post(second, '/api/sessions/revoke', { userId: 'h5-other', grant, operationId: operation(grant) })).status).toBe(403);
+  expect(await receipts('north', 'h5-counter')).toBe(before);
+  // The pending sign-out of the first session, sent by the second, ends the first session only.
+  const body = { grant, operationId: operation(grant) };
+  const result = await post(second, '/api/session/sign-out', body);
+  expect(result).toEqual({ status: 200, body: { disposition: 'signed-out', operationId: body.operationId, kind: 'sign-out' } });
+  const rows = (await db.query(`SELECT session_key, end_reason FROM auth_session WHERE session_key = ANY($1)`, [[firstKey, own.session]])).rows;
+  expect(Object.fromEntries(rows.map(row => [row.session_key, row.end_reason]))).toEqual({ [firstKey]: 'sign-out', [own.session]: null });
+  expect((await get(second, '/api/counts')).status).toBe(200);
+  // Sent again, it is the same receipt.
+  expect(await post(second, '/api/session/sign-out', body)).toEqual(result);
+  expect(await receipts('north', 'h5-counter')).toBe(before + 1);
+});
+
+test('H5-01 review S-2: an ended session learns only that its own sign-out is settled; another account’s refusal settles nothing', async ({ playwright }) => {
+  const coordinator = await signIn(playwright, 'h5coordinator');
+  const device = await signIn(playwright, 'h5counter');
+  expect((await get(device, '/api/counts')).status).toBe(200);
+  const grant = await sessionGrant(device);
+  const body = { grant, operationId: operation(grant) };
+  // Another account presenting this account's sign-out (its scope named) is refused, and nothing ends.
+  const otherAccount = await signIn(playwright, 'h5other');
+  const scope = JSON.stringify(['north', 'h5-counter']);
+  expect((await json(await otherAccount.post('/api/session/sign-out', { headers: { 'x-spectov-scope': scope }, data: body }))).status).toBe(401);
+  expect((await json(await otherAccount.post('/api/session/sign-out', { data: body }))).status).toBe(403);
+  expect((await db.query(`SELECT ended_at FROM auth_session WHERE session_key=$1`, [grant.session])).rows[0].ended_at).toBeNull();
+  // The session is revoked before its sign-out arrives: the sign-out is confirmed as already ended,
+  // without a receipt and without any change.
+  const revokeGrant = await sessionGrant(coordinator);
+  expect((await post(coordinator, '/api/sessions/revoke', { userId: 'h5-counter', grant: revokeGrant, operationId: operation(revokeGrant) })).status).toBe(200);
+  const before = await receipts('north', 'h5-counter');
+  expect(await post(device, '/api/session/sign-out', body)).toEqual({ status: 200,
+    body: { disposition: 'already-ended', operationId: body.operationId, kind: 'sign-out' } });
+  expect(await receipts('north', 'h5-counter')).toBe(before);
+  // An ended session cannot use a grant of another session to learn anything.
+  const later = await signIn(playwright, 'h5device');
+  const laterGrant = await sessionGrant(later);
+  expect((await post(device, '/api/session/sign-out', { grant: laterGrant, operationId: operation(laterGrant) })).status).toBe(401);
+  expect((await get(device, '/api/session/grant')).status).toBe(401);
 });
 
 // ---- Slice 2: the role and tenant matrix over a fixture world -------------------------------------

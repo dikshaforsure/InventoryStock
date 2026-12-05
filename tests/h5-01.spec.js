@@ -433,3 +433,100 @@ test('H5-01 D-05 a: an unconfirmed sign-out is sent again with the same command 
   expect(await endedSessions('h5-counter', 'sign-out')).toBe(before + 1);
   await context.close();
 });
+
+// ---- Review of 5b2f4e4: B-1, S-1 and S-2 (sign-out that the server has not confirmed) -----------------
+const pendingSession = page => page.evaluate(() => {
+  const key = Object.keys(localStorage).find(name => name.startsWith('spectov-h5-sign-out:'));
+  return key && JSON.parse(localStorage.getItem(key)).grant.session;
+});
+const sessionEnd = async key => (await db.query('SELECT end_reason FROM auth_session WHERE session_key=$1', [key])).rows[0]?.end_reason;
+const unconfirmedText = 'The server has not confirmed the sign-out yet.';
+
+test('H5-01 review B-1: a sign-out that cannot reach the server still locks and ends every tab of the account at once', async ({ browser, playwright }) => {
+  const { itemIds: [itemId], countId } = await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  await saveDraft(page, itemId, '6');
+  const sheet = await context.newPage();
+  await sheet.goto('/#/counts/' + encodeURIComponent(countId));
+  await expect(sheet.getByRole('heading', { name: /H5 S5/ })).toBeVisible();
+  const before = await endedSessions('h5-counter', 'sign-out');
+  // No attempt reaches the server, from any tab.
+  let attempts = 0;
+  await context.route('**/api/session/sign-out', route => { attempts++; return route.abort(); });
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
+  // The other tab of the account ends too, although the server never confirmed anything.
+  await expect(sheet).toHaveURL(/\?signed-out$/);
+  await expect(sheet.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
+  await expect(sheet.getByRole('heading', { name: /H5 S5/ })).toHaveCount(0);
+  await expect(sheet.getByRole('status').filter({ hasText: unconfirmedText })).toBeVisible();
+  expect(attempts).toBeGreaterThanOrEqual(1);
+  expect(await endedSessions('h5-counter', 'sign-out')).toBe(before);
+  expect(await signOutKeys(page)).toHaveLength(1);
+  // A page of the account opened while the sign-out is pending shows nothing of it.
+  const reopened = await context.newPage();
+  await reopened.goto('/#/counts/' + encodeURIComponent(countId));
+  await expect(reopened).toHaveURL(/\?signed-out$/);
+  await expect(reopened.getByRole('heading', { name: /H5 S5/ })).toHaveCount(0);
+  // Connected again, the sign-out settles once, and the draft stays on the device.
+  await context.unroute('**/api/session/sign-out');
+  await sheet.reload();
+  await expect.poll(() => signOutKeys(sheet)).toEqual([]);
+  await expect(sheet.getByRole('status').filter({ hasText: unconfirmedText })).toHaveCount(0);
+  expect(await endedSessions('h5-counter', 'sign-out')).toBe(before + 1);
+  expect((await localKeys(sheet)).some(key => key.includes(itemId))).toBe(true);
+  await context.close();
+});
+
+test('H5-01 review S-1: after signing in again, a pending sign-out ends the earlier session and the new one continues', async ({ browser, playwright }) => {
+  const { countId } = await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  await page.goto('/#/counts');
+  await context.route('**/api/session/sign-out', route => route.abort());
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('status').filter({ hasText: unconfirmedText })).toBeVisible();
+  const first = await pendingSession(page);
+  expect(first).toMatch(/^[0-9a-f]{64}$/);
+  expect(await sessionEnd(first)).toBeNull();
+  const before = await endedSessions('h5-counter', 'sign-out');
+
+  // The same account signs in again, now connected.
+  await context.unroute('**/api/session/sign-out');
+  await context.setExtraHTTPHeaders(await signInHeaders(playwright, 'h5counter'));
+  await page.goto('/#/counts/' + encodeURIComponent(countId));
+  await expect(page.getByRole('heading', { name: /H5 S5/ })).toBeVisible();
+  await expect.poll(() => signOutKeys(page)).toEqual([]);
+  // The earlier session ended; the new one did not.
+  expect(await sessionEnd(first)).toBe('sign-out');
+  expect(await endedSessions('h5-counter', 'sign-out')).toBe(before + 1);
+  await expect(page).not.toHaveURL(/signed-out/);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect((await page.request.get('/api/counts')).status()).toBe(200);
+  await context.close();
+});
+
+test('H5-01 review S-2: another account\'s refusal never settles a pending sign-out', async ({ browser, playwright }) => {
+  await lines(playwright, ['north-bibs'], ['h5-counter']);
+  const context = await browser.newContext({ baseURL: origin, extraHTTPHeaders: await signInHeaders(playwright, 'h5counter') });
+  const page = await context.newPage();
+  await page.goto('/#/counts');
+  await context.route('**/api/session/sign-out', route => route.abort());
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('status').filter({ hasText: unconfirmedText })).toBeVisible();
+  const first = await pendingSession(page);
+  await context.unroute('**/api/session/sign-out');
+
+  // Another account signs in on the same browser. The signed-out page sends the pending sign-out, which
+  // that account's session refuses; it stays pending and the first session is still not ended.
+  await context.setExtraHTTPHeaders(await signInHeaders(playwright, 'h5other'));
+  const refused = page.waitForResponse(response => response.url().endsWith('/api/session/sign-out'));
+  await page.reload();
+  expect((await refused).status()).toBe(401);
+  await expect(page.getByRole('status').filter({ hasText: unconfirmedText })).toBeVisible();
+  expect(await signOutKeys(page)).toHaveLength(1);
+  expect(await sessionEnd(first)).toBeNull();
+  await context.close();
+});

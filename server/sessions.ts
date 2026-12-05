@@ -52,17 +52,41 @@ async function secret(db: Db): Promise<string> {
   return (await db.query('SELECT secret FROM command_authority WHERE singleton')).rows[0].secret;
 }
 // Five elements with 'session' third: never equal to a count grant ('count' third) or an item grant (four).
-function signature(key: string, p: Principal, issued: number) {
-  return createHmac('sha256', key).update(JSON.stringify([p.tenantId, p.userId, 'session', '-', issued])).digest('hex');
+// The grant names the session that asked for it (its registry key), so it can end only that session
+// (review S-1 of 5b2f4e4): a pending sign-out of an earlier session never ends a later one.
+export type SessionGrant = Grant & { session: string };
+function signature(key: string, tenantId: string, userId: string, session: string, issued: number) {
+  return createHmac('sha256', key).update(JSON.stringify([tenantId, userId, 'session', session, issued])).digest('hex');
 }
-export async function sessionGrant(db: Db, p: Principal): Promise<Grant> {
+export async function sessionGrant(db: Db, p: Principal): Promise<SessionGrant> {
   const issued = p.authenticatedAt;
-  return { issued, signature: signature(await secret(db), p, issued) };
+  const session = sessionKey(p);
+  return { issued, session, signature: signature(await secret(db), p.tenantId, p.userId, session, issued) };
 }
-async function verifySessionGrant(db: Db, p: Principal, operationId: unknown, grant: unknown): Promise<boolean> {
+// A grant of this user in this tenant. With own, only a grant of the presenting session is accepted.
+async function verifySessionGrant(db: Db, p: Principal, operationId: unknown, grant: unknown, own: boolean): Promise<boolean> {
   if (!wellFormed(operationId, grant)) return false;
-  const expected = signature(await secret(db), p, grant.issued);
+  const { session } = grant as SessionGrant;
+  if (typeof session !== 'string' || !/^[0-9a-f]{64}$/.test(session) || (own && session !== sessionKey(p))) return false;
+  const expected = signature(await secret(db), p.tenantId, p.userId, session, grant.issued);
   return timingSafeEqual(Buffer.from(expected), Buffer.from(grant.signature));
+}
+const signOutPrint = (userId: string, grant: SessionGrant) =>
+  fingerprint(['sign-out', userId, grant.session, grant.issued, grant.signature]);
+
+// Review S-2 of 5b2f4e4: a session that has ended can still learn that its own sign-out is settled, so a
+// retry whose earlier reply was lost is confirmed by the server, never inferred from a bare 401. Only a
+// grant of the presenting session counts, nothing is written, and only that session's own sign-out
+// receipt (or the fact that it has ended) is returned.
+export async function confirmEnded(pool: Pool, p: Principal, body: unknown): Promise<Record<string, unknown> | undefined> {
+  const { operationId, grant } = (body ?? {}) as { operationId?: unknown; grant?: unknown };
+  if (p.recoveryItem || !await verifySessionGrant(pool, p, operationId, grant, true)) return undefined;
+  const g = grant as SessionGrant;
+  if ((await pool.query(liveSql, [g.session, p.tenantId, p.userId, p.authenticatedAt])).rowCount !== 0) return undefined;
+  const { rows: [prior] } = await pool.query(`SELECT fingerprint, outcome FROM session_command
+    WHERE tenant_id = $1 AND actor = $2 AND operation_id = $3 AND kind = 'sign-out'`, [p.tenantId, p.userId, operationId]);
+  if (!prior) return { disposition: 'already-ended', operationId, kind: 'sign-out' };
+  return prior.fingerprint === signOutPrint(p.userId, g) ? prior.outcome : undefined;
 }
 
 type Settled = { outcome: Record<string, unknown> } | { refuse: number };
@@ -70,10 +94,10 @@ type Current = (request: Request, principal: Principal, db?: PoolClient) => Prom
 
 export function registerSessions(app: Express, pool: Pool, current: Current) {
   async function runSessionCommand(req: Request, res: Response, kind: 'sign-out' | 'revoke', target: string,
-    payload: unknown[], execute: (db: PoolClient, p: Principal) => Promise<Settled>) {
+    own: boolean, payload: unknown[], execute: (db: PoolClient, p: Principal) => Promise<Settled>) {
     const p: Principal = res.locals.principal;
     const { operationId, grant } = req.body ?? {};
-    if (p.recoveryItem || !await verifySessionGrant(pool, p, operationId, grant)) { res.sendStatus(403); return; }
+    if (p.recoveryItem || !await verifySessionGrant(pool, p, operationId, grant, own)) { res.sendStatus(403); return; }
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
@@ -112,14 +136,25 @@ export function registerSessions(app: Express, pool: Pool, current: Current) {
     res.json({ grant });
   });
 
-  // Ends the caller's own session. Local work on the device is kept and locked (D-05 as approved).
+  // Ends the session named by the grant: the caller's own, or an earlier session of the same user in this
+  // tenant whose sign-out was not confirmed before the user signed in again (review S-1). Local work on
+  // the device is kept and locked (D-05 as approved). The receipt is the same whichever session sends it.
   app.post('/api/session/sign-out', async (req, res) => {
     const p: Principal = res.locals.principal;
-    const key = sessionKey(p);
-    await runSessionCommand(req, res, 'sign-out', p.userId, [key], async (db, actor) => {
-      const ended = await db.query(`UPDATE auth_session SET ended_at = $2, end_reason = 'sign-out', ended_by = $3,
-          end_operation = $4 WHERE session_key = $1 AND ended_at IS NULL`, [key, Date.now(), actor.userId, req.body.operationId]);
-      return ended.rowCount === 1 ? { outcome: { disposition: 'signed-out' } } : { refuse: 401 };
+    if (res.locals.ended) {
+      const outcome = await confirmEnded(pool, p, req.body);
+      if (outcome) res.status(200).json(outcome); else res.sendStatus(401);
+      return;
+    }
+    const grant = (req.body ?? {}).grant as SessionGrant;
+    await runSessionCommand(req, res, 'sign-out', p.userId, false, [grant?.session], async (db, actor) => {
+      const ended = await db.query(`UPDATE auth_session SET ended_at = $5, end_reason = 'sign-out', ended_by = $3,
+          end_operation = $6 WHERE session_key = $1 AND tenant_id = $2 AND user_id = $3 AND authenticated_at = $4
+          AND ended_at IS NULL`, [grant.session, actor.tenantId, actor.userId, grant.issued, Date.now(), req.body.operationId]);
+      if (ended.rowCount === 1) return { outcome: { disposition: 'signed-out' } };
+      const { rowCount: known } = await db.query(`SELECT 1 FROM auth_session WHERE session_key = $1 AND tenant_id = $2
+          AND user_id = $3 AND authenticated_at = $4`, [grant.session, actor.tenantId, actor.userId, grant.issued]);
+      return known ? { outcome: { disposition: 'already-ended' } } : { refuse: 403 };
     });
   });
 
@@ -128,7 +163,7 @@ export function registerSessions(app: Express, pool: Pool, current: Current) {
   app.post('/api/sessions/revoke', async (req, res) => {
     const { userId } = req.body ?? {};
     if (!userText(userId)) { res.sendStatus(400); return; }
-    await runSessionCommand(req, res, 'revoke', userId, [], async (db, actor) => {
+    await runSessionCommand(req, res, 'revoke', userId, true, [], async (db, actor) => {
       const { rowCount: coordinator } = await db.query(`SELECT 1 FROM count_coordinator
         WHERE tenant_id = $1 AND actor = $2 AND enabled FOR SHARE`, [actor.tenantId, actor.userId]);
       if (!coordinator) return { refuse: 403 };
