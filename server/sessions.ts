@@ -2,11 +2,12 @@
 // Every authenticated request registers or checks its session. Every write re-checks it at commit
 // under a shared per-user lock; sign-out and revocation take that lock exclusively, so a write either
 // commits before the session ends or is refused (I-H5-2). Nothing here is ever deleted (D-05).
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import type { Principal } from './app.js';
-import { availableUntil, classify, fingerprint, wellFormed, type Grant } from './commands.js';
+import { availableUntil, classify, fingerprint, sessionGrantFor, verifySessionSignature, type SessionGrant } from './commands.js';
+export type { SessionGrant };
 
 type Db = Pool | PoolClient;
 const userText = (value: unknown): value is string =>
@@ -51,25 +52,12 @@ export async function live(db: Db, p: Principal): Promise<boolean> {
 async function secret(db: Db): Promise<string> {
   return (await db.query('SELECT secret FROM command_authority WHERE singleton')).rows[0].secret;
 }
-// Five elements with 'session' third: never equal to a count grant ('count' third) or an item grant (four).
-// The grant names the session that asked for it (its registry key), so it can end only that session
-// (review S-1 of 5b2f4e4): a pending sign-out of an earlier session never ends a later one.
-export type SessionGrant = Grant & { session: string };
-function signature(key: string, tenantId: string, userId: string, session: string, issued: number) {
-  return createHmac('sha256', key).update(JSON.stringify([tenantId, userId, 'session', session, issued])).digest('hex');
-}
 export async function sessionGrant(db: Db, p: Principal): Promise<SessionGrant> {
-  const issued = p.authenticatedAt;
-  const session = sessionKey(p);
-  return { issued, session, signature: signature(await secret(db), p.tenantId, p.userId, session, issued) };
+  return sessionGrantFor(await secret(db), p, sessionKey(p), p.authenticatedAt);
 }
 // A grant of this user in this tenant. With own, only a grant of the presenting session is accepted.
 async function verifySessionGrant(db: Db, p: Principal, operationId: unknown, grant: unknown, own: boolean): Promise<boolean> {
-  if (!wellFormed(operationId, grant)) return false;
-  const { session } = grant as SessionGrant;
-  if (typeof session !== 'string' || !/^[0-9a-f]{64}$/.test(session) || (own && session !== sessionKey(p))) return false;
-  const expected = signature(await secret(db), p.tenantId, p.userId, session, grant.issued);
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(grant.signature));
+  return verifySessionSignature(await secret(db), p, operationId, grant) && (!own || grant.session === sessionKey(p));
 }
 const signOutPrint = (userId: string, grant: SessionGrant) =>
   fingerprint(['sign-out', userId, grant.session, grant.issued, grant.signature]);
@@ -91,8 +79,9 @@ export async function confirmEnded(pool: Pool, p: Principal, body: unknown): Pro
 
 type Settled = { outcome: Record<string, unknown> } | { refuse: number };
 type Current = (request: Request, principal: Principal, db?: PoolClient) => Promise<boolean>;
+type Lease = (request: Request, principal: Principal) => unknown;
 
-export function registerSessions(app: Express, pool: Pool, current: Current) {
+export function registerSessions(app: Express, pool: Pool, current: Current, lease: Lease) {
   async function runSessionCommand(req: Request, res: Response, kind: 'sign-out' | 'revoke', target: string,
     own: boolean, payload: unknown[], execute: (db: PoolClient, p: Principal) => Promise<Settled>) {
     const p: Principal = res.locals.principal;
@@ -133,7 +122,9 @@ export function registerSessions(app: Express, pool: Pool, current: Current) {
     if (p.recoveryItem) { res.sendStatus(403); return; }
     const grant = await sessionGrant(pool, p);
     if (!await current(req, p)) { res.sendStatus(401); return; }
-    res.json({ grant });
+    // H5-02 Q7: the caller's own scope and lease, so a page that can reach no line still proves which
+    // account is signed in now before it discards that account's work on the device.
+    res.json({ grant, scope: JSON.stringify([p.tenantId, p.userId]), lease: lease(req, p) });
   });
 
   // Ends the session named by the grant: the caller's own, or an earlier session of the same user in this
