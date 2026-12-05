@@ -1230,3 +1230,12 @@ The slice plan, revision 2 (work/H5-02-slice-plan.md, SHA-256 1702e4e5771b2ece7f
 - 6: self-audit and kit.
 
 Nothing pushed or deployed.
+
+### H5-02 slice 0: baseline at 3db00ef (no change)
+
+Developmental results on Windows, not owner evidence. h5 is clean at 3db00ef.
+- **Fast suites:** build 0; unit 30/30; routes 2/2; test:db 12/12.
+- **Full Edge suite:** 126/126 passed (3.5 min) on fresh database h502full_1796452179, with `--output=C:/Users/wwway/h5pw`, after port 4173 had been free for 10 seconds.
+- **H4 invariants:** 14/14 true.
+
+Not run: kit, physical step, review. Next: slice 1, the API window matrix.
