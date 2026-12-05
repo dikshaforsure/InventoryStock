@@ -1120,3 +1120,15 @@ Following the diagnosis above, the owner ran run-physical-h5.ps1 alone on a sett
 - The two earlier physical failures (physical-1796442179, physical-1796443919) and their diagnosis are recorded above. They are not hidden by this pass.
 
 Next: a separately launched, read-only independent review of 5b2f4e4. Then owner acceptance. Still open: the D-05 (c) retention deadline value. Nothing pushed or deployed.
+
+### H5-01 independent review of 5b2f4e4: RETRYABLE_FAILURE
+
+A separately launched, read-only Claude Code session (h5-review, fresh context, started at the owner's request) wrote work/h5-qual/INDEPENDENT-REVIEW-5b2f4e4.md (SHA-256 574ef3b1dbe6c5b5f25f2d5bbe86c032f38708c5505dfa41e7d8f047b4608c01). Disposition **RETRYABLE_FAILURE**: 1 BLOCKING, 2 SHOULD-FIX, 8 NOTE. The reviewer found the identity, anchors, SPEC/PLAN bytes, the unchanged earlier tests and all automated evidence consistent and bound to 5b2f4e4, and the server authorization, isolation, snapshot and delegation work sound.
+
+Findings, each confirmed by me against the code at 5b2f4e4:
+- **B-1 BLOCKING.** An unconfirmed sign-out does not end the account's other tabs. In client/session.tsx deliver() broadcasts 'ended' only on 200 or 401 (:73-75); on a network failure (:69) or another status nothing is broadcast, and no other tab watches the pending key. Other tabs keep their lease while the user believes they are signed out. The two-tab test covers only the successful path. This is my defect: decision 3 (a) requires every tab of the scope to end.
+- **S-1 SHOULD-FIX.** The session grant (server/sessions.ts:55-66) signs tenant, user and issued, and verification takes issued from the request, so a pending sign-out grant from session S1 verifies under a newer session S2. adoptScope (client/session.tsx:45-49) then ends S2 instead of S1, and S1 stays live until its lease ends.
+- **S-2 SHOULD-FIX.** The client settles any 401 as confirmed sign-out (client/session.tsx:73), but the scope fence and other checks also answer 401 while the session is still live, so a pending sign-out of account A can be dropped silently after account B signs in.
+- Notes N-1 to N-8: physical gate passed only standalone (owner decision); D-05 (c) open (owner value or deferral); B3 wording acceptable; Origin check needs trust proxy behind TLS termination; reads checked at admission only; snapshot backfill not in owner evidence; sign-out cannot start offline; the discard confirmation does not name unknown-outcome commands.
+
+Disposition: 5b2f4e4 is not accepted. Next: a new candidate fixing B-1, S-1 and S-2 with a two-tab failed-first-attempt test, then a new kit run and a fresh review. Owner decisions needed: the D-05 (c) value or deferral, and whether a standalone physical rerun is acceptable. Nothing pushed or deployed.
