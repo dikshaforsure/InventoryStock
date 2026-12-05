@@ -152,45 +152,72 @@ const keepDrafts = `(() => {
     if (event.target.querySelector('input:not([type=hidden]), textarea')) sessionStorage.removeItem(key);
   });
 })();`;
-// Server-rendered pages (sign-in notices, enrollment, People, Catalog, Devices) share the app's look. A page
-// given an active section is a Coordinator page and gets the full shell: top bar, sidebar and footer.
-const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#1c2b23;background:#f3f6f4}
-.topbar{display:flex;align-items:center;gap:1rem;height:3.5rem;padding:0 1.5rem;background:#17402f;color:#fff}
-.brand{font-weight:800;font-size:1.2rem;color:#fff;text-decoration:none;letter-spacing:.02em}.brand small{font-weight:500;opacity:.75;margin-left:.5rem;font-size:.85rem}
-.topbar .who{margin-left:auto;font-size:.9rem;opacity:.9}
-.layout{display:grid;grid-template-columns:15rem 1fr;min-height:calc(100vh - 3.5rem)}
-.sidebar{background:#fff;border-right:1px solid #dbe5dd;padding:1rem .75rem}.sidebar a{display:block;padding:.6rem .8rem;margin:.1rem 0;border-radius:.45rem;color:#2c4337;text-decoration:none;font-weight:600}
-.sidebar a:hover{background:#eef5f0}.sidebar a.active{background:#1f6b4a;color:#fff}.sidebar .group{margin:1.1rem .8rem .3rem;font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:#7a8d81}
-.content{display:flex;flex-direction:column}main{width:min(100% - 2rem,62rem);margin:1.5rem auto;flex:1}
-.plain main{width:min(100% - 2rem,40rem);margin:3rem auto;padding:1.5rem;background:#fff;border:1px solid #dbe5dd;border-radius:.75rem}
-footer{padding:1rem 1.5rem;color:#6b7f72;font-size:.82rem;border-top:1px solid #dbe5dd;background:#fff}
-.card{background:#fff;border:1px solid #dbe5dd;border-radius:.75rem;padding:1.1rem 1.25rem;margin-bottom:1rem;box-shadow:0 1px 2px rgb(0 0 0/.04)}
-a{color:#1f6b4a}h1{font-size:1.6rem;margin:0 0 1rem}h2{font-size:1.1rem;margin:0 0 .3rem}.muted{color:#6b7f72;font-size:.9rem}
-label{display:inline-flex;flex-direction:column;gap:.3rem;margin:.4rem 1rem .4rem 0;font-weight:600;font-size:.9rem}label.check{flex-direction:row;align-items:center}
-input,textarea,select{font:inherit;padding:.5rem .6rem;border:1px solid #b5c4ba;border-radius:.4rem;background:#fff}textarea{width:100%}
+// The InventoryStocks mark (same as client/icon.tsx), inline so it also shows offline.
+const iconSvg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><rect width=\"64\" height=\"64\" rx=\"15\" fill=\"#2874F0\"/><path d=\"M31 10 50 20 31 30 12 20Z\" fill=\"#FFE11B\"/><path d=\"M12 20 31 30v23L12 43Z\" fill=\"#FFC200\"/><path d=\"M50 20 31 30v23l19-10Z\" fill=\"#FB641B\"/><path d=\"m21.5 15 19 10v6.5\" fill=\"none\" stroke=\"#fff\" stroke-opacity=\".55\" stroke-width=\"3\" stroke-linejoin=\"round\"/><circle cx=\"48\" cy=\"48\" r=\"11\" fill=\"#fff\"/><path d=\"m43 48 3.5 3.5 6.5-7\" fill=\"none\" stroke=\"#2874F0\" stroke-width=\"3.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
+const iconUri = 'data:image/svg+xml,' + encodeURIComponent(iconSvg);
+// Server-rendered pages (sign-in notices, enrollment, People, Catalog, Devices) share the app's look: the blue header with
+// the Coordinator's sections and the round profile button. A page given an active section is a Coordinator page.
+const pageStyle = `*{box-sizing:border-box}body{margin:0;font-family:Roboto,"Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:#212121;background:#f1f3f6;font-size:15px;line-height:1.45}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:1.25rem;min-height:3.75rem;padding:0 max(1rem,calc((100% - 72rem)/2));background:#2874f0;color:#fff;box-shadow:0 1px 6px rgb(0 0 0/.2)}
+.brand{display:inline-flex;align-items:center;gap:.6rem;color:#fff;text-decoration:none;flex:none}.brand>span{display:flex;flex-direction:column;line-height:1.1}
+.brand b{font-size:1.2rem;font-style:italic}.brand small{font-size:.72rem;font-style:italic;color:#f0f0f0;margin-top:.1rem}.brand small i{color:#ffe11b;font-style:normal}
+.brand img{border-radius:22%;box-shadow:0 0 0 2px rgb(255 255 255/.25)}
+.mainnav{display:flex;gap:.25rem;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}.mainnav a{display:flex;align-items:center;padding:0 .85rem;min-height:3.75rem;color:#fff;text-decoration:none;font-weight:500;white-space:nowrap;border-bottom:3px solid transparent;border-top:3px solid transparent;opacity:.92}
+.mainnav a:hover{background:rgb(255 255 255/.08);opacity:1}.mainnav a.active{border-bottom-color:#ffe11b;font-weight:700;opacity:1}
+.profile-menu{position:relative;margin-left:auto;flex:none}.avatar{display:inline-grid;place-items:center;width:2.4rem;height:2.4rem;padding:0;border-radius:50%;background:#ffe11b;color:#2874f0;font-weight:800;font-size:.9rem;border:2px solid #fff;box-shadow:0 1px 4px rgb(0 0 0/.25);cursor:pointer}
+.menu{position:absolute;right:0;top:calc(100% + .6rem);width:18rem;background:#fff;color:#212121;border-radius:8px;box-shadow:0 8px 28px rgb(0 0 0/.22);overflow:hidden}
+.menu-head{display:flex;gap:.75rem;align-items:center;padding:1rem;background:linear-gradient(135deg,#e8f0fe,#fff)}.menu-head b{display:block}.menu-head span{display:block;color:#878787;font-size:.82rem;overflow-wrap:anywhere}
+.menu .avatar.large{width:3rem;height:3rem;border-color:#e8f0fe;box-shadow:none;cursor:default}.menu-facts{padding:.3rem 1rem .6rem;border-bottom:1px solid #f0f0f0;font-size:.85rem}
+.menu-facts div{display:flex;justify-content:space-between;margin-top:.45rem}.menu-facts span{color:#878787}.menu a{display:block;padding:.8rem 1rem;color:#212121;text-decoration:none;font-weight:500}.menu a:hover{background:#f5f7fa}.menu a.out{color:#e53935;border-top:1px solid #f0f0f0}
+.content{display:flex;flex-direction:column;min-height:calc(100vh - 3.75rem)}main{width:min(100% - 2rem,72rem);margin:1.5rem auto;flex:1}
+.plain main{width:min(100% - 2rem,40rem);margin:3rem auto;padding:1.5rem;background:#fff;border-radius:6px;box-shadow:0 1px 2px rgb(0 0 0/.12)}
+footer{display:flex;align-items:center;justify-content:center;gap:.5rem;padding:1.1rem 1.5rem;font-size:.8rem;background:#172337;color:#c7cdd6}
+.card{background:#fff;border-radius:6px;padding:1.15rem 1.3rem;margin-bottom:1rem;box-shadow:0 1px 2px rgb(0 0 0/.12),0 2px 8px rgb(40 116 240/.05)}
+a{color:#2874f0}h1{font-size:1.5rem;font-weight:600;margin:0 0 1rem}h2{font-size:1.1rem;font-weight:600;margin:0 0 .3rem}.muted{color:#878787;font-size:.9rem}
+label{display:inline-flex;flex-direction:column;gap:.3rem;margin:.4rem 1rem .4rem 0;font-weight:500;font-size:.88rem;color:#555}label.check{flex-direction:row;align-items:center}
+input,textarea,select{font:inherit;color:#212121;padding:.6rem .7rem;border:1px solid #e0e0e0;border-radius:4px;background:#fff}input:focus,select:focus,textarea:focus{outline:none;border-color:#2874f0;box-shadow:0 0 0 3px rgb(40 116 240/.15)}textarea{width:100%}
 .row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.25rem}form.inline{display:inline-flex;gap:.4rem;align-items:center;margin:0}
-button{font:inherit;padding:.5rem .95rem;background:#1f6b4a;color:#fff;border:0;border-radius:.4rem;cursor:pointer;font-weight:600}
-button:hover{background:#17402f}button.secondary{background:#e5efe8;color:#17402f}button.secondary:hover{background:#d3e4d8}button.danger{background:#fff;color:#9b2c1a;border:1px solid #e3b5ab}button.danger:hover{background:#fbeae6}
-table{width:100%;border-collapse:collapse;margin-top:.75rem}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #e6ede8;vertical-align:middle}
-thead th{font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:#6b7f72}td.actions{white-space:nowrap}
-.count{display:inline-block;min-width:1.6rem;padding:0 .45rem;border-radius:1rem;background:#e5efe8;color:#17402f;font-size:.8rem;text-align:center}
-.badge{display:inline-block;padding:.15rem .55rem;border-radius:1rem;font-size:.78rem;font-weight:700}.badge.joined{background:#dcf1e3;color:#17603c}
-.badge.invited{background:#fff3d6;color:#7a5600}.badge.disabled{background:#f6e0dc;color:#8a2c1b}
-.chip{display:inline-block;margin:.1rem 0;padding:.15rem .5rem;border-radius:.35rem;background:#eef3f8;color:#2a4766;font-size:.82rem}
-[role=status]{padding:.7rem .9rem;background:#e8f5ec;border-left:4px solid #1f6b4a;border-radius:.4rem}[role=note]{padding:.6rem .9rem;background:#eef3f8;border-radius:.4rem}
+button{font:inherit;padding:.55rem 1rem;background:#fb641b;color:#fff;border:0;border-radius:3px;cursor:pointer;font-weight:600;font-size:.9rem;box-shadow:0 1px 2px rgb(0 0 0/.18)}
+button:hover{background:#e8540f}button.secondary{background:#fff;color:#2874f0;border:1px solid #e0e0e0;box-shadow:none}button.secondary:hover{background:#e8f0fe}
+button.danger{background:#fff;color:#e53935;border:1px solid #f5c2c0;box-shadow:none}button.danger:hover{background:#fdecec}
+table{width:100%;border-collapse:collapse;margin-top:.75rem;font-size:.92rem}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #f0f0f0;vertical-align:middle}
+thead th{font-size:.74rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:#878787;background:#fafbfc;border-bottom:1px solid #e0e0e0}tbody tr:hover{background:#f8faff}td.actions{white-space:nowrap}
+.count{display:inline-block;min-width:1.6rem;padding:0 .45rem;border-radius:1rem;background:#e8f0fe;color:#2874f0;font-size:.8rem;text-align:center;font-weight:700}
+.badge{display:inline-block;padding:.12rem .55rem;border-radius:3px;font-size:.74rem;font-weight:700}.badge.joined{background:#e6f6ea;color:#1b7f34}
+.badge.invited{background:#fff3e0;color:#c25e00}.badge.disabled{background:#fdecec;color:#c62828}
+.chip{display:inline-block;margin:.1rem 0;padding:.15rem .5rem;border-radius:3px;background:#e8f0fe;color:#2874f0;font-size:.8rem;font-weight:500}
+[role=status]{padding:.7rem .9rem;background:#e6f6ea;border-left:4px solid #26a541;border-radius:4px;color:#1b5e20}[role=note]{padding:.6rem .9rem;background:#e8f0fe;border-left:4px solid #2874f0;border-radius:4px}
 .scroll{overflow-x:auto}
-@media (max-width:760px){.topbar{padding:0 1rem}.layout{grid-template-columns:1fr}.sidebar{display:flex;flex-wrap:wrap;gap:.2rem;border-right:0;border-bottom:1px solid #dbe5dd;padding:.5rem}
-.sidebar nav{display:flex;flex-wrap:wrap;gap:.2rem}.sidebar a{padding:.45rem .7rem}.sidebar .group{display:none}main{margin:1rem auto}label{margin-right:.5rem}}`;
-const sections = [['dashboard', '/#/counts', 'Dashboard'], ['setup', '/#/setup', 'Set up a count'], ['reports', '/#/reports', 'Reports'],
-  ['people', '/admin/invites', 'People and roles'], ['catalog', '/admin/catalog', 'Catalog'], ['profile', '/#/profile', 'Profile']];
-const sidebar = active => `<aside class="sidebar"><nav aria-label="Sections">${sections.map(([id, href, label], index) =>
-  `${index === 0 ? '<div class="group">Work</div>' : index === 3 ? '<div class="group">Manage</div>' : index === 5 ? '<div class="group">You</div>' : ''}<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav></aside>`;
-const footer = '<footer>InventoryStocks · Your work saves on this device and follows you to your other devices automatically.</footer>';
+@media (max-width:760px){.topbar{flex-wrap:wrap;gap:0 .75rem;padding:.55rem .85rem 0;min-height:0}.mainnav{order:3;flex-basis:100%;margin:.35rem -.85rem 0;padding:0 .4rem}.mainnav a{min-height:2.6rem;padding:0 .7rem}
+main{width:calc(100% - 1.2rem);margin:.8rem auto}.card{padding:1rem}label{margin-right:.5rem}.menu{width:min(18rem,calc(100vw - 1.5rem))}}`;
+const sections = [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'New count'], ['reports', '/#/reports', 'Reports'],
+  ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
+const mainnav = active => `<nav class="mainnav" aria-label="Sections">${sections.map(([id, href, label]) =>
+  `<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+// The profile button reads the signed-in person from /api/me in the browser, like the app's own header.
+const profileMenu = `<div class="profile-menu"><button type="button" class="avatar" id="avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">·</button>
+<div class="menu" role="menu" hidden><div class="menu-head"><span class="avatar large" id="avatar2">·</span><div><b id="me-name"></b><span id="me-email"></span></div></div>
+<div class="menu-facts"><div><span>Role</span><b id="me-role"></b></div><div><span>Organisation</span><b id="me-org"></b></div></div>
+<a role="menuitem" href="/#/profile">Profile and sessions</a><a role="menuitem" class="out" href="/#/profile">Sign out…</a></div></div>`;
+const profileScript = `(() => {
+  const button = document.getElementById('avatar'); if (!button) return;
+  const menu = button.nextElementSibling; const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  const roles = { counter: 'Counter', reviewer: 'Reviewer', resolver: 'Conflict resolver', coordinator: 'Coordinator' };
+  fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(me => { if (!me) return;
+    const ini = (me.userId.match(/[a-z0-9]+/gi) || ['?']).slice(0, 2).map(p => p[0]).join('').toUpperCase();
+    set('avatar', ini); set('avatar2', ini); set('me-name', me.userId); set('me-email', me.email || ''); set('me-role', roles[me.role] || me.role); set('me-org', me.tenantId);
+    button.setAttribute('aria-label', 'Account menu for ' + me.userId); }).catch(() => {});
+  const show = open => { menu.hidden = !open; button.setAttribute('aria-expanded', String(open)); };
+  button.addEventListener('click', () => show(menu.hidden));
+  document.addEventListener('mousedown', e => { if (!button.parentElement.contains(e.target)) show(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') show(false); });
+})();`;
+const footer = `<footer><img src="${iconUri}" width="18" height="18" alt=""> InventoryStocks · Your work saves on this device and follows you to your other devices automatically.</footer>`;
 const page = (res, status, body, active) => noStore(res).status(status).type('html')
-  .send(`<!doctype html><meta name="viewport" content="width=device-width"><title>InventoryStocks</title><style>${pageStyle}</style>
-<header class="topbar"><a class="brand" href="/#/counts">InventoryStocks<small>Stock counts</small></a>${active ? '<span class="who">Coordinator</span>' : ''}</header>
-${active ? `<div class="layout">${sidebar(active)}<div class="content"><main>${body}</main>${footer}</div></div>`
-    : `<div class="plain"><main>${body}</main></div>`}<script>${keepDrafts}</script>`);
+  .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#2874f0"><title>InventoryStocks</title>
+<link rel="icon" type="image/svg+xml" href="${iconUri}"><style>${pageStyle}</style>
+<header class="topbar"><a class="brand" href="/#/counts"><img src="${iconUri}" width="34" height="34" alt=""><span><b>InventoryStocks</b><small>Stock counts <i>✦</i></small></span></a>${active ? mainnav(active) + profileMenu : ''}</header>
+${active ? `<div class="content"><main>${body}</main>${footer}</div>` : `<div class="plain"><main>${body}</main></div>`}<script>${keepDrafts}</script>${active ? `<script>${profileScript}</script>` : ''}`);
 const liveSession = async req => {
   const principal = session.read(req);
   return principal && await admit(pool, principal) ? principal : null;

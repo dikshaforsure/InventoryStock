@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
 import { adoptScope, signOut, SignOutButton } from './session';
-import { Profile, Shell, useMe, type Role as AccountRole } from './shell';
+import { hostedDevice, Profile, Shell, useMe, type Role as AccountRole } from './shell';
 import { isNetworkError, offlineNote, recall, recallLive, remember } from './offline';
 import { ArrivalNote, autoResume, finishWorkspace, SyncedDrafts, useWorkspace, type WorkspaceEntry } from './workspace';
 
@@ -116,6 +116,9 @@ export function CountsApp() {
     window.addEventListener('pagehide', end);
     document.addEventListener('freeze', end);
     window.addEventListener('hashchange', changed);
+    // Hosted shell: a header link starts a fresh page, so the last command's status line goes.
+    const navigated = () => setMessage('');
+    window.addEventListener('inventory-nav', navigated);
     const timer = window.setInterval(() => { try { requireLease(); } catch { /* locked */ } }, 500);
     fetch('/api/counts', { cache: 'no-store' }).then(async response => {
       if (!live) return;
@@ -141,7 +144,7 @@ export function CountsApp() {
       setPending(readPending(next.scope));
     });
     return () => {
-      live = false; clearInterval(timer); window.removeEventListener('hashchange', changed);
+      live = false; clearInterval(timer); window.removeEventListener('hashchange', changed); window.removeEventListener('inventory-nav', navigated);
       window.removeEventListener('pagehide', end); document.removeEventListener('freeze', end);
     };
   }, []);
@@ -250,7 +253,8 @@ export function CountsApp() {
   const section = current.view === 'setup' ? 'setup' : current.view === 'reports' || current.view === 'report' ? 'reports'
     : current.view === 'profile' ? 'profile' : 'dashboard';
   // Hosted: the account role chooses the home and the navigation. Elsewhere (no /api/me) the H-phase layout stays.
-  const role: AccountRole | undefined = me ? (home.coordinator ? 'coordinator' : me.role) : undefined;
+  const role: AccountRole | undefined = me ? (home.coordinator ? 'coordinator' : me.role)
+    : me === undefined && hostedDevice() ? (home.coordinator ? 'coordinator' : 'counter') : undefined;
   const links: [string, string, string][] = home.coordinator ? sections : [['dashboard', '#/counts', 'My Counts']];
   const frame = (body: ReactNode) => role
     ? <div className="protected-editor"><Shell me={me} role={role} active={section}>{body}</Shell></div>
@@ -330,7 +334,7 @@ function Dashboard({ home }: { home: Home }) {
         <td><Badge status={count.status} /></td><td><Progress done={count.counted} total={count.lines} /></td>
         <td className="actions"><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>Assign people</a>
           {count.status === 'approved' && <a className="button-link" href={'#/counts/' + encodeURIComponent(count.countId) + '/report'}>Report</a>}</td></tr>)}</tbody></table>
-      : <p>No counts yet. Start with <b>Set up a count</b> in the menu.</p>}</div>
+      : <p>No counts yet. Start with <b>New count</b> in the header.</p>}</div>
   </section>;
 }
 
