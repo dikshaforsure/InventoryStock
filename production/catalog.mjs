@@ -62,23 +62,22 @@ export function registerCatalogPage(app, { pool, origin, liveSession, page }) {
       WHERE tenant_id=$1 AND name IS NOT NULL ORDER BY shelf, name, id`, [principal.tenantId]);
     const rows = all.filter(r => r.on_hand !== null);
     const removed = all.filter(r => r.on_hand === null);
-    page(res, status, `<p><a href="/#/counts">Back to SpectoV</a> · <a href="/admin/invites">People</a> ·
-      <a href="/admin/devices">Devices</a></p><h1>Catalog</h1>
+    page(res, status, `<h1>Catalog <span class="count">${rows.length} items</span></h1>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
-      <p>Items here can be added to a new count. Changes apply to counts set up afterwards; counts already set up
-      keep their values. Using an existing item ID updates that item.</p>
+      <section class="card"><h2>Add or update items</h2>
+      <p class="muted">Items here can be added to a new count. Counts already set up keep their values. Using an existing item ID updates that item.</p>
       <form method="post"><label for="lines">One item per line: item ID, name, shelf, pack size, on hand</label><br>
         <textarea id="lines" name="lines" rows="6" cols="70" required
           placeholder="demo-tape, Packing tape, Aisle 2, 12, 36">${escape(draft)}</textarea><br>
         <button type="submit">Save items</button>
-      </form>
+      </form></section><section class="card"><h2>Items in stock</h2>
       <table><thead><tr><th>Item ID</th><th>Name</th><th>Shelf</th><th>Pack size</th><th>On hand</th><th></th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${escape(r.id)}</td><td>${escape(r.name)}</td><td>${escape(r.shelf ?? '')}</td>
         <td>${r.pack_size}</td><td>${r.on_hand}</td><td><form method="post" style="display:inline"><input type="hidden"
-        name="action" value="remove"><input type="hidden" name="id" value="${escape(r.id)}"><button type="submit">Remove</button></form></td></tr>`).join('')}
-      </tbody></table>
-      ${removed.length ? `<h2>Removed items</h2><p>Not offered for new counts. To restore one, save its line again above.</p>
-      <ul>${removed.map(r => `<li>${escape(r.id)} · ${escape(r.name)}</li>`).join('')}</ul>` : ''}`);
+        name="action" value="remove"><input type="hidden" name="id" value="${escape(r.id)}"><button type="submit" class="secondary">Remove</button></form></td></tr>`).join('')}
+      </tbody></table></section>
+      ${removed.length ? `<section class="card"><h2>Removed items</h2><p>Not offered for new counts. To restore one, save its line again above.</p>
+      <ul>${removed.map(r => `<li>${escape(r.id)} · ${escape(r.name)}</li>`).join('')}</ul></section>` : ''}`, 'catalog');
   }
   app.get('/admin/catalog', async (req, res) => {
     const principal = await coordinator(req).catch(() => null);

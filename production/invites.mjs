@@ -1,5 +1,6 @@
 import express from 'express';
 import { transaction } from './config.mjs';
+import { peopleDirectory } from './people.mjs';
 
 export const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const normalEmail = value => typeof value === 'string' && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(value.trim())
@@ -82,30 +83,48 @@ export function coordinatorOf(pool, liveSession) {
 
 export function registerInvitePage(app, { pool, origin, liveSession, page }) {
   const coordinator = coordinatorOf(pool, liveSession);
-  const button = (action, field, value, label) => `<form method="post" style="display:inline"><input type="hidden"
-    name="action" value="${action}"><input type="hidden" name="${field}" value="${escape(value)}"><button type="submit">${label}</button></form>`;
+  const button = (action, field, value, label, tone = '') => `<form method="post" style="display:inline"><input type="hidden"
+    name="action" value="${action}"><input type="hidden" name="${field}" value="${escape(value)}"><button type="submit"${tone ? ` class="${tone}"` : ''}>${label}</button></form>`;
   const action = (r, principal) => !r.joined ? button('withdraw', 'email', r.email, 'Withdraw invite')
-    : r.user_id === principal.userId ? '' : r.enabled ? button('disable', 'userId', r.user_id, 'Disable')
+    : r.user_id === principal.userId ? '' : r.enabled ? button('disable', 'userId', r.user_id, 'Disable', 'danger')
     : button('enable', 'userId', r.user_id, 'Re-enable');
   async function render(res, principal, status = 200, notice = '') {
-    const { rows } = await pool.query(`SELECT i.email, i.user_id, i.coordinator, i.claimed_at IS NOT NULL AS joined,
-        coalesce(a.enabled, true) AS enabled
-      FROM production_invite i LEFT JOIN production_account a ON a.tenant_id=i.tenant_id AND a.user_id=i.user_id
-      WHERE i.tenant_id=$1 AND i.withdrawn_at IS NULL ORDER BY i.invited_at`, [principal.tenantId]);
-    page(res, status, `<p><a href="/#/counts">Back to SpectoV</a> · <a href="/admin/catalog">Catalog</a> · <a href="/admin/devices">Devices</a></p><h1>People</h1>
+    const { people, counts } = await peopleDirectory(pool, principal.tenantId);
+    const statusWord = { joined: 'Joined', invited: 'Invited', disabled: 'Disabled' };
+    const taskForm = person => counts.length ? `<form method="get" action="/admin/assign" class="inline">
+      <input type="hidden" name="person" value="${escape(person.userId)}">
+      <select name="count" aria-label="Count for ${escape(person.userId)}">${counts.map(c =>
+        `<option value="${escape(c.countId)}">${escape(c.name)}</option>`).join('')}</select>
+      <button type="submit" class="secondary">Give a task</button></form>` : '<span class="muted">Set up a count first</span>';
+    const roleWord = { counter: 'counting', reviewer: 'reviewing', resolver: 'resolving conflicts in' };
+    const row = (person, role) => `<tr><td><b>${escape(person.userId)}</b><div class="muted">${escape(person.email ?? '')}</div></td>
+      <td>${person.work.filter(w => !role || w.role === role).map(w => `<span class="chip">${escape(roleWord[w.role] ?? '')} ${escape(w.name)}</span>`).join(' ')
+        || '<span class="muted">No open task</span>'}</td>
+      <td><span class="badge ${person.state}">${statusWord[person.state]}</span></td>
+      <td class="actions">${person.state === 'joined' ? taskForm(person) : ''} ${action({ email: person.email, user_id: person.userId,
+        joined: person.state !== 'invited', enabled: person.state !== 'disabled' }, principal)}</td></tr>`;
+    const group = (title, hint, members, role) => `<section class="card"><h2>${title} <span class="count">${members.length}</span></h2>
+      <p class="muted">${hint}</p>${members.length ? `<table><thead><tr><th>Person</th><th>Open tasks</th><th>Status</th><th></th></tr></thead>
+      <tbody>${members.map(person => row(person, role)).join('')}</tbody></table>` : '<p class="muted">Nobody yet.</p>'}</section>`;
+    const active = people.filter(person => person.state === 'joined');
+    const has = role => active.filter(person => person.roles.includes(role));
+    page(res, status, `<h1>People</h1>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
-      <p>Invite someone by the email of their Google account. They join the first time they sign in with it.
-      Use their user ID when you assign lines or delegate a Reviewer or conflict resolver.</p>
-      <form method="post">
+      <section class="card"><h2>Invite a person</h2>
+      <p class="muted">Enter the email of their Google account. They join the first time they sign in with it; then give them a task below.</p>
+      <form method="post" class="row">
         <label>Google account email <input name="email" type="email" required></label>
         <label>User ID <input name="userId" required pattern="[a-z0-9][a-z0-9-]{0,63}" placeholder="e.g. counter-1"></label>
-        <label><input name="coordinator" type="checkbox" value="1"> Coordinator</label>
+        <label class="check"><input name="coordinator" type="checkbox" value="1"> Coordinator</label>
         <button type="submit">Invite</button>
-      </form>
-      <table><thead><tr><th>Email</th><th>User ID</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
-      ${rows.map(r => `<tr><td>${escape(r.email)}</td><td>${escape(r.user_id)}</td><td>${r.coordinator ? 'Coordinator' : 'Member'}</td>
-        <td>${!r.joined ? 'Invited' : r.enabled ? 'Joined' : 'Disabled'}</td><td>${action(r, principal)}</td></tr>`).join('')}
-      </tbody></table>`);
+      </form></section>
+      ${group('Coordinators', 'Set up counts, manage people and the catalog, and see every report.', has('coordinator'))}
+      ${group('Counters', 'Count the lines assigned to them.', has('counter'), 'counter')}
+      ${group('Reviewers', 'Approve a submitted count or return it with a reason.', has('reviewer'), 'reviewer')}
+      ${group('Conflict resolvers', 'Choose the right quantity when two counters disagree.', has('resolver'), 'resolver')}
+      ${group('Joined, no task yet', 'Give them a task to get started.', active.filter(person => !person.roles.length))}
+      ${group('Invited, not joined yet', 'They have not signed in yet. You can withdraw the invite.', people.filter(person => person.state === 'invited'))}
+      ${group('Disabled', 'They cannot sign in. Re-enable to let them back.', people.filter(person => person.state === 'disabled'))}`, 'people');
   }
   app.get('/admin/invites', async (req, res) => {
     const principal = await coordinator(req).catch(() => null);
