@@ -17,6 +17,7 @@ import { Recording } from './recording';
 import { Review, type ReviewState } from './review';
 import { CountsApp, isCountsRoute } from './counts';
 import { Framed } from './shell';
+import { hostedDevice } from './hosted';
 import { recallLive, remember } from './offline';
 import { announceLine, ArrivalNote, deviceName, serverEntries, useCountName, useHosted, when } from './workspace';
 import { selectedItem, sheetLink, withSelection } from './selection';
@@ -962,7 +963,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/shell-worker.js', { updateViaCache: 'none' }).then(registration => {
     // Hosted server: a new version takes over at once instead of waiting for every open tab to close (phones keep
     // tabs alive in the background), and My Counts reloads into it. The item editor picks it up at its next load.
-    if (localStorage.getItem('spectov-hosted') !== '1') return;
+    if (!hostedDevice()) return;
     const activate = (worker: ServiceWorker | null) => worker?.postMessage('skip-waiting');
     activate(registration.waiting);
     registration.addEventListener('updatefound', () => {

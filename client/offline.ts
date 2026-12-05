@@ -6,7 +6,7 @@ import type { Grant } from './lease';
 // this device's clock. A clock set back, a lease that ran out, sign-out or another account ends it.
 const prefix = 'spectov-offline:';
 type Kept<T> = { at: number; body: T };
-const hosted = () => { try { return localStorage.getItem('spectov-hosted') === '1'; } catch { return false; } };
+import { hostedDevice as hosted } from './hosted';
 
 export function remember(path: string, body: unknown) {
   if (!hosted()) return;
