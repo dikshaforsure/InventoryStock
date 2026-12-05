@@ -176,9 +176,10 @@ export function createApp(pool: Pool, authenticate: (request: Request) => Princi
     Boolean(qualifiedProfile(request, principal)) && await verifyTarget(request) && sameSession(principal, reauthenticate(request)) &&
     await live(db ?? pool, principal);
   registerRecordings(app, pool, current);
-  registerSessions(app, pool, current);
-  registerCounts(app, pool, current, (request, p) => ({ issued: p.authenticatedAt, serverNow: Date.now(),
-    expires: p.authenticatedAt + 86_400_000, qualified: qualifiedProfile(request, p) }));
+  const lease = (request: Request, p: Principal) => ({ issued: p.authenticatedAt, serverNow: Date.now(),
+    expires: p.authenticatedAt + 86_400_000, qualified: qualifiedProfile(request, p) });
+  registerSessions(app, pool, current, lease);
+  registerCounts(app, pool, current, lease);
   // N-g: a delegated Reviewer without an item assignment sees only the open conflicts in the
   // counts it may resolve. Online only; resolution itself is authorized again per request.
   app.get('/api/review', async (request, response) => {

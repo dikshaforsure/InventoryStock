@@ -502,7 +502,8 @@ test('H5-02 7-day return after the assignment was withdrawn: the work stays lock
   await page.reload();
   // Lost access reads differently from a retired line, discloses nothing, and offers nothing to send.
   await expect(page.getByRole('alert')).toHaveText('Could not load the count sheet or recover its draft.');
-  await expect(page.getByRole('button')).toHaveCount(0);
+  // Slice 5 (approved Q7): the one control offered is the deliberate discard, with identity proof only; nothing can be sent.
+  await expect(page.getByRole('button')).toHaveText(["Discard this line's work on this device"]);
   expect(await stored(page)).toEqual(kept);
   expect(uploads).toEqual([]);
   expect(await eventsBy(bibs, 'h5-counter')).toBe(0);

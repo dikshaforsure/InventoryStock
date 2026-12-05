@@ -3,7 +3,7 @@
 ## H0-01 · PASS
 
 - **Scope:** The project owner approved local creation of AGENTS.md, SPEC.md, PLAN.md, and the evaluation policy, approval policy, decision register, checkpoint, and build log under docs/harness.
-- **Candidate:** Windows checkout E:\SpectoV, branch main, baseline HEAD `b215f981ed4772d667952ad3eda2d3a94fb4247f`. The documents are untracked working-tree additions. The hashes below identify the audited content.
+- **Candidate:** Local Windows checkout on main, baseline HEAD `b215f981ed4772d667952ad3eda2d3a94fb4247f`. The documents are untracked working-tree additions. The hashes below identify the audited content.
 - **Command and fixture:** Read-only inline Python assertions over the eight Markdown files, using `git --no-optional-locks status --porcelain --untracked-files=all` and `git --no-optional-locks rev-parse HEAD` for repository evidence. The expected manifest and original challenge IDs were explicit fixtures.
 - **Expected and actual:** Exactly eight additions, intact baseline, two draft markers, valid document links, all 20 challenge items traceable to task gates, 15 unique requirement IDs, 15 acceptance IDs, 10 ordered tasks, six judging weights summing to 100%, and 10 open decisions pointing to existing tasks. All checks passed with exit code 0.
 - **Evidence scope:** Document audit only. No product gates ran. Product review and implementation authorization remain pending. No repair attempts used.
@@ -167,7 +167,7 @@ D-10 ends at H1-01. Await separate project-owner authorization before H2 or any 
 
 The project owner approved [D-04 offline lease rights and duration](decisions.md#d-04-offline-lease-rights-and-duration) on December 3, 2026. The approval covers a 24-hour, server-authoritative offline lease, locking and preserving pending work on expiry, and online reauthentication and server-side revalidation before eligible work can synchronize. D-05 and D-06 remain deferred. H2-01 requires separate project-owner authorization.
 
-Entry checks found a clean Windows checkout in E:\SpectoV on main at 7b4b89b56d41e3f6ec9cb9644b42c50ede2d12f3. Its local origin/main and GitHub's live main matched HEAD, with zero commits ahead or behind. Working-tree bytes matched the committed D-08 and D-09 approval fingerprints. H1-01 remains the last verified product milestone.
+Entry checks found a clean Windows checkout on main at 7b4b89b56d41e3f6ec9cb9644b42c50ede2d12f3. Its local origin/main and GitHub's live main matched HEAD, with zero commits ahead or behind. Working-tree bytes matched the committed D-08 and D-09 approval fingerprints. H1-01 remains the last verified product milestone.
 
 This documentation candidate is unstaged. The audit checks the exact three-file diff, the historical build-log byte prefix, and both approved fingerprints. The committed column hashes exact Git blobs at the entry revision. The candidate column hashes exact working-tree bytes. To verify the build-log candidate, replace only the 64 hexadecimal digits of its candidate self-digest in the table below with 64 ASCII zeroes. Hash the complete resulting file, including all prior receipts and the final newline. Require exactly one build-log row in this receipt.
 
@@ -184,7 +184,7 @@ This documentation candidate is unstaged. The audit checks the exact three-file 
 
 ## H2-01 · HUMAN_DECISION_REQUIRED
 
-On December 3, 2026, the project owner granted [D-12](decisions.md#d-12-h2-01-implementation-authorization). Entry was clean in E:\SpectoV on main at `2faa7ecec2857bcd8169c878e3be0ebef9bfa8b5`. Local origin/main and GitHub live main matched. The exact working-tree SPEC.md and PLAN.md SHA-256 values matched D-08 and D-09 before edits.
+On December 3, 2026, the project owner granted [D-12](decisions.md#d-12-h2-01-implementation-authorization). The local checkout was clean on main at `2faa7ecec2857bcd8169c878e3be0ebef9bfa8b5`. Local origin/main and GitHub live main matched. The exact working-tree SPEC.md and PLAN.md SHA-256 values matched D-08 and D-09 before edits.
 
 AC-05 and the H2-01 termination gate require the warmed profile to reopen offline after the browser process has exited. D-04 requires expiry based on a server-authoritative 24-hour deadline and prohibits extension by an unverified device clock. The server can issue the deadline. Checking it offline after a restart still needs trusted elapsed time. A browser monotonic clock covers one browser execution, and a timestamp stored in IndexedDB cannot establish how much time passed while the browser was closed. See [W3C High Resolution Time, Clocks](https://www.w3.org/TR/hr-time-3/#sec-clocks).
 
@@ -202,7 +202,7 @@ Proposed successor authorization, awaiting the owner: authorize Codex for H2-A o
 
 ## December 3, 2026 final H2 documentation candidate handoff
 
-Verified a clean E:\SpectoV checkout on main. Local HEAD, origin/main and GitHub main matched at 5b40ffbdf79730160a9b44b5cfb2e3dc1eb15264, with zero divergence. The working files mirror the committed SPEC.md and PLAN.md blobs byte for byte. Both representations use LF line endings. The hashes below use the raw bytes without normalization.
+Verified a clean local checkout on main. Local HEAD, origin/main and GitHub main matched at 5b40ffbdf79730160a9b44b5cfb2e3dc1eb15264, with zero divergence. The working files mirror the committed SPEC.md and PLAN.md blobs byte for byte. Both representations use LF line endings. The hashes below use the raw bytes without normalization.
 
 | Pending renewal | File | Exact SHA-256 |
 |---|---|---|
@@ -365,7 +365,7 @@ Owner approved the remaining H2 runbook with SHA-256 ee2e6fa7f7559eb54c40ffb7c70
 
 Exact-SHA automated gates on 7f252a3b9deb54f8903b409c620b4731a073b010 passed (build, seed, unit 3/3, Edge 22/22, production marker scan, SQL t|0). See .local/h2d-7f252a3/proof/. Separate read-only QA /root/h2d_qa identified an abandoned upgrade that could alter the v1 schema after lock and late protected replies requiring a final authority check. New candidate aborts abandoned/expired upgrades, tracks the upgrade transaction, and rechecks private results after async boundaries. Regression cases cover delayed startup, blocked upgrades and a late picker response with the timer held. This is prequalification evidence only.
 
-Read-only device inventory: Dell Inspiron 14 5430, BIOS 1.30.0, Windows 25H2 build 26200.9974, Balanced power plan, Edge 158.0.4370.45. powercfg /a reports S0 network-connected standby and hibernation disabled. No power transition or system setting change. The default authority enrolls no physical devices. Only isolated Playwright simulates a qualified profile. The unqualified fixture editor currently stays locked even online. Fixture-backed reauthentication and eligible recovery remain H2-E work.
+Read-only inventory covered a Windows laptop running Windows 25H2 build 26200.9974 and Edge 158.0.4370.45 under the Balanced power plan. `powercfg /a` reports S0 network-connected standby and hibernation disabled. No power transition or system setting change. The default authority enrolls no physical devices. Only isolated Playwright simulates a qualified profile. The unqualified fixture editor currently stays locked even online. Fixture-backed reauthentication and eligible recovery remain H2-E work.
 
 ### H2-D bounded repair 2
 
@@ -384,6 +384,14 @@ Writer Codex, entry 7b1ba9bed00d38e80751311ff4965f36cd972b5c. H2-D FR-05, NFR-01
 From the clean candidate root, build and run `node tests/serve.mjs --identify-physical`. Record the digest with the clock-only worksheet. Use the reported Edge executable and user-data directory for the clock probe at 127.0.0.1:4185. The fingerprint covers the candidate, machine, firmware, Windows and stable Edge builds, dedicated profile path, fixture origin and power configuration. Recheck the digest after the worksheet observations. Treat a changed digest as a different target. The digest identifies a configuration. The completed clock observations and QA decision establish qualification.
 
 Only after clock qualification, close the dedicated profile and run `node tests/serve.mjs --physical-qualified-clock <qualified-digest>` with DATABASE_URL set for the disposable seeded database. The fixture opens the profile briefly to install the credential, closes it, then prints the PowerShell command for the ordinary Edge session at 127.0.0.1:4173. Stop the server to disconnect the running editor. Preserve the profile directory through exit and restart. A new server run replaces the session credential. Keep the profile, credential and raw observations local.
+
+## December 4, 2026 repository audit handoff
+
+The owner authorized an uncommitted documentation and ignore-rule update on main at `b623ffb3b0f0be2e4937366204bb11a4797a8cdf`. Codex updated the README and ignore rules and generalized local checkout and hardware details in this log. The audit used the existing installation with Node.js 22.16.0, npm 10.9.2 and an isolated PostgreSQL 17 fixture. Both approved SPEC and PLAN fingerprints matched.
+
+`npm.cmd run build` exited 0 on the approved retry after the sandbox blocked esbuild with `spawn EPERM`. `npm.cmd run test:unit` passed 4/4. `npm.cmd run db:seed` exited 0 twice on the same fresh loopback database. An approved smoke check of the compiled normal server returned 200 for the shell and 401 for the protected item endpoint after the sandboxed loopback attempt could not reach it.
+
+`npm.cmd run test:browser -- --output=.local/audit-pw` exited 1 before running tests because the configured loopback port 4173 was occupied. Existing listeners were preserved and the disposable database server was stopped. Diff and ignore checks passed. The audit is developmental and did not change milestone acceptance. H2-D remains blocked on physical qualification and independent acceptance.
 
 ### H2-D AC enrollment and application evidence before Windows restart
 
@@ -1437,3 +1445,62 @@ SPEC.md and PLAN.md unchanged. Committed SHA-256 (LF):
 - tests/h5-migrations.test.mjs 5de16d9b692ccc91dac2924483d5492b3863e7dd175237c0ef04cc1fff9c5978
 
 Next: slice 5 on the owner's word. Nothing pushed or deployed.
+
+### H5-02 slice 5, 1176222: offline sign-out and carried notes (Q6, Q7; R-1, R-2, R-4, N-8)
+
+**Product changes (disclosed)**
+- **Q6 offline sign-out** (`client/session.tsx`): when the grant cannot be fetched (no connection), sign-out writes a local marker `{scope, held: <sign-in time>}` with no grant, locks every tab of the account at once through the existing broadcast, and the signed-out page says "Locked on this device. The server has not been told yet." On reconnect (the `online` event, or any later page load) the marker is turned into a normal pending sign-out only if the browser still presents the same account (scope header) with the same sign-in time; then it is sent with one operation ID. A later sign-in of the account unlocks instead: the held marker is dropped when the app loads under it and is never sent under that session. The sign-in time is the identity the server's `sameSession()` compares; the page learns it from its own lease, so no clock comparison is made.
+  - Interpretation disclosed: Q6's "otherwise it waits for an explicit sign-out" is read as: the earlier, held session is not ended by the server; the account's next explicit sign-out ends the session the browser presents then.
+- **R-1**: `ending`/`ended` broadcasts now carry the sign-in time they end. A page leaves for a sign-out of its own sign-in or of a later one of the same account (which the browser presents for it too), never for an earlier session's sign-out. `resume()` announces only when the pending sign-out is the page's own sign-in. The handoff named only `ending`; the same defect existed for `ended` after an earlier session's sign-out was confirmed, and is fixed with it.
+- **R-4**: the signed-out page's unconfirmed notice adds "A sign-out made by another account on this device is sent when that account signs in here again." The first sentence is unchanged (H5-01 tests match it).
+- **Q7 discard after lost access** (`client/main.tsx` `UnavailableLine`, `client/checkpoint.ts` `readLineWork`/`discardLine`): when the server reports a selected line unavailable, the page shows how much of this account's work for that line the device holds and offers "Discard this line's work on this device", with a confirmation. Identity proof only: `/api/session/grant` must answer for the same scope immediately before the discard; item access is not needed. All records of the line's key go in one transaction; refused while any tab holds a live claim on the line. Server records untouched. Shown only for a server "Item unavailable", never for storage errors.
+  - Server change: `/api/session/grant` also returns the caller's own `scope` and `lease` (same lease shape as the count routes). No authorization change.
+- **N-8**: both discard confirmations (the editor's existing one and the new one) state the number of drafts (one per draft line of descent), of commands the server has not confirmed, and of those with an unknown outcome ("sent and may already have been carried out"), never their contents.
+- **R-2 refactor**: session grant signing and verification moved unchanged into `server/commands.ts` (`sessionGrantFor`, `verifySessionSignature`) so a unit test can call them; `sessions.ts` uses them.
+
+**Tests added**
+- `tests/session-grant.test.mjs` (unit, 2): R-2 — an altered `session` with the same `issued` and signature is refused; also issued, user, tenant and secret changes; session and count grants never collide.
+- `tests/h5-02-signout.spec.js` (Edge, 5):
+  1. Q6: offline sign-out locks two awake tabs at once; a tab frozen through the page lifecycle (CDP `Page.setWebLifecycleState`) locks when it wakes; the marker holds no grant; the server session stays live while offline; a page opened offline shows nothing of the account; on reconnect the session ends once (one `session_command` row) and the ended session reaches nothing.
+  2. Q6: after an offline sign-out and a later sign-in, reconnecting sends nothing, the app unlocks under the later sign-in, the held marker is dropped, and the later session stays live until its own sign-out.
+  3. R-1: with an earlier session's sign-out pending and neither the session check nor the sign-out reachable, a newly opened tab does not end the later session's tab; when connected, only the earlier session ends.
+  4. R-4: the wording after another account's refusal.
+  5. Q7, N-8: a line with a draft and a sent recording of unknown outcome; the editor's confirmation and the lost-access panel both say "1 draft and 1 command … 1 has an unknown outcome"; after the session ends the discard is refused and nothing changes; after a fresh sign-in "Keep my work" keeps it, then the discard removes every record of that line only; server checkpoint, event and receipt counts unchanged; no upload.
+
+**Disclosed assertion change in an existing test**
+- `tests/h5-02.spec.js:505` (slice 3, withdrawn assignment) asserted no buttons on the lost-access page. Slice 3 recorded that the Q7 discard would come in slice 5; that page now offers exactly that one control. The assertion now requires exactly the one discard button (still nothing that sends).
+
+**Test defect found during development and fixed before the commit**
+- My Q6 test expected a page opened while offline to redirect to the signed-out page; offline it gets no server reply and shows "My Counts needs a connection." with nothing of the account. The assertion was corrected to that.
+
+**Mutation checks** (each applied, rebuilt, run time-limited, restored, `cmp` checked and rebuilt):
+| Mutation | Caught by |
+|---|---|
+| session key left out of the session HMAC | R-2 unit test |
+| broadcast sign-in filter removed | R-1 test |
+| `resume()` treats any pending sign-out as its own | H5-01 S-1 and R-1 tests |
+| held sign-out not dropped under a later sign-in | Q6 later-sign-in test |
+| held sign-out promoted under any sign-in | Q6 later-sign-in test |
+| offline sign-out throws (old behaviour) | Q6 offline test |
+| no send on `online` | Q6 offline test |
+| discard without identity proof | Q7 test |
+| unknown-outcome count wrong | Q7/N-8 test |
+| R-4 sentence removed | R-4 test |
+
+Runs not counted: one mutation run whose build failed (it would have run the previous mutant's build; the runner now stops on a build failure and rebuilds after every restore), and three runs where port 4173 was held by the work/prod session (EADDRINUSE or never free); each was rerun.
+
+**Not covered, logged**
+- No test exercises the refusal of `discardLine` while another tab holds a live claim on the line.
+- Pre-existing (H5-01): if an earlier session's sign-out is still pending, pressing Sign out on a later session sends that earlier one only; the later session is not ended by that press.
+
+**Developmental results** (not owner evidence):
+- build 0; unit 33/33; routes 2/2; test:db 14/14;
+- full Edge 146 passed on fresh database h502s5full_1796472218;
+- H4 invariants 14/14 true.
+
+SPEC.md and PLAN.md unchanged. Committed SHA-256 (LF):
+- tests/h5-02-signout.spec.js 63ea1a6cefdcc44acf6ee7ba262bce8588997866a6081e9262f5f1414bb25e44
+- tests/session-grant.test.mjs 3cec68cd784de02058f6c36b4924d724db5f96f59f19a9f78560598acd340c24
+- tests/h5-02.spec.js d9b4660bd40c830c64d056885c57708d47b83949da2f1f3b44b701754246c9dd
+
+Next: by the owner's instruction of December 5, 2026, the work is combined into `main` in E:\SpectoV and pushed; then slice 6 on the owner's word.

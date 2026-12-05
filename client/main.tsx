@@ -5,8 +5,8 @@ import { acknowledged, edited, initialInput, isStaleHead, isStaleInput, isUnsave
   saveBase, shown, unconfirmed, type InputState } from './draft-state';
 import { createRoot } from 'react-dom/client';
 import {
-  activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, discardLocalWork, getEditorToken,
-  hasLocalWork, IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
+  activateArchivedCheckpoint, advanceRecordedCheckpoint, advanceReviewedDraft, claimCheckpoint, discardLine, discardLocalWork, getEditorToken,
+  hasLocalWork, readLineWork, type LineWork, IncompatibleCheckpointError, publishWithClaim, readArchivedCheckpoints, readCheckpoint, readForkParent,
   isRecoverable, listRecords, readRecoveryCheckpoint, readStaleDrafts, StaleCheckpointError, verifyCheckpoint, writeCheckpoint,
   type Checkpoint, type CheckpointRef, type CheckpointView, type Draft, type DraftChoice, type Focus, type Mode, type PendingRecord,
 } from './checkpoint';
@@ -93,11 +93,72 @@ async function validateRecovery(item: Item, options: { signal?: AbortSignal; all
   }
 }
 
+// H5-02 N-8, Q7: the discard confirmation names how much would go, never what it holds.
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+function describeLineWork(work: LineWork) {
+  return `This device holds ${plural(work.drafts, 'draft', 'drafts')} and ${plural(work.unsettled, 'command', 'commands')} the server has not confirmed`
+    + (work.unknown ? `, of which ${work.unknown} ${work.unknown === 1 ? 'has' : 'have'} an unknown outcome: ${work.unknown === 1 ? 'it was' : 'they were'} sent and may already have been carried out.` : '.');
+}
+
+// H5-02 Q7: a line this account can no longer open. Its work on this device stays locked and is never sent;
+// it returns if the same account gets access back. The owner may discard it with identity proof only: the
+// server confirms that this same account is signed in now. Server records are untouched.
+function UnavailableLine({ itemId }: { itemId: string }) {
+  const [line, setLine] = useState<{ key: string; scope: string; work: LineWork }>();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  useEffect(() => {
+    const start = sample();
+    let live = true;
+    void (async () => {
+      const response = await fetch('/api/session/grant', { cache: 'no-store' });
+      if (!response.ok || !live) return;
+      const { scope, lease }: { scope: string; lease: Grant } = await response.json();
+      beginLease(start, lease, () => { if (live) { setLine(undefined); setStatus(lockedMessage); } });
+      if (!adoptScope(scope, lease.issued)) return;
+      const key = JSON.stringify([scope, itemId]);
+      const work = await readLineWork(key);
+      if (live && (work.drafts || work.unsettled)) setLine({ key, scope, work });
+    })().catch(() => { /* nothing to offer */ });
+    return () => { live = false; };
+  }, [itemId]);
+  async function discard() {
+    if (!line) return;
+    setBusy(true);
+    try {
+      const response = await fetch('/api/session/grant', { cache: 'no-store' });
+      if (!response.ok || (await response.json()).scope !== line.scope) throw new Error(lockedMessage);
+      await discardLine(line.key);
+      setLine(undefined);
+      setStatus('Discarded. None of your work for this line is left on this device.');
+    } catch {
+      setStatus('Could not discard. Your work is still saved on this device.');
+    } finally { setBusy(false); setConfirming(false); }
+  }
+  return <>
+    {line && <section aria-label="Work saved on this device">
+      <p>{describeLineWork(line.work)} You can no longer open this line, so it stays locked here and is never sent.
+        It opens again if your access returns.</p>
+      {!confirming && <button type="button" disabled={busy} onClick={() => setConfirming(true)}>Discard this line's work on this device</button>}
+      {confirming && <section role="alertdialog" aria-labelledby="discard-line-title" aria-describedby="discard-line-text">
+        <h2 id="discard-line-title">Discard work saved on this device?</h2>
+        <p id="discard-line-text">{describeLineWork(line.work)} This device holds the only copy of drafts that were not synced and of
+          commands that were not sent. Discarding them cannot be undone. Work already synced or recorded stays on the server.</p>
+        <button type="button" disabled={busy} onClick={() => void discard()}>Discard permanently</button>
+        <button type="button" disabled={busy} onClick={() => setConfirming(false)}>Keep my work</button>
+      </section>}
+    </section>}
+    {status && <p role="status" aria-label="Discard status">{status}</p>}
+  </>;
+}
+
 function App() {
   const [loaded, setLoaded] = useState<{ item: Item; view: CheckpointView; token?: string; empty: boolean }>();
   const [review, setReview] = useState<ReviewState>();
   const [paused, setPaused] = useState<PausedState>();
   const [error, setError] = useState('');
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
     const start = sample();
@@ -159,7 +220,7 @@ function App() {
             const { lease, ...next }: PausedState & { lease: Grant } = await state.json();
             if (!cancelled) {
               beginLease(start, lease, locked);
-              if (!adoptScope(next.scope)) return null;
+              if (!adoptScope(next.scope, lease.issued)) return null;
               active = true;
               visibility();
               setPaused(next);
@@ -175,7 +236,7 @@ function App() {
           const { lease, ...state }: ReviewState & { lease: Grant } = await delegated.json();
           if (!cancelled) {
             beginLease(start, lease, locked);
-            if (!adoptScope(state.scope)) return null;
+            if (!adoptScope(state.scope, lease.issued)) return null;
             active = true;
             visibility();
             setReview(state);
@@ -190,7 +251,7 @@ function App() {
       .then(async item => {
         if (!item || cancelled) return;
         beginLease(start, item.lease, locked);
-        if (!adoptScope(item.scope)) return;
+        if (!adoptScope(item.scope, item.lease.issued)) return;
         active = true;
         visibility();
         // Q8: read before anything of this page is written, so only earlier work counts.
@@ -203,6 +264,7 @@ function App() {
       })
       .catch(error => {
         if (!cancelled && error?.message === lockedMessage) locked();
+        if (!cancelled && error?.message === 'Item unavailable') setUnavailable(true);
         if (!cancelled) setError(error instanceof IncompatibleCheckpointError
           || error?.message === lockedMessage ? error.message : 'Could not load the count sheet or recover its draft.');
       });
@@ -219,8 +281,10 @@ function App() {
 
   // Production pilot: a way back to sign-in from the lock. The shell worker serves '/' from its cache,
   // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
+  // H5-02 Q7: a line the account can no longer open offers the deliberate discard of its device work.
   if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
-    {error === lockedMessage ? <p><a href="/login">Sign in</a></p> : <p><a href="/#/counts">Go to My Counts</a></p>}</>;
+    {error === lockedMessage ? <p><a href="/login">Sign in</a></p> : <p><a href="/#/counts">Go to My Counts</a></p>}
+    {unavailable && selectedItem && <UnavailableLine itemId={selectedItem} />}</>;
   // The session controls follow the page's own controls, so the existing document order is unchanged.
   if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;
   if (review) return <div className="protected-editor"><Review initial={review} read={receiveJson} /><SignOutButton /></div>;
@@ -261,6 +325,14 @@ function Editor({ item, entry, token, empty, onRevision }: {
   viewRef.current = view;
   const [showEarlier, setShowEarlier] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [discardWork, setDiscardWork] = useState<LineWork>();
+  // N-8: counted when the confirmation opens, so it names unknown-outcome commands too.
+  useEffect(() => {
+    if (!confirmDiscard) { setDiscardWork(undefined); return; }
+    let live = true;
+    readLineWork(key).then(work => { if (live) setDiscardWork(work); }, () => {});
+    return () => { live = false; };
+  }, [confirmDiscard, key]);
   const [reviewStatus, setReviewStatus] = useState('');
   const cartonsInput = useRef<HTMLInputElement>(null);
   const looseInput = useRef<HTMLInputElement>(null);
@@ -756,6 +828,7 @@ function Editor({ item, entry, token, empty, onRevision }: {
           <h3 id="discard-title">Discard work saved on this device?</h3>
           <p id="discard-text">This device holds the only copy of your drafts for {item.item} that were not synced and of
             recordings that were not sent. Discarding them cannot be undone. Work already synced or recorded stays on the server.</p>
+          {discardWork && <p aria-label="Discard summary">{describeLineWork(discardWork)}</p>}
           <button type="button" disabled={operating} onClick={() => void discard()}>Discard permanently</button>
           <button type="button" disabled={operating} onClick={() => setConfirmDiscard(false)}>Keep my work</button>
         </section>}
