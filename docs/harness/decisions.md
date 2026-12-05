@@ -242,3 +242,33 @@ To the question "Do you accept H5-01 at 3db00ef?", the project owner answered: "
 4. **Next:** H5-02 may start from 3db00ef.
 
 No push or deployment. SPEC.md and PLAN.md are unchanged. No tag or branch was created or moved by this record.
+
+## H5-02 slice plan approved by the owner (December 5, 2026)
+
+The writer proposed an H5-02 slice plan (revision 1). The owner had it reviewed read-only, then said "Revise as reviewed". To revision 2 the project owner answered: "Approve revision 2". The approved plan is work/H5-02-slice-plan.md, revision 2, with SHA-256 `1702e4e5771b2ece7f1b697de19240e761fcec261f2a746ad459eb9f9791a1db`.
+
+Approved, as written in section 2 of that plan:
+1. **Q1 Controlled time.** No clock seam in product code. Windows are tested with fixture-signed back-dated grants. Receipt availability is tested with receipt rows the fixture inserts already aged, against the real database clock. Session and lease expiry use the existing back-dating fixture controls. The browser uses Playwright `page.clock`.
+2. **Q2 Cursor freshness.** The server's change and snapshot behaviour is unchanged. On the client, a cached shared view locks with the lease and is refreshed from a snapshot after reauthentication, before use. A rebase replaces only the shared view, never drafts, the outbox or private branches.
+3. **Q3.** Time-based expiry of server checkpoints is deferred. AC-10 "checkpoint expiry" is covered by:
+   - lease-locked local checkpoints;
+   - server checkpoints not offered after an item revision change;
+   - checkpoints written by a newer schema.
+   No migration.
+4. **Q4.** The fixture retires a line only with the existing `stocktake_item.stocktake_open=false`, on an open count, and never deletes. The user sees that the line is no longer open for counting, and a read-only draft. They reach the parent count only while authorized for it; otherwise they see the generic locked message. Losing an assignment shows a different message.
+5. **Q5 D-06 for H5-01 commands.** Sign-out, revocation, delegate and withdraw keep the existing rule:
+   - first execution only while now < issued + 30 days, where issued is the sign-in time of the session that fetched the grant;
+   - an identical retry gets the receipt while available_until (issued + 60 days) is later than the database clock, and the caller is authorized;
+   - after that, 410 with no effect.
+6. **Q6 Offline sign-out (R-3 / N-7).**
+   - Offline sign-out locks every tab of the account at once and says the server has not been told yet.
+   - What is kept: a local marker, with no grant.
+   - Back online, the sign-out is sent only if the browser still presents the same account and no sign-in has happened since.
+   - Unlocking needs a fresh sign-in.
+   - R-1 is fixed with it.
+7. **Q7 Work no longer permitted after a rebase.** It stays locked and is never uploaded. If the same account gets access back, a fresh validation restores it. Discarding it needs only a current session of the same account, not access to the item. The confirmation shows how many drafts and unsent commands there are, including those with an unknown outcome (N-8), without their contents. This extends D-05 (b).
+8. **Q8 Cleared browser data.** The app shows neutral wording that names nothing as lost, and lists the synced drafts the server offers. No persistent-storage request in H5-02.
+
+Carried notes: R-1, R-2, R-4, N-6 and N-8 are folded in. R-3 / N-7 is handled by Q6. N-4 and N-5 stay logged. Logged, not in scope: on an open count, a direct-SQL DELETE of a count_assignment row also deletes that user's server checkpoints (ON DELETE CASCADE in db/002 and db/003), like SF-1.
+
+Still in force: D-05 (c) is deferred, with no server deletion, and DELETE and TRUNCATE stay refused; SF-1 is deferred; H3 remains LATER CHECK REQUIRED. No push or deployment. SPEC.md and PLAN.md are unchanged.

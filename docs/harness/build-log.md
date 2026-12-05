@@ -1215,3 +1215,18 @@ The owner explicitly deferred the D-05 (c) retention deadline ("Defer it explici
 ### H5-01 accepted by the owner at 3db00ef
 
 The owner accepted H5-01 at 3db00ef9f4099fef8b5da0812ffb3afdc0c11f61 ("Accept H5-01"). It is recorded in decisions.md with its evidence, its review and the known non-blocking notes. H5-02 may start from 3db00ef. Nothing pushed or deployed.
+
+## H5-02 start (December 5, 2026)
+
+Writer: Claude. Branch `h5` in `work/h5`, from accepted H5-01 3db00ef9f4099fef8b5da0812ffb3afdc0c11f61 (clean). SPEC.md 4bb67873… and PLAN.md 268ee124… verified.
+
+The slice plan, revision 2 (work/H5-02-slice-plan.md, SHA-256 1702e4e5771b2ece7f1b697de19240e761fcec261f2a746ad459eb9f9791a1db), was approved by the owner after a read-only review of revision 1. The approved policy is recorded in decisions.md. Slices:
+- 0: baseline;
+- 1: API window matrix;
+- 2: 31-day return;
+- 3: 7-day return and rebase;
+- 4: migration suite;
+- 5: offline sign-out and carried notes;
+- 6: self-audit and kit.
+
+Nothing pushed or deployed.

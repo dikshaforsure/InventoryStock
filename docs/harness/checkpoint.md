@@ -150,3 +150,5 @@ H5-01 independent review of 3db00ef: HUMAN_DECISION_REQUIRED (0 BLOCKING, 0 SHOU
 D-05 (c) retention deadline explicitly deferred by the owner (no server deletion; any deletion job needs separate authorization). H5-01 at 3db00ef awaits only the owner's acceptance.
 
 H5-01 ACCEPTED by the owner at 3db00ef (December 5, 2026). Notes R-1 to R-4 and N-4/N-5/N-6/N-8 are known and non-blocking. D-05 (c) and SF-1 are deferred; H3 is LATER CHECK REQUIRED. Next: H5-02 from 3db00ef. No push or deployment.
+
+H5-02 slice plan revision 2 approved by the owner (December 5, 2026; work/H5-02-slice-plan.md, SHA-256 1702e4e5…). Writer Claude on h5 from 3db00ef. Next: slice 0 baseline, then slices 1 to 6. No push or deployment.
