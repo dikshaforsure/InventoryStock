@@ -5,7 +5,7 @@ import { createLogin } from './oidc.mjs';
 
 const issuer = 'https://issuer.example.test';
 const redirectUri = 'https://spectov.example.test/login/callback';
-const clientId = 'synthetic-client';
+const clientId = '123-synthetic.apps.googleusercontent.com';
 const clientSecret = 'synthetic-test-only';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const otherKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
@@ -42,12 +42,11 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
         case metadata.token_endpoint: {
           exchanges++;
           assert.equal(options.method, 'POST');
-          const headers = new Headers(options.headers);
-          const [scheme, encoded] = headers.get('authorization').split(' ');
-          assert.equal(scheme, 'Basic');
-          assert.deepEqual(Buffer.from(encoded, 'base64').toString().split(':').map(decodeURIComponent),
-            [clientId, clientSecret]);
+          // client_secret_post, with the client ID unencoded: Google does not decode a Basic header.
+          assert.equal(new Headers(options.headers).get('authorization'), null);
           const body = new URLSearchParams(options.body);
+          assert.equal(body.get('client_id'), clientId);
+          assert.equal(body.get('client_secret'), clientSecret);
           assert.equal(body.get('redirect_uri'), redirectUri);
           assert.equal(body.get('code'), 'code');
           assert.equal(body.get('code_verifier'), expectedAttempt.verifier);

@@ -34,7 +34,9 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
   const redirect = httpsUrl(redirectUri, 'OIDC redirect URI');
   if (!clientId?.trim() || !clientSecret?.trim()) throw new Error('OIDC client credentials required');
   const config = await oidc.discovery(issuerUrl, clientId, { id_token_signed_response_alg: 'RS256' },
-    oidc.ClientSecretBasic(clientSecret), {
+    // client_secret_post: the library percent-encodes '-', '.' and '_' in a Basic header, and Google does not
+    // decode it ("The OAuth client was not found"). Form-body credentials are decoded by every provider.
+    oidc.ClientSecretPost(clientSecret), {
       execute: [oidc.enableNonRepudiationChecks],
       ...(fetch ? { [oidc.customFetch]: fetch } : {}),
     });

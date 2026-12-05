@@ -56,8 +56,10 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
       let body = '';
       for await (const chunk of req) body += chunk;
       const form = new URLSearchParams(body);
-      const [id, secretValue] = Buffer.from(req.headers.authorization.split(' ')[1], 'base64').toString().split(':')
-        .map(decodeURIComponent);
+      // Like Google: the client authenticates in the form body (client_secret_post). A Basic header is not
+      // decoded, so a percent-encoded ID in one would not match.
+      if (req.headers.authorization) return json(401, { error: 'invalid_client' });
+      const [id, secretValue] = [form.get('client_id'), form.get('client_secret')];
       const grant = codes.get(form.get('code'));
       codes.delete(form.get('code'));
       if (id !== clientId || secretValue !== clientSecret || !grant ||
