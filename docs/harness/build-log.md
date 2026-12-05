@@ -1166,3 +1166,24 @@ On the owner's instruction ("Yes, fix them"), commit 3db00ef9f4099fef8b5da0812ff
   Preflight PASSED for 3db00ef.
 
 Next: the owner runs RUN-H5-QUALIFICATION.cmd on a quiet machine, then a fresh independent review of 3db00ef, then owner acceptance. Owner decisions still open: the D-05 (c) value or a deferral; whether a standalone physical rerun is acceptable. Nothing pushed or deployed.
+
+### H5-01 owner kit run at 3db00ef: automated and physical complete
+
+The owner ran RUN-H5-QUALIFICATION.cmd for 3db00ef9f4099fef8b5da0812ffb3afdc0c11f61. Both steps completed in sequence. I checked the evidence read-only.
+- **Automated, run-1796449657: H5-01 AUTOMATED QUALIFICATION COMPLETE.**
+  - target.txt is the candidate.
+  - kit.sha256 matches the hashes recorded for the retargeted kit, and the six shared scripts are unchanged.
+  - exits.txt is clean except the expected exit 3 for migrate-ambiguous and migrate-orphan.
+  - Counts: unit 30, routes 2, test:db 12, each with 0 fail, skip, cancel or todo.
+  - Playwright stats: h301 1, h302 39, h401 7, h402 7, h501-api 25, h501 14, full 126; skipped, unexpected and flaky all 0. All failures-*.txt files are empty.
+  - Invariant logs all true: H4 14/14 in four logs, H3 9/9 in the h302 log.
+  - migrate5 before equals after, and the assertion is t.
+  - production-routes.log: 31 routes return 401 no-store.
+  - primary-before.log equals primary-after.log.
+  - hashes.sha256 SHA-256 17e5408590d8b9218f27db9936fb43dad04127a71f45a6b1cc1016d15f3ec80d. Its 101 entries all verify against proof/.
+- **Physical, physical-1796450249: PHYSICAL QUALIFICATION COMPLETE.** It ran straight after the automated gates, with no rerun.
+  - The stages, in order: offline-queued, offline-locked, authorized-recovery, delivered-once (quantity 27). Every line is bound to 3db00ef.
+  - The physical target is 1d1ed2c9…, a different hash from 5b2f4e4's 333c24e1…, because the client changed.
+  - physical.log SHA-256 2cfaa8085ca67ec741d8519d0c49a353febffa940d46be957cca2af603336a2a, matching physical.sha256.
+
+3db00ef is qualified. Next: a separately launched, read-only independent review of 3db00ef, then owner acceptance. Owner decision still open: the D-05 (c) value or a deferral. The 5b2f4e4 physical failures stay recorded. Nothing pushed or deployed.
