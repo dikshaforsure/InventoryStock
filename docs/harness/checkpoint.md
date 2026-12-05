@@ -154,3 +154,5 @@ H5-01 ACCEPTED by the owner at 3db00ef (December 5, 2026). Notes R-1 to R-4 and 
 H5-02 slice plan revision 2 approved by the owner (December 5, 2026; work/H5-02-slice-plan.md, SHA-256 1702e4e5…). Writer Claude on h5 from 3db00ef. Next: slice 0 baseline, then slices 1 to 6. No push or deployment.
 
 H5-02 slice 0: baseline reproduced at 3db00ef (build; unit 30, routes 2, db 12; full 126/126; invariants 14/14). Next: slice 1, the API window matrix.
+
+H5-02 slice 1 committed at 3f7b5ba (D-06 window matrix, tests only; h5-02-api 5/5; full 131/131; invariants 14/14; 7 mutations detected). Next: slice 2 (31-day return in the browser).

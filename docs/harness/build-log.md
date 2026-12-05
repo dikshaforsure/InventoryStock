@@ -1239,3 +1239,47 @@ Developmental results on Windows, not owner evidence. h5 is clean at 3db00ef.
 - **H4 invariants:** 14/14 true.
 
 Not run: kit, physical step, review. Next: slice 1, the API window matrix.
+
+### H5-02 slice 1, 3f7b5ba: D-06 command-window matrix (tests only)
+
+New file tests/h5-02-api.spec.js, with 5 API tests. No product code changed.
+
+**Method (approved Q1).** There is no clock seam:
+- grants are signed by the fixture with the database command secret, back-dated;
+- aged receipts are inserted directly;
+- each is checked against the real application and database clocks.
+
+"At the edge" means issued = now − 30 days as read by the test, which the server reads no earlier. "Inside" leaves a 20-second margin. The exact millisecond edge stays pinned by tests/commands.test.mjs.
+
+**Covered**
+- **Window per family:** create, assign, delegate, withdraw, record, submit, return, approve, resolve, sign-out (a later session delivering a back-dated earlier session) and revoke.
+  - At the edge: 410, no effect, no receipt, and an identical retry is still 410.
+  - Inside: one execution, with the receipt's available_until equal to issued + 60 days.
+  - An identical retry replays the receipt; a changed payload gets 409 payload-mismatch; no further effect.
+  - Sign-out has no changeable payload under one ID, because the session is inside the signed grant, so its changed-payload case cannot be reached.
+  - Revoke in practice stays bounded by its own 24-hour session (H5-01 A13).
+- **Aged receipts**, one for each receipt statement (counts.ts, recordings.ts record, recordings.ts resolve, sessions.ts):
+  - at 45 days the stored outcome is replayed, with no execution;
+  - at 61 days the reply is 410, still one receipt row and no effect;
+  - the record and resolve lookups (`/api/operations`) answer 200 and then 404.
+- **Concurrency and lost access:** concurrent identical create and Record, 20 seconds inside the window, give one effect. After the Coordinator role or the assignment is withdrawn, an identical retry gets 403 with nothing written (authorization runs before the receipt lookup).
+
+**Test defects found during development and fixed before the commit**
+1. The conflict setup read the revision after the first recording, so no conflict formed.
+2. The aged-receipt test reused that conflict and left it open, which made H4 invariant no_open_conflict false on the first full run (131/131 passed, invariant f). That test now uses a plain assigned line.
+
+**Mutation checks.** Each mutation was applied to the product source and the server rebuilt; it failed at the intended assertion; then the source was restored and rebuilt.
+- `classify` edge loosened to `now <= issued + window + 1 s`: create, resolve and sign-out fail at the edge.
+- Window check moved before the receipt: the 45-day aged replays fail.
+- Retention set to 30 days: the receipt-retention assertions fail.
+- The `available_until` filter removed, one statement at a time (counts.ts:61, recordings.ts:66, recordings.ts:203, sessions.ts:113): each fails at its "past 60 days" assertion. The recordings.ts:66 mutation was rerun after the fix of defect 2.
+
+**Developmental results** (not owner evidence):
+- build 0; unit 30/30; routes 2/2; test:db 12/12;
+- h5-02-api 5/5 alone;
+- full Edge 131/131 on fresh database h502s1full_1796453648;
+- H4 invariants 14/14 true.
+
+SPEC.md and PLAN.md unchanged. Spec file SHA-256 208ea5066041ac305ccaabcf8ed1051e1b729067aeca082569b6e93e824a2a7d (working copy, LF).
+
+Next: slice 2, the 31-day return in the browser. Nothing pushed or deployed.
