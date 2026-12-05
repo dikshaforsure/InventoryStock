@@ -1,4 +1,6 @@
 export const maximumLease = 24 * 60 * 60 * 1000;
+import { hostedDevice } from './hosted';
+
 export const lockedMessage = 'Protected work is locked. Saved work is retained. Connect and reauthenticate to restore eligible work.';
 
 export type Sample = { ticks: number; wall: number };
@@ -81,7 +83,7 @@ let deadlineWall = 0;
 let lastWall = 0;
 let lastGrant: Grant | undefined;
 let renewing = false;
-const hostedDevice = () => { try { return localStorage.getItem('spectov-hosted') === '1'; } catch { return false; } };
+
 const insideLease = () => hostedDevice() && Date.now() < deadlineWall;
 
 function continueOffline(): boolean {

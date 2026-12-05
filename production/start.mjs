@@ -47,6 +47,10 @@ const upstream = express();
 upstream.disable('x-powered-by');
 const trust = platform ? 1 : ip => ip === loopback;
 upstream.set('trust proxy', trust);
+// Every response tells the browser it talks to the hosted server, so the client's hosted-only behaviour (7-day
+// sign-in that survives background tabs, offline work, the Counts page) holds from the first page on any screen,
+// not only after the count editor was opened once. Readable by the page; it carries no authority.
+upstream.use((req, res, next) => { res.append('Set-Cookie', 'spectov-hosted=1; Path=/; Secure; SameSite=Lax; Max-Age=31536000'); next(); });
 upstream.use((req, res, next) => {
   if (platform) {
     // The platform's proxy is the one trusted hop. Health probes may arrive without forwarding headers.
@@ -97,7 +101,8 @@ upstream.get('/login', async (req, res) => {
 // Where sign-in lands: the dashboard of the person's role (owner decision, December 5, 2026, third). Every
 // role's dashboard lives at /#/counts; the conflict resolver's lists open conflicts by count name.
 async function landing() {
-  return '/#/counts';
+  // The marker keeps "continue where you left off" from moving the first page away from the dashboard.
+  return '/?signed-in=1#/counts';
 }
 upstream.get('/login/callback', async (req, res) => {
   try {

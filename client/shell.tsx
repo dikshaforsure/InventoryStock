@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppIcon } from './icon';
 import { recall, remember } from './offline';
 import { signOut } from './session';
+import { hostedDevice } from './hosted';
 
 // Production pilot (owner decision, December 5, 2026, third): one shell for every screen, with the navigation of
 // the signed-in person's account role. The role only shapes the interface; the server still authorizes every action.
@@ -27,7 +28,7 @@ export function useMe() {
   useEffect(() => { let live = true; void loadMe().then(value => { if (live) setMe(value); }); return () => { live = false; }; }, []);
   return me;
 }
-export const hostedDevice = () => { try { return localStorage.getItem('spectov-hosted') === '1'; } catch { return false; } };
+export { hostedDevice };
 
 type Link = [id: string, href: string, label: string];
 const nav: Record<Role, Link[]> = {
@@ -66,10 +67,78 @@ function ProfileMenu({ me, role }: { me?: Me | null; role: Role }) {
         {me && <div><dt>Signed in</dt><dd>{new Date(me.signedInAt).toLocaleDateString()} · {me.sessionDays} days</dd></div>}
       </dl>
       <a role="menuitem" href="/#/profile" onClick={() => setOpen(false)}>Profile and sessions</a>
+      {'Notification' in window && Notification.permission === 'default' && <button type="button" role="menuitem"
+        onClick={() => { void Notification.requestPermission(); setOpen(false); }}>Turn on task notifications</button>}
       <button type="button" role="menuitem" className="menu-signout" disabled={leaving}
         onClick={() => { setLeaving(true); void signOut().catch(() => setLeaving(false)); }}>{leaving ? 'Signing out…' : 'Sign out'}</button>
     </div>}
   </div>;
+}
+
+// Owner request (December 5, 2026): a pop-up when a new task reaches this person. The shell checks the person's
+// counts every 30 seconds and on returning to the tab, and compares with what this browser has already shown:
+// lines assigned to a counter, a count returned to its counters, a count submitted to its Reviewer, and a new
+// conflict for its conflict resolver. The first check on a browser only records what is there. When the tab is
+// hidden and the browser allows it, a system notification is shown as well.
+type Alert = { key: string; text: string; href: string };
+type CountRow = { countId: string; name: string; status: string; revision: number; roles: string[]; mine: number };
+type ConflictRow = { id: string; item: string; countName?: string };
+async function currentTasks(role: Role): Promise<Map<string, Alert> | null> {
+  const tasks = new Map<string, Alert>();
+  const response = await fetch('/api/counts', { cache: 'no-store' }).catch(() => null);
+  if (!response?.ok) return null;
+  const { counts = [] }: { counts?: CountRow[] } = await response.json();
+  for (const count of counts) {
+    const sheet = '/#/counts/' + encodeURIComponent(count.countId);
+    if (count.mine > 0 && (count.status === 'open' || count.status === 'returned')) {
+      tasks.set(`lines:${count.countId}:${count.mine}`, { key: '', text: `You have ${count.mine} line${count.mine === 1 ? '' : 's'} to count in "${count.name}".`, href: sheet });
+      if (count.status === 'returned') tasks.set(`returned:${count.countId}:${count.revision}`, { key: '', text: `"${count.name}" was returned for re-counting.`, href: sheet });
+    }
+    if (count.roles.includes('reviewer') && count.status === 'submitted')
+      tasks.set(`review:${count.countId}:${count.revision}`, { key: '', text: `"${count.name}" is ready for your review.`, href: sheet });
+  }
+  if (role === 'resolver' || role === 'coordinator') {
+    const review = await fetch('/api/review', { cache: 'no-store' }).catch(() => null);
+    if (review?.ok) {
+      const { conflicts = [] }: { conflicts?: ConflictRow[] } = await review.json();
+      for (const conflict of conflicts) tasks.set(`conflict:${conflict.id}`, { key: '', text: `New conflict on ${conflict.item}${conflict.countName ? ` in "${conflict.countName}"` : ''}.`, href: '/#/counts' });
+    }
+  }
+  for (const [key, alert] of tasks) alert.key = key;
+  return tasks;
+}
+function TaskAlerts({ me, role }: { me?: Me | null; role: Role }) {
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  useEffect(() => {
+    if (!me) return;
+    const seenKey = 'spectov-tasks-seen:' + me.tenantId + ':' + me.userId;
+    let live = true;
+    const check = async () => {
+      if (!navigator.onLine) return;
+      const tasks = await currentTasks(role);
+      if (!tasks || !live) return;
+      const stored = localStorage.getItem(seenKey);
+      const seen = new Set<string>(stored ? JSON.parse(stored) : []);
+      const fresh = stored === null ? [] : [...tasks.values()].filter(alert => !seen.has(alert.key));
+      localStorage.setItem(seenKey, JSON.stringify([...tasks.keys()]));
+      if (!fresh.length) return;
+      window.dispatchEvent(new Event('inventory-tasks'));
+      setAlerts(previous => [...previous.filter(alert => !fresh.some(next => next.key === alert.key)), ...fresh].slice(-4));
+      if (document.visibilityState === 'hidden' && 'Notification' in window && Notification.permission === 'granted')
+        for (const alert of fresh) new Notification(brand, { body: alert.text, tag: alert.key });
+    };
+    void check();
+    const timer = setInterval(() => void check(), 30_000);
+    const shown = () => { if (document.visibilityState === 'visible') void check(); };
+    document.addEventListener('visibilitychange', shown);
+    return () => { live = false; clearInterval(timer); document.removeEventListener('visibilitychange', shown); };
+  }, [me, role]);
+  if (!alerts.length) return null;
+  const close = (key: string) => setAlerts(previous => previous.filter(alert => alert.key !== key));
+  return <div className="toasts" role="status" aria-live="polite">{alerts.map(alert => <div key={alert.key} className="toast">
+    <span className="toast-icon" aria-hidden="true">🔔</span>
+    <div><b>New task</b><p>{alert.text}</p><a href={alert.href} onClick={() => close(alert.key)}>Open</a></div>
+    <button type="button" className="toast-close" aria-label="Dismiss" onClick={() => close(alert.key)}>✕</button></div>)}</div>;
 }
 
 export function Shell({ me, role, active: wanted, children, inner = false }: { me?: Me | null; role: Role; active: string; children: ReactNode; inner?: boolean }) {
@@ -81,6 +150,7 @@ export function Shell({ me, role, active: wanted, children, inner = false }: { m
         className={id === active ? 'active' : undefined} aria-current={id === active ? 'page' : undefined}>{label}</a>)}</nav>
       <ProfileMenu me={me} role={role} />
     </header>
+    <TaskAlerts me={me} role={role} />
     <div className="content">{inner ? <div className="framed">{children}</div> : <main>{children}</main>}
       <footer><AppIcon size={18} /> {brand} · Your work saves on this device and follows you to your other devices automatically.</footer></div>
   </div>;

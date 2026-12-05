@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { hostedDevice } from './hosted';
 
 // Production pilot: automatic cross-device resume for screens other than the item editor (owner decision,
 // December 5, 2026: "automatic, not a button"). A screen's workflow stage and unsaved inputs are captured on
@@ -260,7 +261,7 @@ export function useCountName(stocktake: string) {
 // so the automatic behaviour also holds after an offline reload. The H-phase test server keeps explicit buttons.
 const hostedKey = 'spectov-hosted';
 export function useHosted() {
-  const [hosted, setHosted] = useState(() => localStorage.getItem(hostedKey) === '1');
+  const [hosted, setHosted] = useState(hostedDevice);
   useEffect(() => {
     let live = true;
     void serverEntries().then(entries => {

@@ -154,6 +154,14 @@ export function CountsApp() {
   // Production pilot: open on another device where this user left off, and track the screen itself.
   useEffect(() => {
     if (!home) return;
+    // Hosted (owner request, December 5, 2026): sign-in always opens the role's dashboard; work from another
+    // device is still there under its own screen, it just does not take over the first page after signing in.
+    const params = new URLSearchParams(location.search);
+    if (params.has('signed-in')) {
+      params.delete('signed-in');
+      history.replaceState(null, '', location.pathname + (params.size ? '?' + params : '') + location.hash);
+      return;
+    }
     void autoResume(home.scope, route(location.hash).view === 'home', entry => takeSheetView(home.scope, entry));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [home?.scope]);
@@ -175,6 +183,14 @@ export function CountsApp() {
     if (home && next.scope !== home.scope) { lockWork(); return; }
     setHome(next);
   }
+  // Hosted: when the shell announces a new task, the dashboard and the open screen show it at once.
+  useEffect(() => {
+    if (!home) return;
+    const arrived = () => { void refresh().catch(() => undefined); setSettled(value => value + 1); };
+    window.addEventListener('inventory-tasks', arrived);
+    return () => window.removeEventListener('inventory-tasks', arrived);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [home]);
 
   // Apply a command reply. Only a reply that proves the outcome clears the stored command.
   async function settle(command: Pending, status: number, outcome: any): Promise<boolean> {
