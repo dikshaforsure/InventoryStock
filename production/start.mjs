@@ -190,7 +190,7 @@ thead th{font-size:.74rem;font-weight:600;text-transform:uppercase;letter-spacin
 .scroll{overflow-x:auto}
 @media (max-width:760px){.topbar{flex-wrap:wrap;gap:0 .75rem;padding:.55rem .85rem 0;min-height:0}.mainnav{order:3;flex-basis:100%;margin:.35rem -.85rem 0;padding:0 .4rem}.mainnav a{min-height:2.6rem;padding:0 .7rem}
 main{width:calc(100% - 1.2rem);margin:.8rem auto}.card{padding:1rem}label{margin-right:.5rem}.menu{width:min(18rem,calc(100vw - 1.5rem))}}`;
-const sections = [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'New count'], ['reports', '/#/reports', 'Reports'],
+const sections = [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'Counts'], ['reports', '/#/reports', 'Reports'],
   ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
 const mainnav = active => `<nav class="mainnav" aria-label="Sections">${sections.map(([id, href, label]) =>
   `<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;

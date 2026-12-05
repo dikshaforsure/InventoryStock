@@ -1,6 +1,6 @@
 import { forgetAll } from './offline';
 import { useEffect, useState } from 'react';
-import { lockWork } from './lease';
+import { holdRecovery, lockWork } from './lease';
 
 // H5-01: the account scope of this page, sign-out and the end of a session in other tabs.
 // - A page adopts the scope of its first authenticated reply and names it on every later /api request
@@ -150,6 +150,8 @@ async function deliver(pending: SentSignOut): Promise<boolean> {
 export async function signOut() {
   const scope = expected;
   if (scope === undefined) return;
+  // Hosted: a locked page must not reopen itself while this sign-out is under way.
+  holdRecovery();
   // What this device kept for opening screens offline goes with the session; drafts stay, locked (D-05).
   forgetAll();
   let pending = readPending(scope);

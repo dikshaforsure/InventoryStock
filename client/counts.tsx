@@ -94,6 +94,8 @@ export function CountsApp() {
   const [home, setHome] = useState<Home>();
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  // Every settled command reloads the open screen, even when its message reads the same as the last one.
+  const [settled, setSettled] = useState(0);
   const [pending, setPending] = useState<Pending>();
   const [busy, setBusy] = useState(false);
   const me = useMe();
@@ -178,7 +180,7 @@ export function CountsApp() {
   async function settle(command: Pending, status: number, outcome: any): Promise<boolean> {
     requireLease();
     const done = () => { localStorage.removeItem(pendingKey(home!.scope)); setPending(undefined); };
-    if (status === 200) { done(); setMessage(`${command.label}: done.`); await refresh().catch(() => undefined); return true; }
+    if (status === 200) { done(); setSettled(value => value + 1); setMessage(`${command.label}: done.`); await refresh().catch(() => undefined); return true; }
     if (status === 401) { lockWork(); return false; }
     if (status === 403) { setMessage(`${command.label}: not authorized now. Its earlier outcome, if any, is unknown.`); return false; }
     if (status === 404 && outcome?.disposition === 'unknown') {
@@ -240,7 +242,7 @@ export function CountsApp() {
     if (!waiting) { setPending(undefined); return; }
     const response = await fetch('/api/count-commands/' + encodeURIComponent(waiting.body.operationId), { cache: 'no-store' });
     const outcome = await response.json().catch(() => undefined);
-    const succeeded = response.ok && ['created', 'assigned', 'submitted', 'returned', 'approved', 'delegated', 'withdrawn'].includes(outcome?.disposition);
+    const succeeded = response.ok && ['created', 'assigned', 'unassigned', 'submitted', 'returned', 'approved', 'delegated', 'withdrawn'].includes(outcome?.disposition);
     await settle(waiting, response.ok ? (succeeded ? 200 : 409) : response.status, outcome);
   });
 
@@ -250,7 +252,7 @@ export function CountsApp() {
     {error === lockedMessage && <p><a href="/login">Sign in</a></p>}</>;
   if (!home) return <main role="status">Loading My Counts…</main>;
   const current = route(hash);
-  const section = current.view === 'setup' ? 'setup' : current.view === 'reports' || current.view === 'report' ? 'reports'
+  const section = current.view === 'setup' || current.view === 'assign' && hostedDevice() ? 'setup' : current.view === 'reports' || current.view === 'report' ? 'reports'
     : current.view === 'profile' ? 'profile' : 'dashboard';
   // Hosted: the account role chooses the home and the navigation. Elsewhere (no /api/me) the H-phase layout stays.
   const role: AccountRole | undefined = me ? (home.coordinator ? 'coordinator' : me.role)
@@ -279,18 +281,21 @@ export function CountsApp() {
     {current.view === 'home' && homeView}
     {current.view === 'profile' && <Profile me={me} signOut={<button type="button" onClick={() => void signOut().catch(() => undefined)}>Sign out of this browser</button>} />}
     {current.view === 'reports' && <Reports home={home} />}
+    {current.view === 'setup' && home.coordinator && hostedDevice() && <CountsList counts={home.counts} />}
     {current.view === 'setup' && (home.coordinator ? <Setup scope={home.scope} busy={busy || Boolean(pending)} create={(name, items) => {
       const countId = crypto.randomUUID();
       start('Create count', countId, '/api/counts', { countId, name, items }, () => { location.hash = '#/setup/' + countId; });
     }} /> : <p role="alert">Only a Coordinator can set up counts.</p>)}
     {current.view === 'report' && <Report key={current.countId} countId={current.countId} />}
     {/* One instance per count, so no state or pending load carries from one count to another. */}
-    {current.view === 'sheet' && <Sheet key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
+    {current.view === 'sheet' && <Sheet key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message + settled}
       act={(label, kind, details) => start(label, current.countId, `/api/counts/${encodeURIComponent(current.countId)}/${kind}`, details)} />}
-    {current.view === 'assign' && <Assign key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message}
-      people={home.coordinator} assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })} />}
+    {current.view === 'assign' && <Assign key={current.countId} countId={current.countId} scope={home.scope} busy={busy || Boolean(pending)} reloadKey={message + settled}
+      people={home.coordinator} assign={(pairs) => start('Assign counters', current.countId, `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: pairs })}
+      unassign={home.coordinator && hostedDevice() ? (itemId, userId) => start(`Remove ${userId}`, current.countId,
+        `/api/counts/${encodeURIComponent(current.countId)}/assignments`, { assignments: [{ itemId, userId }], remove: true }) : undefined} />}
     {current.view === 'assign' && home.coordinator && <Delegations key={'delegations:' + current.countId} countId={current.countId} scope={home.scope}
-      busy={busy || Boolean(pending)} people reloadKey={message} change={(role, userId, enabled) => start(
+      busy={busy || Boolean(pending)} people reloadKey={message + settled} change={(role, userId, enabled) => start(
         `${enabled ? 'Delegate' : 'Withdraw'} ${roleName[role].toLowerCase()} ${userId}`, current.countId,
         `/api/counts/${encodeURIComponent(current.countId)}/delegations`, { role, userId, enabled })} />}
     <SignOutButton />
@@ -334,7 +339,7 @@ function Dashboard({ home }: { home: Home }) {
         <td><Badge status={count.status} /></td><td><Progress done={count.counted} total={count.lines} /></td>
         <td className="actions"><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>Assign people</a>
           {count.status === 'approved' && <a className="button-link" href={'#/counts/' + encodeURIComponent(count.countId) + '/report'}>Report</a>}</td></tr>)}</tbody></table>
-      : <p>No counts yet. Start with <b>New count</b> in the header.</p>}</div>
+      : <p>No counts yet. Start with <b>Counts</b> in the header.</p>}</div>
   </section>;
 }
 
@@ -500,6 +505,20 @@ function MyCounts({ home }: { home: Home }) {
   </section>;
 }
 
+// Hosted (owner request, December 5, 2026): Counts lists every count with a way to edit its assignments and
+// delegations, above the form that creates a new one.
+function CountsList({ counts }: { counts: Summary[] }) {
+  return <section aria-labelledby="all-counts"><h1 id="all-counts">Counts</h1>
+    <div className="card"><h2>Existing counts</h2>{counts.length ? <table>
+      <thead><tr><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Actions</th></tr></thead>
+      <tbody>{counts.map(count => <tr key={count.countId}><th scope="row">{count.name}</th><td><Badge status={count.status} /></td>
+        <td>{count.counted} of {count.lines} counted</td>
+        <td><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)}>Edit assignments</a>{' '}
+          <a href={'#/counts/' + encodeURIComponent(count.countId)}>Count sheet</a></td></tr>)}</tbody></table>
+      : <p className="muted">No counts yet. Create the first one below.</p>}</div>
+  </section>;
+}
+
 function Setup({ scope, busy, create }: { scope: string; busy: boolean; create: (name: string, items: string[]) => void }) {
   const [catalog, setCatalog] = useState<CatalogEntry[]>();
   const [name, setName] = useState('');
@@ -513,7 +532,8 @@ function Setup({ scope, busy, create }: { scope: string; busy: boolean; create: 
   if (failure) return <p role="alert">{failure}</p>;
   if (!catalog) return <p role="status">Loading catalog…</p>;
   const valid = name.trim() !== '' && chosen.length > 0;
-  return <section aria-labelledby="setup"><h1 id="setup">Set up a count</h1>
+  return <section aria-labelledby="setup" className={hostedDevice() ? 'card' : undefined}>
+    {hostedDevice() ? <h2 id="setup">Create a new count</h2> : <h1 id="setup">Set up a count</h1>}
     {workspace.panel}
     <label>Count name<input value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label>
     <fieldset><legend>Catalog items</legend>{catalog.map(entry => <label key={entry.id}>
@@ -524,8 +544,8 @@ function Setup({ scope, busy, create }: { scope: string; busy: boolean; create: 
   </section>;
 }
 
-function Assign({ countId, scope, busy, reloadKey, assign, people: pick = false }: { countId: string; scope: string; busy: boolean; reloadKey: string;
-  assign: (pairs: { itemId: string; userId: string }[]) => void; people?: boolean }) {
+function Assign({ countId, scope, busy, reloadKey, assign, unassign, people: pick = false }: { countId: string; scope: string; busy: boolean; reloadKey: string;
+  assign: (pairs: { itemId: string; userId: string }[]) => void; unassign?: (itemId: string, userId: string) => void; people?: boolean }) {
   const [detail, setDetail] = useState<Detail>();
   const [failure, setFailure] = useState('');
   const [counter, setCounter] = useState(() => pick ? takePerson() : '');
@@ -553,7 +573,12 @@ function Assign({ countId, scope, busy, reloadKey, assign, people: pick = false 
         <td><input type="checkbox" aria-label={'Assign ' + line.item} checked={chosen.includes(line.itemId)} onChange={event =>
           setChosen(previous => event.target.checked ? [...previous, line.itemId] : previous.filter(id => id !== line.itemId))} /></td>
         <th scope="row">{line.item}</th><td>{line.shelf}</td><td>{line.expected}</td><td>{line.packSize}</td>
-        <td>{line.assignees?.join(', ') || 'Nobody'}</td></tr>)}</tbody></table>
+        <td>{!line.assignees?.length ? 'Nobody' : unassign ? <span className="assignees">{line.assignees.map(userId =>
+          <span key={userId} className="assignee">{userId} <button type="button" className="link" disabled={busy}
+            aria-label={`Remove ${userId} from ${line.item}`} title="Remove from this line"
+            onClick={() => unassign(line.itemId, userId)}>✕</button></span>)}</span> : line.assignees.join(', ')}</td></tr>)}</tbody></table>
+    {unassign && <p className="muted">To change who counts a line, tick it and assign the new counter, then remove the old one with ✕.
+      Counts already recorded stay.</p>}
     {pick && <p><button type="button" className="secondary" onClick={() => setChosen(detail.lines.map(line => line.itemId))}>Select all lines</button></p>}
     <label>Counter<input value={counter} list={pick ? 'people-counter' : undefined} onChange={event => setCounter(event.target.value.trim())} /></label>
     {pick && <PeopleList id="people-counter" people={withRole(people, 'counter')} />}

@@ -159,6 +159,10 @@ button.avatar:hover:not(:disabled) { background: #fff176; }
 a.button-link { display: inline-block; margin-right: 0.4rem; padding: 0.42rem 0.9rem; border-radius: 3px; background: var(--orange); color: #fff;
   text-decoration: none; font-weight: 600; font-size: 0.85rem; box-shadow: 0 1px 2px rgb(0 0 0 / 0.15); }
 a.button-link:hover { background: var(--orange-dark); text-decoration: none; }
+.assignees { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.assignee { display: inline-flex; align-items: center; gap: 0.2rem; padding: 0.1rem 0.2rem 0.1rem 0.55rem; border-radius: 999px; background: var(--blue-soft); color: var(--blue); font-weight: 600; font-size: 0.85rem; }
+.assignee button.link { padding: 0 0.35rem; min-height: 0; background: none; border: 0; box-shadow: none; color: #c62828; font-size: 0.85rem; cursor: pointer; }
+.assignee button.link:hover { background: #fdecea; border-radius: 999px; }
 td.actions { white-space: nowrap; }
 td.actions a.button-link { background: #fff; color: var(--blue); border: 1px solid var(--line); box-shadow: none; }
 td.actions a.button-link:hover { background: var(--blue-soft); }
