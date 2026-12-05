@@ -1324,3 +1324,72 @@ SPEC.md and PLAN.md unchanged. Working-copy SHA-256 (LF):
 - client/outcome-state.ts bd1d7c2188a3aea8df10605918b0d488bbc756130d4bd982910de570bbfc79b8
 
 Next: slice 3, the 7-day return across four states and rebase. Nothing pushed or deployed.
+
+### H5-02 slice 3, ce57649: 7-day return and authorized rebase (Q2, Q4, Q7)
+
+**Product changes (disclosed)**
+1. **Q2, cached view after reauthentication.**
+   - The cached shared view now records `session`, the sign-in time of the session that wrote it.
+   - After reauthentication, the first pull is a snapshot. Only a view written under the current sign-in is continued from its cursor.
+   - Before this change, the client continued the earlier session's cursor whenever the server's visibility digest was unchanged.
+   - Files: `client/recording.tsx` refresh, `client/checkpoint.ts` SharedView.
+2. **Q4 wording.** A line retired on an open count reads: "This line is no longer open for counting, so your draft opens read-only." (`client/paused.tsx`).
+3. **Defect found by the Submitted case, fixed.**
+   - When B's recording changed the row before the count was submitted, the read-only paused view said "No private draft for this line is saved on this device", although the draft was kept.
+   - It now shows the latest earlier-revision draft, labelled with the revision it was drafted against.
+   - The change is read-only. `client/paused.tsx` uses the existing `readStaleDrafts`.
+
+**Tests**
+- **tests/h5-02.spec.js**, four Edge tests. In each, the page is left open across 7 days (`page.clock`) and locks, with the stored records unchanged. The user then signs in afresh.
+  1. **Open count.**
+     - A has a synced draft, a queued Record Count under a grant from 7 days earlier, a newer unsent draft, and a draft with a partial variance reason on a second line.
+     - While A is away, B records the first line, and the second line is retired (`stocktake_open=false`).
+     - On return: nothing was uploaded and every record is kept. The first refresh is a snapshot.
+     - Sending the queued recording explicitly makes one competing observation. The newer draft needs the D-02 comparison and an explicit Continue.
+     - The retired line opens read-only with the Q4 message and the reason.
+     - B's unsaved input survives a shared-view rebase. A's synced draft never appears on B, and both users' branch heads survive.
+     - B's cached cursor, digest and rows equal the server snapshot for B.
+     - The conflict is then resolved through a delegated resolver.
+  2. **Returned count.**
+     - While A is away, B records and submits, and a delegated Reviewer returns the count.
+     - On return: the return reason is shown, with no sign-in-again alert, and the D-02 comparison of A's draft.
+     - The first pull after reauthentication is a snapshot, although the digest is unchanged. An aborted pull keeps the cached view, and the third pull continues the cursor.
+     - The correction is recorded once.
+  3. **Submitted and Approved counts.** Drafts reopen read-only with their reasons and the earlier revision. The final-report link is shown, nothing is sent, and the drafts are kept.
+  4. **Withdrawn assignment** (`assignment_active=false`).
+     - The page shows the existing "Could not load the count sheet or recover its draft." This differs from the Q4 message and discloses nothing.
+     - No controls, no uploads, and the stored records are equal.
+     - When access is restored, the kept draft and queued recording return, still unsent.
+- **tests/h5-02-api.spec.js**, one API test (Q2):
+  - an old cursor after an assignment change gets a snapshot of only the rows visible now;
+  - a cursor past the head gets a snapshot;
+  - `after` values -1, 1.5 and x get 400;
+  - with no visible line, the request gets 403.
+
+**Method and limits**
+- The server session's 24-hour expiry is modelled by a fresh fixture sign-in, which ends the earlier token (the H5-01 pattern).
+- Q7 deliberate discard with identity proof only stays in slice 5, which lists it.
+
+**Test defects found during development and fixed before the commit**
+1. A draft already sent as Record Count is not offered again for comparison; that is existing H3 behaviour. The test now adds a newer unsent draft.
+2. The branch-head assertion named the superseded draft.
+3. The open-count test left a conflict open, so on the first full run 138 passed with invariant `no_open_conflict` false. That run passed by count but failed the invariant gate, so it is not counted as a pass. The test now resolves the conflict, and the full gate was rerun.
+
+**Mutation checks.** Each mutation was applied, rebuilt and run, then the source was restored (checked with `cmp`) and rebuilt.
+- Session check removed (the cursor is continued across sign-ins): the Open and Returned tests fail at the snapshot assertions.
+- `session` not stored: the Returned test fails.
+- Q4 wording reverted: the Open test fails.
+- Earlier-revision fallback removed in the paused view: the Submitted test fails.
+- Server `after>cursor` check removed: the API test fails at the forged cursor.
+- Server visibility-digest check removed: the API test fails after the assignment change.
+
+**Developmental results** (not owner evidence):
+- build 0; unit 31/31; routes 2/2; test:db 12/12;
+- full Edge 138 passed on fresh database h502s3full_1796456928;
+- H4 invariants 14/14 true.
+
+SPEC.md and PLAN.md unchanged. Working-copy SHA-256 (LF):
+- tests/h5-02.spec.js 430a28d7435700a09873044394faf7e45f1517a6f216dd39bc5cfe02cd339702
+- tests/h5-02-api.spec.js 77ecd89333bf2f6b67644fc8fc90d3d57785bb3a1795a4255dee81b4fdc56da8
+
+Next: slice 4, the migration suite. Nothing pushed or deployed.

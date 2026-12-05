@@ -158,3 +158,5 @@ H5-02 slice 0: baseline reproduced at 3db00ef (build; unit 30, routes 2, db 12; 
 H5-02 slice 1 committed at 3f7b5ba (D-06 window matrix, tests only; h5-02-api 5/5; full 131/131; invariants 14/14; 7 mutations detected). Next: slice 2 (31-day return in the browser).
 
 H5-02 slice 2 committed at 702819d (31-day browser return; disclosed product change: expired-unconfirmed no longer blocks a new Record Count; h5-02 2/2; unit 31; full 133 passed; invariants 14/14; 5 mutations detected). Next: slice 3 (7-day return, four states and rebase).
+
+H5-02 slice 3 committed at ce57649 (7-day return and rebase; disclosed product changes: snapshot after reauthentication (Q2), Q4 wording, and the paused view now shows an earlier-revision draft instead of saying none; full 138 passed; invariants 14/14; 6 mutations detected). Next: slice 4 (migration suite).
