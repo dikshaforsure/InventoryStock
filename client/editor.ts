@@ -9,12 +9,17 @@ import { deviceName } from './workspace';
 export type EditorMode = 'checking' | 'editor' | 'viewer';
 const tab = crypto.randomUUID();
 
-export function useEditor(key: string | undefined) {
+// `reclaim` (December 6, 2026, fourth decision): true while this tab holds work edited offline that has not reached the
+// server yet. Reconnected, such a tab takes the screen back instead of becoming view-only, so its offline edits sync
+// and the other device follows them (a hold lapses while a device is offline, so another one may have taken it).
+export function useEditor(key: string | undefined, reclaim?: () => boolean) {
   const [mode, setMode] = useState<EditorMode>(key ? 'checking' : 'editor');
   const [holder, setHolder] = useState('');
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const ask = useRef<(take: boolean) => Promise<void>>(async () => undefined);
+  const reclaimRef = useRef(reclaim);
+  reclaimRef.current = reclaim;
 
   useEffect(() => {
     if (!key) { setMode('editor'); return; }
@@ -23,7 +28,7 @@ export function useEditor(key: string | undefined) {
       if (!navigator.onLine) { if (live && modeRef.current === 'checking') setMode('editor'); return; }
       try {
         const response = await fetch('/api/editor', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key, holder: tab, device: deviceName(), take }) });
+          body: JSON.stringify({ key, holder: tab, device: deviceName(), take: take || Boolean(reclaimRef.current?.()) }) });
         if (!live) return;
         if (!response.ok) { if (modeRef.current === 'checking') setMode('editor'); return; }
         const answer: { mode: 'editor' | 'viewer'; device: string } = await response.json();

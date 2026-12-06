@@ -320,7 +320,11 @@ function Editor({ item, entry, token, empty, onRevision }: {
   const [lostClaim, setLostClaim] = useState(false);
   // December 6, 2026 (hosted): one editor for this line across all the account's tabs and devices. The first to open
   // it edits; any other opens it view-only, follows the synced draft and can take ownership.
-  const lineEditor = useEditor(hostedDevice() && token ? 'line:' + item.id : undefined);
+  // December 6, 2026 (fourth decision): input typed offline is marked on this device until it is synced. Reconnected,
+  // this tab then takes the line back (see useEditor) so that work syncs and the other device follows it.
+  const offlineKey = 'spectov-line-offline:' + localKey(item);
+  const reclaimRef = useRef<() => boolean>(() => false);
+  const lineEditor = useEditor(hostedDevice() && token ? 'line:' + item.id : undefined, () => reclaimRef.current());
   const writable = Boolean(token && view.claim?.token === token && !lostClaim) && !lineEditor.readOnly;
   const key = localKey(item);
   const [draft, setDraft] = useState<Draft>(initial ?? {
@@ -398,10 +402,19 @@ function Editor({ item, entry, token, empty, onRevision }: {
     return () => clearTimeout(timer);
   }, [hosted, draft, writable, unsaved, operating, editable]);
   const head = local ? local.source + ':' + local.generation : '';
+  reclaimRef.current = () => {
+    if (!localStorage.getItem(offlineKey)) return false;
+    if (isUnsaved(input.current) || (local && local.itemVersion === item.revision && localStorage.getItem(syncedKey) !== head)) return true;
+    // This tab's own draft is synced, or was overtaken by a recording: nothing left to bring back. (Another tab of this
+    // device that holds no draft of its own leaves the mark to the tab that made it.)
+    if (local) localStorage.removeItem(offlineKey);
+    return false;
+  };
   useEffect(() => {
     if (!hosted || !writable || !local || !status.startsWith('Saved') || localStorage.getItem(syncedKey) === head) return;
     if (remoteStatus.startsWith('Synced')) {
       localStorage.setItem(syncedKey, head);
+      localStorage.removeItem(offlineKey);
       announceLine(item.id, `Counting ${item.item}`, { source: local.source, generation: local.generation });
       return;
     }
@@ -447,7 +460,7 @@ function Editor({ item, entry, token, empty, onRevision }: {
         if (!writable) {
           if (!entry || typeof state?.source !== 'string' || !Number.isInteger(state.generation)) return;
           const remote = state.source + ':' + state.generation;
-          if (viewedRemote.current === remote || isUnsaved(input.current)) return;
+          if (viewedRemote.current === remote || isUnsaved(input.current) || reclaimRef.current()) return;
           const shown: Checkpoint | null = await fetch(`/api/checkpoints/${state.source}/${state.generation}`,
             { cache: 'no-store' }).then(response => response.ok ? response.json() : null, () => null);
           if (!live || !shown || shown.itemId !== item.id || shown.itemVersion !== latestItem.current.revision) return;
@@ -605,6 +618,7 @@ function Editor({ item, entry, token, empty, onRevision }: {
     try { requireLease(); } catch { return; }
     if (field === 'mode' && value === 'units' && focus.current?.field === 'cartons') focus.current = null;
     applyInput(edited(input.current, facts));
+    if (!navigator.onLine) localStorage.setItem(offlineKey, '1');
     setStatus('');
     setRemoteStatus('');
     setDraft(current => ({ ...current, [field]: value }));
