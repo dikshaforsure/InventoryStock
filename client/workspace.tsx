@@ -12,7 +12,7 @@ import { useEditor, viewOnlyText } from './editor';
 export type WorkspaceEntry = { key: string; label: string; route: string; state: Record<string, unknown>; device: string;
   version: number; syncedAt: string };
 type Local = { state: Record<string, unknown>; baseVersion: number | null; label: string; route: string; savedAt: string;
-  synced: boolean };
+  synced: boolean; offline?: boolean };
 
 let available: Promise<WorkspaceEntry[] | null> | undefined;
 export function serverEntries(fresh = false): Promise<WorkspaceEntry[] | null> {
@@ -121,7 +121,9 @@ export function useWorkspace<T extends Record<string, unknown>>(options: { scope
   // December 6, 2026: one editor at a time. Another tab or device holding this screen makes it view-only here:
   // nothing is saved or synced from here, the screen follows the editor's synced work every few seconds, and
   // every control except "Take ownership" is inert.
-  const editor = useEditor(enabled && lock && scope ? 'ws:' + key : undefined);
+  // Work changed offline and not yet synced takes the screen back on reconnecting (December 6, 2026, fourth decision).
+  const offlineWork = () => { const here = readLocal(scope, key); return Boolean(here && !here.synced && here.offline); };
+  const editor = useEditor(enabled && lock && scope ? 'ws:' + key : undefined, offlineWork);
   const editorRef = useRef(editor);
   editorRef.current = editor;
   const restoreRef = useRef(restore);
@@ -198,7 +200,8 @@ export function useWorkspace<T extends Record<string, unknown>>(options: { scope
       return;
     }
     hadWork.current = true;
-    writeLocal(scope, key, { state, baseVersion: base.current, label, route, savedAt: new Date().toISOString(), synced: false });
+    const offline = !navigator.onLine || Boolean(readLocal(scope, key)?.offline && !readLocal(scope, key)?.synced);
+    writeLocal(scope, key, { state, baseVersion: base.current, label, route, savedAt: new Date().toISOString(), synced: false, offline });
     if (conflict) return;
     setStatus(navigator.onLine ? 'Saving…' : 'Offline: saved on this device. It will sync when you reconnect.');
     clearTimeout(timer.current);
@@ -211,7 +214,7 @@ export function useWorkspace<T extends Record<string, unknown>>(options: { scope
     if (!editor.readOnly || !ready) return;
     let live = true;
     const follow = async () => {
-      if (!navigator.onLine || document.visibilityState !== 'visible') return;
+      if (!navigator.onLine || document.visibilityState !== 'visible' || offlineWork()) return;
       const entries = await serverEntries(true);
       if (!live || !entries) return;
       const remote = entries.find(entry => entry.key === key);
