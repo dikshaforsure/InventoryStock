@@ -353,3 +353,10 @@ The owner asked that the same work opened on two devices never be editable on bo
 2. **Follow.** A view-only screen shows the editor's synced work within a few seconds.
 3. **Take ownership.** Moves the hold to this tab; the previous editor becomes view-only within seconds and follows.
 4. **Offline.** A tab that cannot reach the server edits as before, so offline counting is never blocked. Navigation-only state (which screen is open, sheet filter and sort) is not locked. The People and Catalog pages submit each change at once and have no drafts to lock.
+
+## Production pilot: welcome page and signing-out screen (December 6, 2026, third decision)
+
+The owner asked for a proper first page before sign-in ("with my logo on centre and animations of moving containers", explaining the app, with a sign-in option) and a sign-out page that says it is signing out and is taking you to sign-in. Hosted server only; the H-phase texts are unchanged.
+1. **Welcome page.** `/welcome` (`production/welcome.mjs`) shows the logo in the centre, a short tagline, four steps (Count, Sync, Settle, Approve) that light up in turn, a laptop-to-phone sync animation, a conveyor of moving containers, and "Sign in with Google" (to `/login`). On phones the sign-in button comes straight after the tagline. Motion stops for people who ask their device for reduced motion. A visitor who is already signed in goes on to their Overview.
+2. **Where signed-out visitors land.** The app's entry page without a session, the "Try again" link after a failed sign-in, and a locked page (online, hosted) now go to `/welcome` instead of straight to Google. A locked page waits while a sign-out is still being confirmed, so a live session never bounces back into the app.
+3. **Signing out.** The screen after sign-out shows "Signing you out…", then "You are signed out · Taking you to the sign-in page…" and opens `/welcome` after about 1.6 seconds. It stays put with an explanation when the sign-out is offline or not yet confirmed. The server serves this page with or without a session (it reads no account data). Sign-out and revocation themselves are unchanged.
