@@ -23,7 +23,7 @@ import { useEditor, viewOnlyText } from './editor';
 import { announceLine, ArrivalNote, deviceName, serverEntries, useCountName, useHosted, when } from './workspace';
 import { selectedItem, sheetLink, withSelection } from './selection';
 import { Paused, type PausedState } from './paused';
-import { adoptScope, isSignedOutPage, SignedOut, SignOutButton } from './session';
+import { adoptScope, isSignedOutPage, SignedOut, SignInAgain, SignOutButton } from './session';
 
 type Item = {
   id: string;
@@ -300,7 +300,7 @@ function App() {
   // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
   // H5-02 Q7: a line the account can no longer open offers the deliberate discard of its device work.
   if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
-    {error === lockedMessage ? <p><a href="/login">Sign in</a></p> : <p><a href="/#/counts">Go to My Counts</a></p>}
+    {error === lockedMessage ? <SignInAgain /> : <p><a href="/#/counts">Go to My Counts</a></p>}
     {unavailable && selectedItem && <UnavailableLine itemId={selectedItem} />}</>;
   // The session controls follow the page's own controls, so the existing document order is unchanged.
   if (paused) return <div className="protected-editor"><Paused state={paused} /><SignOutButton /></div>;

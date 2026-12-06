@@ -277,3 +277,21 @@ button.back:hover:not(:disabled) { background: var(--brand-soft); }
 .viewonly p { margin: 0; flex: 1 1 18rem; }
 .viewonly button { margin: 0; }
 [inert] { opacity: 0.6; }
+
+/* Signing out (December 6, 2026): a calm full-screen card that moves on to the welcome page. */
+.farewell { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 1.2rem; margin: 0; width: auto; max-width: none;
+  background: radial-gradient(ellipse at 50% 30%, #2B5247 0%, #1C3A33 55%, #142B26 100%); }
+.farewell-card { width: min(100%, 27rem); padding: 2rem 1.8rem 1.6rem; border-radius: 18px; background: var(--card); text-align: center;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.35); animation: farewell-in 0.4s ease-out both; }
+.farewell-card h1 { margin: 0.9rem 0 0.4rem; font-size: 1.45rem; color: var(--ink); }
+.farewell-card p { margin: 0.3rem 0; color: #5E564C; }
+.farewell-note { font-size: 0.86rem; color: var(--muted) !important; margin-top: 0.9rem !important; }
+.farewell-link { display: inline-block; margin-top: 1rem; font-weight: 600; color: var(--brand); }
+.farewell-mark { position: relative; width: 64px; height: 64px; margin: 0 auto; border-radius: 50%; border: 4px solid var(--brand-soft);
+  border-top-color: var(--gold); animation: farewell-spin 0.9s linear infinite; }
+.farewell-mark.done { animation: none; border-color: var(--green); background: var(--green-soft); }
+.farewell-mark.done span { position: absolute; left: 50%; top: 47%; width: 12px; height: 22px; border: solid var(--green); border-width: 0 4px 4px 0;
+  transform: translate(-50%, -50%) rotate(45deg); }
+@keyframes farewell-spin { to { transform: rotate(360deg); } }
+@keyframes farewell-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .farewell-mark, .farewell-card { animation: none; } }

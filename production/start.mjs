@@ -12,6 +12,7 @@ import { registerCatalogPage } from './catalog.mjs';
 import { registerDevicePage } from './devices.mjs';
 import { registerWorkspace } from './workspace.mjs';
 import { registerEditor } from './editor.mjs';
+import { welcomePage } from './welcome.mjs';
 import { registerPeople } from './people.mjs';
 import { inviteClaimer, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
@@ -89,7 +90,7 @@ const attempts = loginAttempts();
 const login = await productionOidc(pool, inviteClaimer(pool));
 const noStore = res => res.set('Cache-Control', 'no-store');
 const rejected = res => noStore(res).status(403).type('html')
-  .send('<!doctype html><title>InventoryStocks</title><p>Sign-in was not completed. <a href="/login">Try again</a></p>');
+  .send('<!doctype html><title>InventoryStocks</title><p>Sign-in was not completed. <a href="/welcome">Try again</a></p>');
 
 upstream.get('/login', async (req, res) => {
   try {
@@ -121,13 +122,23 @@ upstream.get(['/', '/index.html'], async (req, res, next) => {
   // the static entry page itself, or the worker never installs and nothing opens offline.
   const mode = req.get('sec-fetch-mode');
   if (mode ? mode !== 'navigate' : !/text\/html/.test(req.get('accept') ?? '')) return next();
+  // The signing-out screen reads no account data: it shows with or without a session, then moves on to /welcome.
+  if ('signed-out' in req.query) return next();
   const principal = session.read(req);
   try {
     if (principal && await admit(pool, principal)) return next();
   } catch {
     return noStore(res).sendStatus(503);
   }
-  noStore(res).redirect(303, '/login');
+  noStore(res).redirect(303, '/welcome');
+});
+// The first page before sign-in (owner request, December 6, 2026). Someone already signed in goes on to their Overview.
+upstream.get('/welcome', async (req, res) => {
+  const principal = session.read(req);
+  try {
+    if (principal && await admit(pool, principal)) return noStore(res).redirect(303, '/?signed-in=1#/counts');
+  } catch { /* show the page */ }
+  noStore(res).type('html').send(welcomePage(iconSvg));
 });
 
 // Device enrollment (replaced by the owner's second December 5, 2026 decision: every device is qualified).

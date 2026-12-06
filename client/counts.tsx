@@ -2,7 +2,7 @@ import { reportCsv, type FinalReport } from './report-csv';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { beginLease, lockWork, lockedMessage, onlineOnly, onlineOnlyNotice, requireLease, sample, type Grant } from './lease';
 import { contextKey, decodeContext, defaults, encodeContext, type Filter, type SheetContext, type Sort } from './navigation';
-import { adoptScope, signOut, SignOutButton } from './session';
+import { adoptScope, signOut, SignInAgain, SignOutButton } from './session';
 import { hostedDevice, Profile, Shell, useMe, type Role as AccountRole } from './shell';
 import { isNetworkError, offlineNote, recall, recallLive, remember } from './offline';
 import { ArrivalNote, autoResume, finishWorkspace, SyncedDrafts, useWorkspace, type WorkspaceEntry } from './workspace';
@@ -265,7 +265,7 @@ export function CountsApp() {
   // Production pilot: a way back to sign-in from the lock. The shell worker serves '/' from its cache,
   // so only /login reaches the identity provider. It sits outside the alert, whose text is unchanged.
   if (error) return <><main role="alert">{error}{onlineOnly() && <p aria-label="Device mode">{onlineOnlyNotice}</p>}</main>
-    {error === lockedMessage && <p><a href="/login">Sign in</a></p>}</>;
+    {error === lockedMessage && <SignInAgain />}</>;
   if (!home) return <main role="status">Loading My Counts…</main>;
   const current = route(hash);
   const section = current.view === 'setup' || current.view === 'assign' && hostedDevice() ? 'setup' : current.view === 'reports' || current.view === 'report' ? 'reports'

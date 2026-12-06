@@ -1,6 +1,7 @@
 import { forgetAll } from './offline';
 import { useEffect, useState } from 'react';
 import { holdRecovery, lockWork } from './lease';
+import { hostedDevice, toWelcome } from './hosted';
 
 // H5-01: the account scope of this page, sign-out and the end of a session in other tabs.
 // - A page adopts the scope of its first authenticated reply and names it on every later /api request
@@ -191,9 +192,27 @@ export function SignOutButton() {
 const waitingSignOuts = () => Object.keys(localStorage).filter(key => key.startsWith(pendingPrefix))
   .map(key => readPending(key.slice(pendingPrefix.length))).filter(Boolean) as PendingSignOut[];
 
+// The sign-in link under a locked page. Hosted and online: the page goes to the welcome page by itself, but
+// not while a sign-out is still on its way: the session is live until the server confirms it, and the sign-out
+// moves the page on by itself.
+export function SignInAgain() {
+  const hosted = hostedDevice();
+  useEffect(() => {
+    if (!hosted) return;
+    const go = () => { if (!waitingSignOuts().length) void toWelcome(); };
+    go();
+    addEventListener('online', go);
+    addEventListener('storage', go);
+    return () => { removeEventListener('online', go); removeEventListener('storage', go); };
+  }, [hosted]);
+  return <p><a href={hosted ? '/welcome' : '/login'}>Sign in</a></p>;
+}
+
 export function SignedOut() {
   const [held, setHeld] = useState(() => waitingSignOuts().some(isHeld));
   const [unconfirmed, setUnconfirmed] = useState(false);
+  const [settled, setSettled] = useState(false);
+  const hosted = hostedDevice();
   useEffect(() => {
     let running = false;
     const run = () => {
@@ -204,6 +223,7 @@ export function SignedOut() {
         const left = waitingSignOuts();
         setHeld(left.some(isHeld));
         setUnconfirmed(left.some(pending => !isHeld(pending)));
+        setSettled(true);
       });
     };
     run();
@@ -211,6 +231,26 @@ export function SignedOut() {
     window.addEventListener('online', run);
     return () => window.removeEventListener('online', run);
   }, []);
+  // Hosted (owner request, December 6, 2026): "Signing you out", then on to the welcome page once the server has
+  // confirmed. A sign-out that could not reach the server keeps this page and says so.
+  const done = settled && !held && !unconfirmed;
+  useEffect(() => {
+    if (!hosted || !done) return;
+    const timer = window.setTimeout(() => location.replace('/welcome'), 1600);
+    return () => clearTimeout(timer);
+  }, [hosted, done]);
+  if (hosted) return <main className="farewell" aria-labelledby="signed-out">
+    <div className="farewell-card">
+      <div className={'farewell-mark' + (done ? ' done' : '')} aria-hidden="true"><span /></div>
+      <h1 id="signed-out">{done ? 'You are signed out' : held || unconfirmed ? 'Signed out on this device' : 'Signing you out…'}</h1>
+      <p role="status">{done ? 'Taking you to the sign-in page…'
+        : held ? 'You are offline, so the server will be told when this device connects again. Your saved work stays locked here.'
+        : unconfirmed ? 'The server has not confirmed yet. Keep this page open while connected and it will try again.'
+        : 'Ending your session and locking the work saved on this device.'}</p>
+      <p className="farewell-note">Work saved on this device stays here, locked, until the same account signs in again.</p>
+      <a className="farewell-link" href="/welcome">Go to sign in</a>
+    </div>
+  </main>;
   return <main aria-labelledby="signed-out">
     <h1 id="signed-out">You are signed out</h1>
     <p>Work saved on this device stays here, locked. It opens again only after the same account signs in and passes the current checks.</p>
