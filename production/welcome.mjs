@@ -57,13 +57,40 @@ h1 span{color:#E9A23B}
   animation:ferry 3.2s ease-in-out infinite}
 @keyframes ferry{0%{left:0}45%,55%{left:calc(100% - 16px)}100%{left:0}}
 .devices small{display:block;font-size:.74rem;color:#A9BDB4;margin-top:.3rem}
-.cta{display:flex;flex-direction:column;align-items:center;gap:.6rem;margin-top:1.4rem;animation:up .8s .7s both}
-.signin{display:inline-flex;align-items:center;gap:.7rem;padding:.9rem 1.6rem;border-radius:12px;background:#FFFDF9;color:#1C3A33;text-decoration:none;
-  font-weight:700;font-size:1.05rem;box-shadow:0 10px 26px rgba(0,0,0,.3);transition:transform .15s,box-shadow .15s}
+.cta{display:flex;flex-direction:column;align-items:stretch;gap:.9rem;width:min(100%,58rem);margin-top:1.4rem;animation:up .8s .7s both}
+.signin-panel{padding:1.15rem 1.4rem 1.1rem;border:1px solid rgba(255,253,249,.17);border-radius:16px;
+  background:rgba(255,253,249,.075);text-align:center;box-shadow:0 12px 28px rgba(0,0,0,.12)}
+.choice-kicker{display:block;margin:0 0 .35rem;color:#E9A23B;font-size:.78rem;font-weight:800;letter-spacing:.09em;text-transform:uppercase}
+.signin-panel h2,.choice-card h2,.know-more>summary strong{display:block;margin:0;color:#FFFDF9;font-size:1.15rem;font-weight:800}
+.signin-panel>p{margin:.35rem 0 .8rem;color:#DCE6E1;font-size:.92rem;line-height:1.5}
+.signin{display:inline-flex;align-items:center;justify-content:center;gap:.7rem;padding:.85rem 1.6rem;border-radius:12px;background:#FFFDF9;color:#1C3A33;text-decoration:none;
+  font-weight:800;font-size:1.02rem;box-shadow:0 10px 26px rgba(0,0,0,.3);transition:transform .15s,box-shadow .15s}
 .signin:hover,.signin:focus-visible{transform:translateY(-2px);box-shadow:0 14px 30px rgba(0,0,0,.35);outline:none}
-.signin:focus-visible{box-shadow:0 0 0 4px #E9A23B}
+.signin:focus-visible,.register-link:focus-visible,.know-more>summary:focus-visible{outline:3px solid #E9A23B;outline-offset:3px}
 .signin svg{width:20px;height:20px}
-.note{font-size:.86rem;color:#A9BDB4}
+.note{display:block;margin-top:.65rem;color:#A9BDB4;font-size:.82rem}
+.secondary-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem}
+.choice-card{min-width:0;display:flex;flex-direction:column;align-items:flex-start;padding:1.05rem 1.15rem;border:1px solid rgba(255,253,249,.16);
+  border-radius:15px;background:rgba(255,253,249,.055);text-align:left}
+.choice-card h2{margin:.05rem 0 .35rem}
+.choice-card p{margin:.25rem 0 .9rem;color:#C9D6D0;font-size:.88rem;line-height:1.5}
+.register-link{display:inline-flex;align-items:center;justify-content:center;margin-top:auto;padding:.68rem 1rem;border-radius:10px;
+  background:#E9A23B;color:#1C3A33;text-decoration:none;font-size:.9rem;font-weight:800;transition:background .15s,transform .15s}
+.register-link:hover{background:#F3C06B;transform:translateY(-1px)}
+.registration-closed{display:inline-block;margin-top:auto;padding:.5rem .7rem;border-radius:8px;background:rgba(255,253,249,.09);color:#DCE6E1;font-size:.8rem;font-weight:700}
+.know-more{padding:0}
+.know-more>summary{display:flex;flex:1;flex-direction:column;align-items:flex-start;min-height:100%;padding:1.05rem 1.15rem;cursor:pointer;list-style:none}
+.know-more>summary::-webkit-details-marker{display:none}
+.know-more>summary::marker{content:""}
+.know-more>summary strong{margin:.05rem 0 .35rem}
+.know-more>summary .choice-description{color:#C9D6D0;font-size:.88rem;line-height:1.5}
+.more-toggle{display:flex;align-items:center;gap:.5rem;margin-top:auto;padding-top:.75rem;color:#E9A23B;font-size:.88rem;font-weight:800}
+.more-toggle b{display:inline-grid;place-items:center;width:1.35rem;height:1.35rem;border:1px solid currentColor;border-radius:50%;font-size:1rem;line-height:1}
+.know-more[open]{border-color:rgba(233,162,59,.55);background:rgba(255,253,249,.09)}
+.know-more[open] .more-toggle b{transform:rotate(45deg)}
+.know-more-body{padding:0 1.15rem 1rem;border-top:1px solid rgba(255,253,249,.13)}
+.know-more-body p{margin:.75rem 0 0;color:#DCE6E1;font-size:.86rem;line-height:1.55}
+.know-more-body strong{color:#FFFDF9}
 .belt{position:relative;z-index:1;height:104px;margin-top:.6rem;overflow:hidden}
 .track{position:absolute;bottom:26px;left:0;display:flex;width:max-content;animation:slide 26s linear infinite}
 .track svg{display:block}
@@ -73,7 +100,7 @@ h1 span{color:#E9A23B}
 @keyframes roll{from{background-position:0 0}to{background-position:-28px 0}}
 footer{position:relative;z-index:1;text-align:center;font-size:.78rem;color:#86A096;padding:.2rem 1rem 1rem;background:#0F221E}
 @media (max-width:760px){.story{grid-template-columns:repeat(2,minmax(0,1fr))}.badge,.logo{width:104px;height:104px}.belt{height:100px}}
-@media (max-width:600px){.cta{order:1;margin-top:1.2rem}.story{order:2;grid-template-columns:1fr;gap:.5rem;margin-top:1.5rem}.devices{order:3}.step{display:grid;grid-template-columns:2.2rem 1fr;column-gap:.75rem;align-items:center;padding:.7rem .85rem}.step i{grid-row:span 2;margin:0;width:2.2rem;height:2.2rem}.step b{margin:0}.signin{width:100%;justify-content:center}.cta{width:min(100%,22rem)}}
+@media (max-width:600px){.cta{order:1;margin-top:1.2rem}.story{order:2;grid-template-columns:1fr;gap:.5rem;margin-top:1.5rem}.devices{order:3}.step{display:grid;grid-template-columns:2.2rem 1fr;column-gap:.75rem;align-items:center;padding:.7rem .85rem}.step i{grid-row:span 2;margin:0;width:2.2rem;height:2.2rem}.step b{margin:0}.signin{width:100%}.secondary-options{grid-template-columns:1fr}.choice-card{padding:.95rem 1rem}.know-more>summary{min-height:0}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.float{display:none}}
 </style></head><body>
 <div class="sky" aria-hidden="true">
@@ -102,10 +129,34 @@ footer{position:relative;z-index:1;text-align:center;font-size:.78rem;color:#86A
     <div class="wire"></div>
     <div><svg width="34" height="44" viewBox="0 0 34 44"><rect x="5" y="1" width="24" height="42" rx="5" fill="#FFFDF9" opacity=".9"/><rect x="8" y="6" width="18" height="30" rx="1" fill="#2F6B5A"/><rect x="11" y="12" width="9" height="3" rx="1" fill="#E9A23B"/><rect x="11" y="18" width="12" height="3" rx="1" fill="#D5DDD7"/></svg><small>Phone</small></div>
   </div>
-  <div class="cta">
-    <a class="signin" href="/login"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>Sign in with Google</a>${registration ? '<p><a href="/register">Create my inventory</a></p><p>Invited employees can use Sign in with Google.</p>' : ''}
-    <span class="note">Your Coordinator invites you. Sign in with the Google account they invited.</span>
-  </div>
+  <section class="cta" aria-label="Ways to get started">
+    <div class="signin-panel">
+      <span class="choice-kicker">Already invited?</span>
+      <h2>Already invited by a Coordinator?</h2>
+      <p>Sign in with the same Google account your Coordinator invited to access your inventory.</p>
+      <a class="signin" href="/login"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>Sign in with Google</a>
+      <span class="note">Don't have an invitation? Ask your Coordinator to add you to their inventory.</span>
+    </div>
+    <div class="secondary-options">
+      ${registration
+        ? '<div class="choice-card"><span class="choice-kicker">New Coordinator?</span><h2>Start your own inventory</h2><p>Create a new inventory and invite your team to count, sync and review together.</p><a class="register-link" href="/register">Create new inventory</a></div>'
+        : '<div class="choice-card"><span class="choice-kicker">New Coordinator?</span><h2>Want to create an inventory?</h2><p>New Coordinator registration is currently closed. Ask the SpectoV administrator to enable new inventory registration.</p><span class="registration-closed" role="status">Registration currently closed</span></div>'}
+      <details class="choice-card know-more">
+        <summary>
+          <span class="choice-kicker">Want to understand the workflow?</span>
+          <strong>Know more</strong>
+          <span class="choice-description">See how a stocktake moves from the first count to the approved report.</span>
+          <span class="more-toggle">How it works <b aria-hidden="true">+</b></span>
+        </summary>
+        <div class="know-more-body">
+          <p><strong>Count.</strong> Your entries are saved as a draft while you work. Only <strong>Record Count</strong> creates an official observation.</p>
+          <p><strong>Sync.</strong> Continue on another device. Saved work is synchronized when the device reconnects.</p>
+          <p><strong>Settle.</strong> When observations disagree, both are preserved for a resolver to review.</p>
+          <p><strong>Approve.</strong> A Reviewer approves the completed count, producing the final report.</p>
+        </div>
+      </details>
+    </div>
+  </section>
 </main>
 <div class="belt" aria-hidden="true"><div class="track"><svg width="784" height="70" viewBox="0 0 784 70">${freight}</svg><svg width="784" height="70" viewBox="0 0 784 70">${freight}</svg><svg width="784" height="70" viewBox="0 0 784 70">${freight}</svg><svg width="784" height="70" viewBox="0 0 784 70">${freight}</svg></div><div class="rail"></div></div>
 <footer>InventoryStocks · Counting, syncing and settling stock, together.</footer>
