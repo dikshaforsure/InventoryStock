@@ -207,7 +207,7 @@ const managedTenantTables = new Set([
   'production_workspace', 'production_editor', 'production_account_retirement', 'auth_session',
   'session_revocation', 'session_command', 'shared_count', 'shared_row', 'count_assignment',
   'item_acknowledgment', 'private_checkpoint', 'checkpoint_generation', 'receipt_reader',
-  'command_outcome', 'count_change', 'count_conflict', 'conflict_observation', 'conflict_resolver',
+  'command_outcome', 'count_change', 'count_conflict', 'conflict_resolver',
   'count_coordinator', 'count_reviewer', 'count_command', 'count_transition', 'approved_report',
   'approved_report_line', 'delegation_event', 'record_event', 'catalog_item'
 ]);
@@ -267,6 +267,13 @@ async function purgeTenantRows(db, tenantId) {
   await db.query(
     'DELETE FROM public.conflict_observation o USING public.count_conflict f ' +
     'WHERE o.conflict_id=f.id AND f.tenant_id=$1', [tenantId]);
+  const remainingObservations = await db.query(
+    'SELECT EXISTS (SELECT 1 FROM public.conflict_observation o ' +
+    'JOIN public.count_conflict f ON f.id=o.conflict_id WHERE f.tenant_id=$1) AS found',
+    [tenantId]);
+  if (remainingObservations.rows[0].found) {
+    throw new Error('Some inventory conflict observations remain. The transaction was rolled back.');
+  }
 
   const countDeletes = [
     'count_conflict',
