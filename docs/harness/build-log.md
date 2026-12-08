@@ -1538,3 +1538,8 @@ runtime has no PostgreSQL server/client or installed `pg`, `openid-client`, and
 `@playwright/test` dependencies; a source checkout could not be fetched into the runtime.
 The browser/database regression spec is committed for execution in the project test environment.
 No GitHub Actions run was configured for this push. `main` was not changed.
+
+
+Follow-up test-fixture correction pushed at `4460e4af220574464869dbb36fe95106e518ebab`:
+the Playwright spec refreshes the Coordinator's People page after members are provisioned by the
+test harness, before it locates and acts on their rows. Removal implementation unchanged.

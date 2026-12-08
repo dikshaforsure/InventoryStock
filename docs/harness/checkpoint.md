@@ -190,3 +190,8 @@ has no PostgreSQL service/client or the application's installed dependencies. Ru
 the production test suite and the new browser spec on the staging test environment before treating
 the feature as fully qualified. No CI workflow ran for this commit. `main` remains unchanged at
 `876b393194859e1df1eb53c05e8dfed03bd57d41`; no main-branch promotion is included.
+
+
+Follow-up test-fixture correction pushed at `4460e4af220574464869dbb36fe95106e518ebab`:
+the Playwright spec refreshes the Coordinator's People page after members are provisioned by the
+test harness, before it locates and acts on their rows. Removal implementation unchanged.
