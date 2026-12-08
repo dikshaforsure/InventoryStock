@@ -57,6 +57,7 @@ test('a Coordinator removes joined and disabled members without deleting retaine
     await db.query(`INSERT INTO production_workspace (tenant_id,user_id,key,label,route,state,device,version)
       VALUES ($1,$2,'account-removal-test','Retained draft','/','{"draft":"keep-me"}'::jsonb,'test-device',1)`, ['pilot', joined]);
     await db.query(`INSERT INTO production_editor (tenant_id,user_id,key,holder,device)
+    await c.page.reload();
       VALUES ($1,$2,'account-removal-test',$3,'test-device')`, ['pilot', joined, randomUUID()]);
 
     const joinedRow = c.page.getByRole('row', { name: new RegExp(joined) });
@@ -97,6 +98,7 @@ test('a Coordinator removes joined and disabled members without deleting retaine
     expect((await staging.admin('invite', 'pilot', disabledEmail, disabled)).code).toBe(0);
     const b = await person(`sub-${disabled}`, disabledEmail);
     contexts.push(b);
+    await c.page.reload();
     let disabledRow = c.page.getByRole('row', { name: new RegExp(disabled) });
     await expect(disabledRow.getByRole('button', { name: 'Disable' })).toBeVisible();
     await disabledRow.getByRole('button', { name: 'Disable' }).click();
