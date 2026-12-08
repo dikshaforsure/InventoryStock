@@ -46,11 +46,7 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
       const p = url.searchParams;
       assert.equal(p.get('client_id'), clientId);
       const code = randomUUID();
-      const requestedClaims = p.get('claims');
-      const includeAuthTime = requestedClaims
-        ? JSON.parse(requestedClaims).id_token?.auth_time?.essential === true
-        : false;
-      codes.set(code, { nonce: p.get('nonce'), challenge: p.get('code_challenge'), sub: subject, email, includeAuthTime });
+      codes.set(code, { nonce: p.get('nonce'), challenge: p.get('code_challenge'), sub: subject, email });
       const back = new URL(p.get('redirect_uri'));
       back.searchParams.set('code', code);
       back.searchParams.set('state', p.get('state'));
@@ -72,7 +68,7 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
       }
       const now = Math.floor(Date.now() / 1000);
       const payload = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ iss: issuer, aud: clientId, sub: grant.sub,
-        iat: now, exp: now + 300, ...(grant.includeAuthTime ? { auth_time: now } : {}), nonce: grant.nonce,
+        iat: now, exp: now + 300, nonce: grant.nonce,
         ...(grant.email ? { email: grant.email.address, email_verified: grant.email.verified } : {}) })}`;
       const id_token = `${payload}.${sign('RSA-SHA256', Buffer.from(payload), privateKey).toString('base64url')}`;
       return json(200, { access_token: 'unused', token_type: 'Bearer', id_token });

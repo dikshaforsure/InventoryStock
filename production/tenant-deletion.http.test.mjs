@@ -20,7 +20,7 @@ after(async () => {
 const cookie = (...parts) => parts.filter(Boolean).join('; ');
 const cookieValue = (headers, name) => headers?.find(value => value.startsWith(name + '='))?.split(';')[0];
 
-test('Coordinator must reauthenticate with Google, type the exact inventory name, and only then purge it', {
+test('Coordinator can delete only after acknowledging the warning and typing the exact inventory name', {
   timeout: 120_000
 }, async () => {
   const suffix = randomBytes(4).toString('hex');
@@ -70,44 +70,13 @@ test('Coordinator must reauthenticate with Google, type the exact inventory name
     headers: { cookie: oldCookie, ...staging.navigate }
   });
   assert.equal(dangerPage.status, 200);
-  assert.match(dangerPage.body, /Reauthenticate with Google/);
+  assert.match(dangerPage.body, /type the inventory name exactly as shown/i);
+  assert.doesNotMatch(dangerPage.body, /Reauthenticate with Google|Google sign-in not confirmed/i);
   assert.ok(dangerPage.body.includes(inventoryName));
 
-  const reauthInstructions = await staging.request(staging.origin + '/admin/delete-inventory/reauth', {
-    headers: { cookie: oldCookie, ...staging.navigate }
-  });
-  assert.equal(reauthInstructions.status, 200);
-  assert.match(reauthInstructions.body, /Google does not allow this app to force a fresh Google Account sign-in/);
-  assert.match(reauthInstructions.body, /sign out of your Google account/);
-
   const oldContextValue = oldContext.slice(oldContext.indexOf('=') + 1);
-  const reauthStart = await staging.request(staging.origin + '/admin/delete-inventory/reauth', {
-    method: 'POST',
-    headers: { cookie: oldCookie, origin: staging.origin },
-    form: { pageContext: oldContextValue }
-  });
-  assert.equal(reauthStart.status, 303);
-  const authorization = new URL(reauthStart.headers.location);
-  assert.deepEqual(JSON.parse(authorization.searchParams.get('claims')), {
-    id_token: { auth_time: { essential: true } }
-  });
-  assert.equal(authorization.searchParams.has('max_age'), false);
-  const reauthBinding = cookieValue(reauthStart.headers['set-cookie'], '__Host-spectov-login') ?? signIn.binding;
-  const authorize = await staging.request(reauthStart.headers.location);
-  assert.equal(authorize.status, 302);
-  const callback = await staging.request(authorize.headers.location, {
-    headers: { cookie: cookie(signIn.session, oldContext, reauthBinding) }
-  });
-  assert.equal(callback.status, 303);
-  assert.equal(callback.headers.location, '/admin/delete-inventory');
-  const freshSession = cookieValue(callback.headers['set-cookie'], '__Host-spectov-session');
-  const freshContext = cookieValue(callback.headers['set-cookie'], '__Host-spectov-context');
-  assert.ok(freshSession);
-  assert.ok(freshContext);
-
-  const freshCookie = cookie(freshSession, freshContext);
-  const formHeaders = { cookie: freshCookie, origin: staging.origin };
-  const pageContext = freshContext.slice(freshContext.indexOf('=') + 1);
+  const formHeaders = { cookie: oldCookie, origin: staging.origin };
+  const pageContext = oldContextValue;
   const challenge = await staging.request(staging.origin + '/admin/delete-inventory/challenge', {
     method: 'POST',
     headers: formHeaders,

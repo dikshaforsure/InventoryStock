@@ -48,12 +48,11 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
   }
 
   return {
-    async beginLogin({ requireRecentAuth = false } = {}) {
+    async beginLogin() {
       const startedAt = Date.now();
       const attempt = {
         state: oidc.randomState(), nonce: oidc.randomNonce(), verifier: oidc.randomPKCECodeVerifier(),
         expiresAt: startedAt + attemptLifetimeMs,
-        ...(requireRecentAuth ? { requireRecentAuth: true, requireRecentAuthAt: startedAt } : {}),
       };
       const authorizationParameters = {
         response_type: 'code', scope: claimInvite ? 'openid email' : 'openid', redirect_uri: redirect.href,
@@ -62,13 +61,6 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         // Google supports account selection, not an app-forced Google Account reauthentication request.
         prompt: 'select_account',
       };
-      if (requireRecentAuth) {
-        // Google returns auth_time only when it is explicitly requested. The caller must have signed out
-        // of Google in this browser first; select_account alone does not create a new Google authentication.
-        authorizationParameters.claims = JSON.stringify({
-          id_token: { auth_time: { essential: true } },
-        });
-      }
       const authorizationUrl = oidc.buildAuthorizationUrl(config, authorizationParameters);
       return { authorizationUrl, attempt };
     },
@@ -93,8 +85,6 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         if (!params.get('code')) fail('callback-code');
 
         stage = 'token-exchange-or-id-token';
-        // The Google auth_time claim is requested explicitly for deletion reauthentication. Ordinary
-        // sign-in does not pretend that issuing a new ID token means the user reauthenticated with Google.
         const tokens = await oidc.authorizationCodeGrant(config, callback, {
           expectedState: attempt.state, expectedNonce: attempt.nonce, pkceCodeVerifier: attempt.verifier,
           idTokenExpected: true,
@@ -104,31 +94,11 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
           fail('id-token-claims');
         }
         const authenticatedAt = Date.now();
-        let reauthenticatedAt;
-        if (attempt.requireRecentAuth === true) {
-          const authTime = claims.auth_time;
-          const requestedAt = attempt.requireRecentAuthAt;
-          if (!Number.isSafeInteger(authTime) || !Number.isSafeInteger(requestedAt)) {
-            fail('recent-google-authentication-required:missing-auth-time');
-          }
-          const authTimeMs = authTime * 1000;
-          const nowSeconds = Math.floor(authenticatedAt / 1000);
-          if (!Number.isSafeInteger(authTimeMs) || authTimeMs < requestedAt - 30_000) {
-            fail('recent-google-authentication-required:authentication-predates-request');
-          }
-          if (authTime > nowSeconds + 30 || nowSeconds - authTime > 300) {
-            fail('recent-google-authentication-required:authentication-is-not-recent');
-          }
-          reauthenticatedAt = authTimeMs;
-        }
         stage = 'account-lookup';
         let account = await findProductionAccount(pool, { issuer: claims.iss, subject: claims.sub });
         // A verified identity mapped to a disabled account must never fall through to invite claiming
         // or registration. Return a distinct result without creating a session.
         if (account?.enabled === false) return { disabled: true };
-        // A destructive-action reauthentication is lookup-only: it must never claim an invite
-        // or create a new membership as a side effect of confirming deletion.
-        if (!account && attempt.requireRecentAuth === true) fail('reauthenticated-account-not-found');
         // An unknown identity may claim an open invite with its provider-verified email, once.
         if (!account) {
           if (!claimInvite) fail('no-account');
@@ -138,8 +108,7 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
           if (account?.choices) return account;
           if (!account) fail('no-account-and-no-open-invite-for-email');
         }
-        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt, sessionId: randomUUID(),
-          ...(reauthenticatedAt === undefined ? {} : { reauthenticatedAt }) };
+        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt, sessionId: randomUUID() };
       } catch (error) {
         // The caller learns nothing. The operator log gets the stage and the library's error code or message,
         // never tokens, codes, URLs or email addresses.

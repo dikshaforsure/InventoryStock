@@ -3,7 +3,6 @@ import { sessionKey } from '../dist/server/sessions.js';
 import { coordinatorOf, coordinatorWrite, escape } from './invites.mjs';
 import { lockCoordinatorAdministration, lockProductionIdentity } from './account-removal.mjs';
 
-const challengeLifetimeMs = 5 * 60 * 1000;
 const maximumNameAttempts = 5;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -13,12 +12,6 @@ function equalDigest(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string' ||
       !/^[0-9a-f]{64}$/.test(left) || !/^[0-9a-f]{64}$/.test(right)) return false;
   return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
-}
-
-export function hasFreshAuthentication(principal, now = Date.now()) {
-  const at = principal?.reauthenticatedAt;
-  return Number.isSafeInteger(at) && Number.isSafeInteger(now) &&
-    at <= now + 30_000 && now - at <= challengeLifetimeMs;
 }
 
 function displayName(tenant) {
@@ -34,9 +27,6 @@ function validatePrincipal(principal) {
 
 export async function createTenantDeletionChallenge(pool, principal) {
   validatePrincipal(principal);
-  if (!hasFreshAuthentication(principal)) {
-    throw new Error('Reauthenticate with Google before deleting this inventory.');
-  }
   const token = randomBytes(32).toString('base64url');
   const name = await coordinatorWrite(pool, principal, async db => {
     const result = await db.query(
@@ -323,9 +313,6 @@ async function purgeTenantRows(db, tenantId) {
 
 export async function confirmTenantDeletion(pool, principal, options) {
   validatePrincipal(principal);
-  if (!hasFreshAuthentication(principal)) {
-    throw new Error('Reauthenticate with Google before deleting this inventory.');
-  }
   const token = options?.token;
   const submittedName = options?.inventoryName;
   if (options?.acknowledged !== true || typeof token !== 'string' || !tokenPattern.test(token) ||
@@ -419,7 +406,7 @@ export async function confirmTenantDeletion(pool, principal, options) {
 function challengeForm({ token, name, error, attemptsRemaining }) {
   const attempts = Number.isInteger(attemptsRemaining)
     ? attemptsRemaining === 0
-      ? '<p role="alert">The confirmation attempts were used. Start again and reauthenticate.</p>'
+      ? '<p role="alert">The confirmation attempts were used. Start again to generate a new confirmation.</p>'
       : '<p role="alert">The name did not match. ' + attemptsRemaining + ' attempt' +
         (attemptsRemaining === 1 ? '' : 's') + ' remain.</p>'
     : '';
@@ -457,21 +444,12 @@ export function registerTenantDeletionRoutes(app, { pool, origin, liveSession, p
     const tenant = result.rows[0];
     if (!tenant) return page(res, 404, '<h1>Inventory not found</h1>');
     const name = displayName(tenant);
-    if (!hasFreshAuthentication(principal)) {
-      return page(res, 200,
-        '<h1>Danger zone</h1><section class="card"><h2>Delete inventory permanently</h2>' +
-        '<p>This permanently deletes <b>' + escape(name) +
-        '</b>, its records and reports, all member accounts and invitations, and server-side saved work.</p>' +
-        '<p>Google reauthentication is required immediately before the deletion process can begin.</p>' +
-        '<p><a href="/admin/delete-inventory/reauth">Reauthenticate with Google</a> · ' +
-        '<a href="/#/counts">Cancel</a></p></section>', 'danger');
-    }
     return page(res, 200,
       '<h1>Danger zone</h1><section class="card"><h2>Delete inventory permanently</h2>' +
       '<p>You are about to permanently delete <b>' + escape(name) + '</b> and release all of its members.</p>' +
       '<p>This removes all server-side inventory data, including counts, observations, conflicts, reports, invitations, accounts, sessions and saved workspace state.</p>' +
       '<p>Devices that are already offline cannot be remotely signed out. Their existing offline lease may allow local work to continue until its 24-hour expiry, but pending records will not sync to this deleted inventory. Local browser data cannot be remotely erased. Database-provider backups may also retain historical copies until their configured retention period expires.</p>' +
-      '<p>Deletion is irreversible from this application. Google reauthentication and an exact inventory-name confirmation are required.</p>' +
+      '<p><b>This is permanent.</b> To proceed, you must type the inventory name exactly as shown and acknowledge that all inventory data and member access will be removed.</p>' +
       '<form method="post" action="/admin/delete-inventory/challenge"><button type="submit" class="danger">Continue to permanent deletion</button></form>' +
       '<p><a href="/#/counts">Cancel</a></p></section>', 'danger');
   });
@@ -487,10 +465,9 @@ export function registerTenantDeletionRoutes(app, { pool, origin, liveSession, p
       }), 'danger');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Deletion could not be started.';
-      return page(res, message.includes('Reauthenticate') ? 403 : 400,
+      return page(res, 400,
         '<h1>Deletion not started</h1><p role="alert">' + escape(message) + '</p>' +
-        '<p><a href="/admin/delete-inventory/reauth">Reauthenticate with Google</a> · ' +
-        '<a href="/admin/delete-inventory">Back</a></p>', 'danger');
+        '<p><a href="/admin/delete-inventory">Back</a></p>', 'danger');
     }
   });
 

@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import express from 'express';
 import { createApp } from '../dist/server/app.js';
 import { hostedPolicy } from '../dist/server/policy.js';
-import { admit, sessionKey } from '../dist/server/sessions.js';
+import { admit } from '../dist/server/sessions.js';
 import { database, httpsUrl, required, secret } from './config.mjs';
 import { registerCatalogPage } from './catalog.mjs';
 import { registerDevicePage } from './devices.mjs';
@@ -14,9 +14,9 @@ import { registerWorkspace } from './workspace.mjs';
 import { registerEditor } from './editor.mjs';
 import { welcomePage } from './welcome.mjs';
 import { registerPeople } from './people.mjs';
-import { registerTenantDeletionRoutes, hasFreshAuthentication } from './tenant-deletion.mjs';
+import { registerTenantDeletionRoutes } from './tenant-deletion.mjs';
 import { resolveMembership, registrationEnabled, normalizeInventoryName, DEFAULT_INVENTORY_NAME } from './registration.mjs';
-import { coordinatorOf, escape, registerInvitePage } from './invites.mjs';
+import { escape, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { productionAccountStatus } from './account-removal.mjs';
 import { loginAttempts, sessions } from './session.mjs';
@@ -192,30 +192,10 @@ upstream.post('/register', express.urlencoded({extended:false, limit:'1kb'}), (r
   return startLogin(req,res,req.body.catalog,inventoryName);
 });
 upstream.get('/login/callback', async (req, res) => {
-  let consumedAttempt;
   try {
-    const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => {
-      consumedAttempt = attempts.take(req, state);
-      return consumedAttempt;
-    });
+    const principal = await login.completeLogin(new URL(req.originalUrl, origin).href,
+      state => attempts.take(req, state));
     if (principal.disabled) return noStore(res).redirect(303, '/account-disabled');
-
-    const reauth = consumedAttempt?.tenantDeletionReauth;
-    if (reauth) {
-      const current = session.read(req);
-      if (!current || current.tenantId !== reauth.tenantId || current.userId !== reauth.userId ||
-          sessionKey(current) !== reauth.sessionKey ||
-          principal.tenantId !== reauth.tenantId || principal.userId !== reauth.userId ||
-          await productionAccountStatus(pool, current) !== 'enabled' || !await admit(pool, current)) {
-        return rejected(res);
-      }
-      const { rowCount: coordinator } = await pool.query(
-        'SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled',
-        [current.tenantId, current.userId]);
-      if (!coordinator) return rejected(res);
-      return noStore(res).append('Set-Cookie', session.issue(principal))
-        .append('Set-Cookie', contextCookie(principal)).redirect(303, '/admin/delete-inventory');
-    }
     if (principal.choices) {
       const state = randomUUID();
       const selection = { ...principal, state, expiresAt: Date.now() + 300000 };
@@ -226,15 +206,6 @@ upstream.get('/login/callback', async (req, res) => {
     }
     finishLogin(res, principal);
   } catch {
-    if (consumedAttempt?.tenantDeletionReauth) {
-      return page(res, 403,
-        '<h1>Recent Google sign-in not confirmed</h1>' +
-        '<p>Google did not provide a signed, recent <code>auth_time</code>. A new sign-in token alone does not prove that you signed in to Google again.</p>' +
-        '<p>Google does not let this app force a Google Account reauthentication. Sign out of Google in this browser, return to the Danger zone, and try again.</p>' +
-        '<p>Google Auth Platform must also have Session age claims enabled for this OAuth app.</p>' +
-        '<p><a href="/admin/delete-inventory/reauth">Try the Google verification step again</a> · <a href="/admin/delete-inventory">Back</a></p>',
-        'danger');
-    }
     return rejected(res);
   }
 });
@@ -422,40 +393,6 @@ const liveSession = async req => {
   if (!principal || await productionAccountStatus(pool, principal) !== 'enabled') return null;
   return await admit(pool, principal) ? principal : null;
 };
-
-const deletionCoordinator = coordinatorOf(pool, liveSession);
-upstream.get('/admin/delete-inventory/reauth', async (req, res) => {
-  const principal = await deletionCoordinator(req).catch(() => null);
-  if (!principal) return page(res, 403, '<h1>Access denied</h1><p>Only a signed-in Coordinator can verify their Google account.</p>');
-  if (hasFreshAuthentication(principal)) return noStore(res).redirect(303, '/admin/delete-inventory');
-  return page(res, 200,
-    '<h1>Verify your Google account</h1>' +
-    '<p>Google does not allow this app to force a fresh Google Account sign-in while your Google browser session is still active.</p>' +
-    '<ol><li>In this same browser, sign out of your Google account. Keep this InventoryStocks tab open.</li>' +
-    '<li>Return here and select <b>Continue with Google</b>.</li>' +
-    '<li>Sign in to the Google account that is the Coordinator of this inventory.</li></ol>' +
-    '<p>We verify Google\'s signed <code>auth_time</code> claim. Selecting an already signed-in account is not enough.</p>' +
-    '<form method="post" action="/admin/delete-inventory/reauth"><button type="submit">I have signed out of Google — continue</button></form>' +
-    '<p><a href="/admin/delete-inventory">Cancel</a></p>',
-    'danger');
-});
-upstream.post('/admin/delete-inventory/reauth', async (req, res) => {
-  if (req.get('origin') !== origin.origin) return page(res, 403, '<h1>Request refused</h1>');
-  const principal = await deletionCoordinator(req).catch(() => null);
-  if (!principal) return page(res, 403, '<h1>Access denied</h1>');
-  if (hasFreshAuthentication(principal)) return noStore(res).redirect(303, '/admin/delete-inventory');
-  try {
-    const { authorizationUrl, attempt } = await login.beginLogin({ requireRecentAuth: true });
-    attempt.tenantDeletionReauth = {
-      tenantId: principal.tenantId,
-      userId: principal.userId,
-      sessionKey: sessionKey(principal)
-    };
-    return noStore(res).append('Set-Cookie', attempts.put(req, attempt)).redirect(303, authorizationUrl.href);
-  } catch {
-    return noStore(res).sendStatus(503);
-  }
-});
 
 registerInvitePage(upstream, { pool, origin, liveSession, page });
 registerTenantDeletionRoutes(upstream, {

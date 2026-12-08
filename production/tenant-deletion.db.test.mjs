@@ -25,8 +25,7 @@ async function sessionFor(tenantId, userId) {
     tenantId,
     userId,
     authenticatedAt: Date.now() - 1_000,
-    sessionId: randomUUID(),
-    reauthenticatedAt: Date.now() - 2_000
+    sessionId: randomUUID()
   };
   await pool.query(
     'INSERT INTO auth_session(session_key,tenant_id,user_id,authenticated_at,first_seen) VALUES ($1,$2,$3,$4,$5)',

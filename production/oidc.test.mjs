@@ -13,7 +13,7 @@ const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS2
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 async function fixture({ claims = {}, wrongSignature = false, missingToken = false, registered = true,
-  accountEnabled = true, discoveryIssuer = issuer, tokenError = false, claimInvite, beginOptions } = {}) {
+  accountEnabled = true, discoveryIssuer = issuer, tokenError = false, claimInvite } = {}) {
   const metadata = {
     issuer: discoveryIssuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
     jwks_uri: `${issuer}/jwks`, id_token_signing_alg_values_supported: ['RS256'],
@@ -78,7 +78,6 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
             nonce: expectedAttempt.nonce, ...claims,
             email: 'ignored@example.test', tenant_id: 'untrusted-tenant', roles: ['coordinator'],
           };
-          if (expectedAttempt.requireRecentAuth && !Object.hasOwn(claims, 'auth_time')) tokenClaims.auth_time = now;
           const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode(tokenClaims)}`;
           const signature = sign('RSA-SHA256', Buffer.from(payload), wrongSignature ? otherKey : privateKey);
           return Response.json({ access_token: 'ignored-access-token', token_type: 'Bearer',
@@ -88,7 +87,7 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
       }
     },
   });
-  const { authorizationUrl, attempt } = await login.beginLogin(beginOptions);
+  const { authorizationUrl, attempt } = await login.beginLogin();
   expectedAttempt = attempt;
   const attempts = new Map([[attempt.state, attempt]]);
   const callback = new URL(redirectUri);
@@ -168,64 +167,6 @@ for (const [name, options] of Object.entries(rejectedTokens)) {
     assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
   });
 }
-
-// Google answers max_age=0 with the user's earlier sign-in on the device, or with no auth_time at all.
-for (const [name, claims] of Object.entries({
-  'an earlier provider sign-in (stale auth_time)': { auth_time: 1 },
-  'no auth_time': { auth_time: undefined },
-})) {
-  test(`accepts ${name}; the session starts now`, async () => {
-    const flow = await fixture({ claims });
-    const { authenticatedAt } = await flow.complete();
-    assert.ok(Math.abs(authenticatedAt - Date.now()) < 5000);
-  });
-}
-
-const deletionReauth = { requireRecentAuth: true };
-
-test('deletion reauthentication explicitly requests auth_time and binds it to the attempt start', async () => {
-  const flow = await fixture({ beginOptions: deletionReauth });
-  const params = flow.authorizationUrl.searchParams;
-  assert.deepEqual(JSON.parse(params.get('claims')), {
-    id_token: { auth_time: { essential: true } }
-  });
-  assert.equal(params.has('max_age'), false, 'Google does not support app-forced Google Account reauthentication');
-  assert.equal(flow.attempt.requireRecentAuth, true);
-  assert.ok(Number.isSafeInteger(flow.attempt.requireRecentAuthAt));
-  const principal = await flow.complete();
-  assert.ok(Number.isSafeInteger(principal.reauthenticatedAt));
-  assert.ok(Math.abs(principal.reauthenticatedAt - Date.now()) < 5_000);
-});
-
-test('deletion reauthentication rejects auth_time that predates the request', async () => {
-  const flow = await fixture({
-    claims: { auth_time: Math.floor(Date.now() / 1000) - 90 },
-    beginOptions: deletionReauth
-  });
-  await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
-  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
-});
-
-test('deletion reauthentication rejects a missing auth_time claim', async () => {
-  const flow = await fixture({
-    claims: { auth_time: undefined },
-    beginOptions: deletionReauth
-  });
-  await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
-  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
-});
-
-test('deletion reauthentication cannot claim an invitation or create another membership', async () => {
-  let claims = 0;
-  const flow = await fixture({
-    registered: false,
-    beginOptions: deletionReauth,
-    claimInvite: async () => { claims++; return { tenantId: 'other-tenant', userId: 'coordinator' }; }
-  });
-  await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
-  assert.equal(claims, 0);
-  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
-});
 
 test('valid ID token for an unknown account is denied without an invite', async () => {
   const flow = await fixture({ registered: false });
