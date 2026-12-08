@@ -192,8 +192,8 @@ upstream.post('/register', express.urlencoded({extended:false, limit:'1kb'}), (r
   return startLogin(req,res,req.body.catalog,inventoryName);
 });
 upstream.get('/login/callback', async (req, res) => {
+  let consumedAttempt;
   try {
-    let consumedAttempt;
     const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => {
       consumedAttempt = attempts.take(req, state);
       return consumedAttempt;
@@ -226,7 +226,16 @@ upstream.get('/login/callback', async (req, res) => {
     }
     finishLogin(res, principal);
   } catch {
-    rejected(res);
+    if (consumedAttempt?.tenantDeletionReauth) {
+      return page(res, 403,
+        '<h1>Recent Google sign-in not confirmed</h1>' +
+        '<p>Google did not provide a signed, recent <code>auth_time</code>. A new sign-in token alone does not prove that you signed in to Google again.</p>' +
+        '<p>Google does not let this app force a Google Account reauthentication. Sign out of Google in this browser, return to the Danger zone, and try again.</p>' +
+        '<p>Google Auth Platform must also have Session age claims enabled for this OAuth app.</p>' +
+        '<p><a href="/admin/delete-inventory/reauth">Try the Google verification step again</a> · <a href="/admin/delete-inventory">Back</a></p>',
+        'danger');
+    }
+    return rejected(res);
   }
 });
 // Bypass a previous build's cache-first /index.html on the first page of a
@@ -417,12 +426,26 @@ const liveSession = async req => {
 const deletionCoordinator = coordinatorOf(pool, liveSession);
 upstream.get('/admin/delete-inventory/reauth', async (req, res) => {
   const principal = await deletionCoordinator(req).catch(() => null);
-  if (!principal) return page(res, 403, '<h1>Access denied</h1><p>Only a signed-in Coordinator can reauthenticate.</p>');
+  if (!principal) return page(res, 403, '<h1>Access denied</h1><p>Only a signed-in Coordinator can verify their Google account.</p>');
+  if (hasFreshAuthentication(principal)) return noStore(res).redirect(303, '/admin/delete-inventory');
+  return page(res, 200,
+    '<h1>Verify your Google account</h1>' +
+    '<p>Google does not allow this app to force a fresh Google Account sign-in while your Google browser session is still active.</p>' +
+    '<ol><li>In this same browser, sign out of your Google account. Keep this InventoryStocks tab open.</li>' +
+    '<li>Return here and select <b>Continue with Google</b>.</li>' +
+    '<li>Sign in to the Google account that is the Coordinator of this inventory.</li></ol>' +
+    '<p>We verify Google\'s signed <code>auth_time</code> claim. Selecting an already signed-in account is not enough.</p>' +
+    '<form method="post" action="/admin/delete-inventory/reauth"><button type="submit">I have signed out of Google — continue</button></form>' +
+    '<p><a href="/admin/delete-inventory">Cancel</a></p>',
+    'danger');
+});
+upstream.post('/admin/delete-inventory/reauth', async (req, res) => {
+  if (req.get('origin') !== origin.origin) return page(res, 403, '<h1>Request refused</h1>');
+  const principal = await deletionCoordinator(req).catch(() => null);
+  if (!principal) return page(res, 403, '<h1>Access denied</h1>');
   if (hasFreshAuthentication(principal)) return noStore(res).redirect(303, '/admin/delete-inventory');
   try {
-    const { authorizationUrl, attempt } = await login.beginLogin();
-    attempt.requireRecentAuth = true;
-    attempt.requireRecentAuthAt = Date.now();
+    const { authorizationUrl, attempt } = await login.beginLogin({ requireRecentAuth: true });
     attempt.tenantDeletionReauth = {
       tenantId: principal.tenantId,
       userId: principal.userId,
