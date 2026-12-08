@@ -55,8 +55,23 @@ jobs:
       - name: Build application
         run: npm run build
 
+      - name: Install test-only TypeScript loader
+        run: npm install --no-save --package-lock=false --no-audit --no-fund tsx
+
       - name: Run unit tests
-        run: npm run test:unit
+        run: >-
+          node --import=tsx --experimental-test-isolation=none --test
+          tests/preview.test.mjs
+          tests/lease.test.mjs
+          tests/draft-state.test.mjs
+          tests/outcome-state.test.mjs
+          tests/physical-fixture.test.mjs
+          tests/lifecycle.test.mjs
+          tests/authorization.test.mjs
+          tests/commands.test.mjs
+          tests/session-grant.test.mjs
+          tests/checkpoint-schema.test.mjs
+          tests/navigation.test.mjs
 
       - name: Prepare isolated test database
         run: npm run db:seed
