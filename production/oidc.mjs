@@ -48,18 +48,28 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
   }
 
   return {
-    async beginLogin() {
+    async beginLogin({ requireRecentAuth = false } = {}) {
+      const startedAt = Date.now();
       const attempt = {
         state: oidc.randomState(), nonce: oidc.randomNonce(), verifier: oidc.randomPKCECodeVerifier(),
-        expiresAt: Date.now() + attemptLifetimeMs,
+        expiresAt: startedAt + attemptLifetimeMs,
+        ...(requireRecentAuth ? { requireRecentAuth: true, requireRecentAuthAt: startedAt } : {}),
       };
-      const authorizationUrl = oidc.buildAuthorizationUrl(config, {
+      const authorizationParameters = {
         response_type: 'code', scope: claimInvite ? 'openid email' : 'openid', redirect_uri: redirect.href,
         code_challenge: await oidc.calculatePKCECodeChallenge(attempt.verifier), code_challenge_method: 'S256',
-        state: attempt.state, nonce: attempt.nonce, max_age: '0',
-        // Let the user pick the account, so one browser can switch between Coordinator and counter.
+        state: attempt.state, nonce: attempt.nonce,
+        // Google supports account selection, not an app-forced Google Account reauthentication request.
         prompt: 'select_account',
-      });
+      };
+      if (requireRecentAuth) {
+        // Google returns auth_time only when it is explicitly requested. The caller must have signed out
+        // of Google in this browser first; select_account alone does not create a new Google authentication.
+        authorizationParameters.claims = JSON.stringify({
+          id_token: { auth_time: { essential: true } },
+        });
+      }
+      const authorizationUrl = oidc.buildAuthorizationUrl(config, authorizationParameters);
       return { authorizationUrl, attempt };
     },
 
@@ -83,8 +93,8 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         if (!params.get('code')) fail('callback-code');
 
         stage = 'token-exchange-or-id-token';
-        // max_age=0 is requested, but a provider may answer with its earlier device sign-in (Google does):
-        // auth_time is not enforced here, and the app session starts at this verified callback.
+        // The Google auth_time claim is requested explicitly for deletion reauthentication. Ordinary
+        // sign-in does not pretend that issuing a new ID token means the user reauthenticated with Google.
         const tokens = await oidc.authorizationCodeGrant(config, callback, {
           expectedState: attempt.state, expectedNonce: attempt.nonce, pkceCodeVerifier: attempt.verifier,
           idTokenExpected: true,
@@ -97,15 +107,19 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         let reauthenticatedAt;
         if (attempt.requireRecentAuth === true) {
           const authTime = claims.auth_time;
-          const nowSeconds = Math.floor(authenticatedAt / 1000);
-          const authTimeMs = Math.floor(authTime * 1000);
           const requestedAt = attempt.requireRecentAuthAt;
-          if (typeof authTime !== 'number' || !Number.isFinite(authTime) ||
-              !Number.isSafeInteger(requestedAt) || authTimeMs < requestedAt - 30_000 ||
-              authTime > nowSeconds + 30 || nowSeconds - authTime > 300) {
-            fail('recent-google-authentication-required');
+          if (!Number.isSafeInteger(authTime) || !Number.isSafeInteger(requestedAt)) {
+            fail('recent-google-authentication-required:missing-auth-time');
           }
-          reauthenticatedAt = Math.floor(authTime * 1000);
+          const authTimeMs = authTime * 1000;
+          const nowSeconds = Math.floor(authenticatedAt / 1000);
+          if (!Number.isSafeInteger(authTimeMs) || authTimeMs < requestedAt - 30_000) {
+            fail('recent-google-authentication-required:authentication-predates-request');
+          }
+          if (authTime > nowSeconds + 30 || nowSeconds - authTime > 300) {
+            fail('recent-google-authentication-required:authentication-is-not-recent');
+          }
+          reauthenticatedAt = authTimeMs;
         }
         stage = 'account-lookup';
         let account = await findProductionAccount(pool, { issuer: claims.iss, subject: claims.sub });
