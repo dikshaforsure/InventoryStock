@@ -89,7 +89,19 @@ jobs:
         run: npm run test:browser
 
       - name: Install production OIDC test dependencies
+        id: production-deps
+        if: always()
         run: npm ci --prefix production --no-audit --no-fund
 
       - name: Run production OIDC and account tests
+        if: always() && steps.production-deps.outcome == 'success'
         run: npm test --prefix production
+
+      - name: Upload browser failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-test-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

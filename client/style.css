@@ -63,6 +63,9 @@ main[role=alert] { padding: 1.25rem; border-radius: var(--radius); background: v
 main[role=alert] ~ p { width: min(100% - 2rem, 52rem); margin: -0.5rem auto 0; }
 [role=status] { color: #2F6B3F; }
 [role=status]:empty { display: none; }
+/* Keep the named editor live regions available to assistive technology before their first update. */
+[role=status][aria-label="Device save"]:empty,
+[role=status][aria-label="Device sync"]:empty { display: block; margin: 0; }
 [role=alert] { color: #8A1F17; }
 p[role=alert] { padding: 0.65rem 0.9rem; background: var(--red-soft); border-left: 4px solid var(--red); border-radius: 4px; }
 p[role=note] { padding: 0.65rem 0.9rem; background: #FBEBCF; border-left: 4px solid var(--amber); border-radius: 4px; color: #6B4A12; }

@@ -162,7 +162,7 @@ test('H5-02 slice 4: an interrupted IndexedDB upgrade with a full outbox keeps e
 test('H5-02 slice 4: a database or draft written by a newer client is kept, nothing is saved, and the user is asked to update', async ({ browser, playwright }) => {
   const itemId = await line(playwright);
   const key = JSON.stringify([scope, itemId]);
-  const update = 'Update SpectoV to a compatible version to open this draft. It is still saved on this device.';
+  const update = 'Update InventoryStocks to a compatible version to open this draft. It is still saved on this device.';
   const future = JSON.stringify({ schemaVersion: 9, itemId, itemVersion: 1, source: '00000000-0000-4000-8000-0000000000b1', generation: 1,
     parent: null, mode: 'units', cartons: '', loose: '6', focus: null, futurePayload: { unknown: true } });
 
