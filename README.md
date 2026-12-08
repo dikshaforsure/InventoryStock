@@ -5,7 +5,7 @@
 Built for the **StateSync Web: "Websites That Resume Themselves"** challenge (Web Development track). The repository and internal code name is **SpectoV**.
 
 - **Live pilot:** https://spectov-oq8a.onrender.com (hosted on Render's free plan, so the first load after a quiet period can take up to a minute)
-- **Sign-in:** Google account. Employees join by invitation. When public registration is enabled, choose **Create my inventory** to start a separate inventory as its Coordinator.
+- **Sign-in:** Google account. Employees join by invitation. New Coordinators can choose **Register here** when `COORDINATOR_REGISTRATION=true` is enabled.
 
 ---
 
@@ -20,18 +20,18 @@ InventoryStocks keeps the working state on the device as you type, syncs it to y
 ## How it works: the complete workflow
 
 ### 1. Sign in
-1. The **Coordinator** invites a person by email and gives them a role.
-2. The person signs in with **Google** (OpenID Connect). Sessions last 7 days.
-3. Every request checks the account, its role and its offline lease. A previously unknown Google identity needs a matching verified-email invitation for ordinary sign-in, or explicit registration to create its own inventory. Disabled accounts cannot sign in.
+1. For an existing team, the **Coordinator** invites each person by their verified Google-account email and assigns a role. The person joins when they sign in with that Google account.
+2. A new Coordinator can register independently when `COORDINATOR_REGISTRATION=true` is enabled. Registration asks for an inventory name and a starting catalog (empty or an eight-item sample). The new inventory and its Coordinator membership are created together.
+3. A verified Google identity is bound to one inventory. Signing in again returns that identity to its existing membership; it does not create another inventory. Sessions last 7 days, with a separate server-issued offline lease of up to 24 hours. Disabled accounts cannot sign in.
 
 ### 2. Land on your own dashboard
-Each role lands on its own **Overview** page, with a short "How it works" guide, progress tiles and the work waiting for it. When you come back, a note tells you where you were, for example *"You were counting Bins on Windows · Edge at 10:42"*.
+Each role lands on its own **Overview** page, with progress tiles, the work waiting for it, and a compact **Know more** information control. Its role-specific guide explains the steps for Coordinators, Counters, Reviewers and Conflict resolvers, including the difference between a saved draft and an official Record Count. When you come back, a note tells you where you were, for example *"You were counting Bins on Windows · Edge at 10:42"*.
 
 ### 3. Do your work, by role
 
 | Role | What they do |
 | --- | --- |
-| **Coordinator** | Adds items to the **Catalog** (name, shelf, pack size, expected quantity), creates **Counts**, invites people on **People** (grouped by role), assigns lines to Counters, adds a Reviewer and a Conflict resolver, and follows progress and **Reports**. |
+| **Coordinator** | Adds items to the **Catalog** (name, shelf, pack size, expected quantity), creates **Counts**, invites people on **People** (grouped by role), assigns lines to Counters, adds a Reviewer and a Conflict resolver, renames the inventory from **Profile**, and follows progress and **Reports**. The Coordinator also manages account access and the **Danger zone**. |
 | **Counter** | Opens an assigned line, counts in cartons plus loose units (a built-in calculator uses the item's pack size), adds a reason if the count differs from the expected quantity, presses **Record Count**, and submits the count when every line is done. |
 | **Reviewer** | Approves a submitted count or sends it back with a reason. The Counter then sees it under "Sent back" with the reason. |
 | **Conflict resolver** | Sees two different counts of the same shelf side by side and chooses the right one. Both stay in the audit history. |
@@ -69,15 +69,36 @@ While you work, the **StateSync engine in the browser** saves your state. When t
 
 ### Security and access
 - Google sign-in with an HttpOnly session cookie, and role checks on every request.
-- Disabling a person ends their sessions, and **BroadcastChannel** signs them out in every open tab.
-- Offline time comes from a server-issued lease, so changing the device clock cannot extend it. After a long offline period, or when another device took over, you sign in again first, and nothing is lost.
-- Setup, approvals and conflict decisions need a connection.
+- Browser-held working state is scoped to the active signed-in context. When the account/session context changes, the previous context is locked rather than exposed to the newly signed-in identity.
+- Disabling a person revokes their active sessions and blocks future sign-in. **BroadcastChannel** signs them out in every open tab. Re-enabling restores access but does not revive sessions that were already ended.
+- Offline time comes from a server-issued lease, so changing the device clock cannot extend it. After the lease expires or access changes, protected work requires a valid sign-in and lease.
+- Setup, assignments, conflict decisions and review/approval need a connection.
+
+### Coordinator account and inventory management
+- **Disable** is reversible: the person cannot sign in, their sessions end, and their historical inventory records remain.
+- **Remove permanently** removes a joined or disabled member's account mapping, ends sessions, anonymizes their old invitation-email history and permanently retires that user ID. It is not a data-erasure operation: private workspace/editor state, session history, assignments, stocktakes, observations, conflicts, reports and audit history are retained. Invite the same email again with a new user ID. Coordinators cannot remove themselves or the last enabled Coordinator.
+- **Delete inventory** is a separate, destructive action available to an enabled Coordinator in the **Danger zone**. It deletes the inventory's server-side data and member access, including saved work, catalog entries, stocktakes, conflicts, reports, invitations and account mappings. It is not the same as removing one member.
 
 ### Everyday features
 - Role dashboards with tiles and progress bars, and a "Needs attention" list.
-- A **My account** menu showing your role and live sessions.
+- Role-specific **Know more** guides on each Overview, plus a welcome-page guide for new Coordinators.
+- A **My account** menu showing your role and live sessions, with Coordinator inventory-name editing in **Profile**.
 - Plain-language screens, and a layout that also works on phones.
 - Reports page and CSV export of the final report.
+
+---
+
+## Recent changes (December 8, 2026)
+
+The following capabilities were added or completed in the current release:
+
+- **Self-service Coordinator registration:** when `COORDINATOR_REGISTRATION=true`, the welcome page offers a registration path for a new Coordinator. They choose an inventory name (up to 80 characters; default **My Inventory**) and either an empty catalog or an eight-item sample catalog. The tenant, Coordinator account and initial catalog are provisioned transactionally. The flag is off unless explicitly enabled.
+- **Inventory names:** each tenant can have its own display name. A Coordinator can change it from **Profile**; the name is shown in the application shell and used for the permanent-deletion confirmation. Existing tenants without a display name continue to use their tenant ID as the fallback.
+- **Member access lifecycle:** Coordinators can disable and re-enable a member, or permanently remove a joined/disabled member. Disable ends active sessions and blocks sign-in. Permanent removal retires the user ID, anonymizes the member's invitation-email history and removes the account mapping, while retaining the member's previous private work and stocktake/audit history. Reinvite the same email with a new user ID.
+- **Permanent inventory deletion:** the Coordinator-only **Danger zone** provides a separate, irreversible inventory purge. It requires an active Coordinator session, a one-use challenge bound to that session, an exact case-sensitive inventory-name match and an explicit acknowledgement. The challenge expires after five minutes and is invalidated after five incorrect name attempts. The purge runs in one transaction and refuses to commit if ownership is ambiguous, cross-tenant references exist or an inventory-owned table is not covered. An already-offline device cannot be remotely wiped; its offline lease may remain usable until expiry, local browser data is not erased remotely, and provider backups may retain historical copies.
+- **Role and welcome guidance:** all four role Overviews now have compact, expandable **Know more** workflow guides. The welcome page separates invited-user Google sign-in from new-Coordinator registration and includes a small information control with a Coordinator setup summary. Registration-disabled deployments do not expose a working registration link.
+- **Account/session isolation:** a disabled account receives a dedicated access-denied experience instead of silently falling through to registration. Browser working-state caches are scoped to the signed-in context so switching identities locks the prior context instead of opening its saved work under another account.
+- **Verification:** the production CI workflow was expanded to cover build, unit, database/migration invariants, API routes, browser regression, OIDC/account behavior and isolated permanent-inventory-deletion database and HTTP integration tests. The full suite passed for the promoted application source on December 8, 2026 ([CI run](https://github.com/dikshaforsure/InventoryStock/actions/runs/48122313158)).
 
 ---
 
@@ -162,23 +183,32 @@ node production/start.mjs
 ### Deploy on Render
 Create a Blueprint from `render.yaml`, fill in the values marked `sync: false` (Google client ID and secret, public origin, redirect URI, coordinator email), and deploy. Render provides HTTPS and the PostgreSQL database.
 
+**Branches and deployment:** `main` is the repository's default/release branch. `prod-pilot` is retained for pilot qualification and testing. The GitHub Actions workflow is named **Build and test (no deployment)**; it does not deploy the application, and it currently runs for pushes and pull requests targeting `prod-pilot` (plus manual dispatch). The branch actually watched by the Render service is selected in the Render Dashboard, so verify that setting separately when changing release branches.
+
 ### Tests
 
+Run the root test suites against a disposable development database configured in `DATABASE_URL`:
+
 ```sh
-npm run test:unit                                    # unit tests
-npx playwright test --output C:/tmp/pw               # core browser suite (short output path on Windows)
-npx playwright test -c production/playwright.config.mjs   # two-device production journeys (needs DATABASE_URL)
+npm run build
+npm run test:unit
+npm run db:seed
+npm run test:db
+npm run test:routes
+npm run test:browser
+npm ci --prefix production
+npm test --prefix production
 ```
 
-The production journeys sign in through a synthetic identity provider over HTTPS. They cover autosave and sync, offline Record Count, closing and reopening with unsynced work, a second device opening the latest draft, competing counts settled by a resolver, review, approval and the CSV report.
+The production journeys sign in through a synthetic identity provider over HTTPS. They cover autosave and sync, offline Record Count, closing and reopening with unsynced work, a second device opening the latest draft, competing counts settled by a resolver, review, approval and the CSV report. The production unit suite also covers OIDC, account removal, session behavior, tenant deletion helpers and the welcome page. The CI workflow provisions a separate migrated PostgreSQL database for permanent inventory-deletion DB and HTTP/OIDC integration tests, then drops it. Never point those destructive-flow tests at a live inventory database.
 
 ---
 
 ## Status
 
-- **Working:** all four roles end to end on the hosted pilot, with automatic save, sync, offline work and conflict handling.
-- **Verified:** automated two-device journeys in Microsoft Edge against the production server.
-- **Not yet verified:** physical phones and tablets, and an offline reload on the live HTTPS site, which still needs checking by hand.
+- **Working:** all four roles end to end on the hosted pilot, with automatic save, sync, offline work and conflict handling; Coordinator registration, member access lifecycle, inventory deletion and role-specific guidance are also included.
+- **Verified:** the full December 8, 2026 CI run passed build, unit, migration/database, route, browser, OIDC/account and permanent inventory-deletion integration checks. The verified application source was then promoted to `main`.
+- **Not yet verified:** physical phones and tablets, and an offline reload on the live HTTPS site, which still need checking by hand.
 
 ---
 
