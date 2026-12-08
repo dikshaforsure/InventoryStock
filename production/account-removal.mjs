@@ -48,6 +48,24 @@ export async function findProductionAccount(pool, identity) {
   }
 }
 
+// Disable under the same verified-identity lock used by OIDC lookup. This prevents a login
+// callback from reading an enabled mapping while the Coordinator is disabling that account.
+export async function disableProductionAccount(db, tenantId, userId, endedBy = 'production-admin') {
+  const { rows: [account] } = await db.query(`SELECT issuer, subject FROM production_account
+    WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE`, [tenantId, userId]);
+  if (!account) throw new Error('No such account in this tenant');
+  await lockProductionIdentity(db, account);
+  const result = await db.query('UPDATE production_account SET enabled=false WHERE tenant_id=$1 AND user_id=$2', [tenantId, userId]);
+  if (!result.rowCount) throw new Error('No such account in this tenant');
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(['session-user', tenantId, userId])]);
+  const now = Date.now();
+  await db.query(`INSERT INTO session_revocation (tenant_id, user_id, revoked_through) VALUES ($1,$2,$3)
+    ON CONFLICT (tenant_id, user_id) DO UPDATE SET revoked_through=GREATEST(session_revocation.revoked_through, EXCLUDED.revoked_through)`,
+  [tenantId, userId, now]);
+  await db.query(`UPDATE auth_session SET ended_at=$3, end_reason='revoked', ended_by=$4
+    WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at <= $3`, [tenantId, userId, now, endedBy]);
+}
+
 // Called inside coordinatorWrite(), which holds the tenant administration lock and checks
 // the caller's Coordinator grant and live session. Historical and private data are retained.
 export async function removeAccount(db, { tenantId, userId, removedBy }) {

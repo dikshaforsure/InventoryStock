@@ -2,7 +2,7 @@ import express from 'express';
 import { live } from '../dist/server/sessions.js';
 import { transaction } from './config.mjs';
 import { peopleDirectory } from './people.mjs';
-import { lockCoordinatorAdministration, lockProductionIdentity, removeAccount } from './account-removal.mjs';
+import { disableProductionAccount as disableAccount, lockCoordinatorAdministration, removeAccount } from './account-removal.mjs';
 
 export const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const normalEmail = value => typeof value === 'string' && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(value.trim())
@@ -47,24 +47,7 @@ export async function setRole(db, tenantId, userId, role) {
     ON CONFLICT (tenant_id,actor) DO UPDATE SET enabled=EXCLUDED.enabled`, [tenantId, userId, role === 'coordinator']);
 }
 
-// Disabling ends every live session of the account at once (revocation watermark) and blocks sign-in.
-export async function disableAccount(db, tenantId, userId, endedBy = 'production-admin') {
-  // Serialize disabling with OIDC's verified-identity lookup. Otherwise a login callback could
-  // read the enabled mapping immediately before this update and mint a fresh session.
-  const { rows: [account] } = await db.query(`SELECT issuer, subject FROM production_account
-    WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE`, [tenantId, userId]);
-  if (!account) throw new Error('No such account in this tenant');
-  await lockProductionIdentity(db, account);
-  const result = await db.query('UPDATE production_account SET enabled=false WHERE tenant_id=$1 AND user_id=$2', [tenantId, userId]);
-  if (!result.rowCount) throw new Error('No such account in this tenant');
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(['session-user', tenantId, userId])]);
-  const now = Date.now();
-  await db.query(`INSERT INTO session_revocation (tenant_id, user_id, revoked_through) VALUES ($1,$2,$3)
-    ON CONFLICT (tenant_id, user_id) DO UPDATE SET revoked_through=GREATEST(session_revocation.revoked_through, EXCLUDED.revoked_through)`,
-  [tenantId, userId, now]);
-  await db.query(`UPDATE auth_session SET ended_at=$3, end_reason='revoked', ended_by=$4
-    WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at <= $3`, [tenantId, userId, now, endedBy]);
-}
+
 
 // Re-enabling allows sign-in again; sessions ended by the disable stay ended.
 export async function enableAccount(db, tenantId, userId) {

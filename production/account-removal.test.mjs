@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  findProductionAccount, lockCoordinatorAdministration, productionAccountStatus, removeAccount,
+  disableProductionAccount, findProductionAccount, lockCoordinatorAdministration, productionAccountStatus, removeAccount,
 } from './account-removal.mjs';
 
 const identity = { issuer: 'https://issuer.example.test', subject: 'subject-123' };
@@ -207,8 +207,7 @@ test('disabling an account locks its verified identity before disabling and revo
     if (normalized.startsWith('UPDATE auth_session')) return { rowCount: 2, rows: [] };
     throw new Error('Unexpected SQL: ' + normalized);
   } };
-  const { disableAccount } = await import('./invites.mjs');
-  await disableAccount(db, 'pilot', 'counter-1', 'coordinator-1');
+  await disableProductionAccount(db, 'pilot', 'counter-1', 'coordinator-1');
   const identityLock = calls.findIndex(call => call.params[0] === JSON.stringify([
     'production-account-identity', identity.issuer, identity.subject,
   ]));
