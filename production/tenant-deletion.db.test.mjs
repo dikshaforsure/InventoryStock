@@ -165,7 +165,11 @@ async function seedTargetInventory() {
     'SELECT line_count FROM approved_report WHERE tenant_id=$1 AND count_id=$2',
     [tenant,'target-count']);
   assert.deepEqual(report.rows, [{ line_count: 2 }]);
-  return { tenant, coordinator, memberSession };
+  const conflictObservations = (await pool.query(
+    'SELECT o.conflict_id, o.event_id FROM conflict_observation o ' +
+    'JOIN count_conflict f ON f.id=o.conflict_id WHERE f.tenant_id=$1',
+    [tenant])).rows;
+  return { tenant, coordinator, memberSession, conflictObservations };
 }
 
 async function countForTenant(table, tenantId) {
@@ -174,7 +178,7 @@ async function countForTenant(table, tenantId) {
 }
 
 test('permanent purge removes the whole inventory atomically, frees verified identities, and preserves other tenants/global catalog', async () => {
-  const { tenant, coordinator } = await seedTargetInventory();
+  const { tenant, coordinator, conflictObservations } = await seedTargetInventory();
   const keep = 'purge-keep';
   await createTenant(keep,'Warehouse Beta');
   await createAccount(keep,'keep-user','subject-keep');
@@ -211,11 +215,16 @@ test('permanent purge removes the whole inventory atomically, frees verified ide
     'production_workspace','production_editor','production_account_retirement','auth_session',
     'session_revocation','session_command','shared_count','shared_row','count_assignment',
     'item_acknowledgment','private_checkpoint','checkpoint_generation','receipt_reader','command_outcome',
-    'count_change','count_conflict','conflict_observation','conflict_resolver','count_coordinator',
+    'count_change','count_conflict','conflict_resolver','count_coordinator',
     'count_reviewer','count_command','count_transition','approved_report','approved_report_line',
     'delegation_event','record_event'
   ];
   for (const table of scoped) assert.equal(await countForTenant(table,tenant),0,table);
+  for (const observation of conflictObservations) {
+    assert.equal((await pool.query(
+      'SELECT 1 FROM conflict_observation WHERE conflict_id=$1 AND event_id=$2',
+      [observation.conflict_id,observation.event_id])).rowCount,0);
+  }
   assert.equal((await pool.query("SELECT 1 FROM stocktake_item WHERE id IN ('target-line','target-global-line')")).rowCount,0);
   assert.equal((await pool.query("SELECT 1 FROM catalog_item WHERE id='target-catalog'")).rowCount,0);
   assert.equal((await pool.query("SELECT 1 FROM catalog_item WHERE id='global-catalog' AND tenant_id IS NULL")).rowCount,1);
