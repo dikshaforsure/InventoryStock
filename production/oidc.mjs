@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as oidc from 'openid-client';
 import { httpsUrl, required, secret } from './config.mjs';
+import { findProductionAccount } from './account-removal.mjs';
 
 const attemptLifetimeMs = 5 * 60 * 1000;
 
@@ -48,17 +49,19 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
 
   return {
     async beginLogin() {
+      const startedAt = Date.now();
       const attempt = {
         state: oidc.randomState(), nonce: oidc.randomNonce(), verifier: oidc.randomPKCECodeVerifier(),
-        expiresAt: Date.now() + attemptLifetimeMs,
+        expiresAt: startedAt + attemptLifetimeMs,
       };
-      const authorizationUrl = oidc.buildAuthorizationUrl(config, {
+      const authorizationParameters = {
         response_type: 'code', scope: claimInvite ? 'openid email' : 'openid', redirect_uri: redirect.href,
         code_challenge: await oidc.calculatePKCECodeChallenge(attempt.verifier), code_challenge_method: 'S256',
-        state: attempt.state, nonce: attempt.nonce, max_age: '0',
-        // Let the user pick the account, so one browser can switch between Coordinator and counter.
+        state: attempt.state, nonce: attempt.nonce,
+        // Google supports account selection, not an app-forced Google Account reauthentication request.
         prompt: 'select_account',
-      });
+      };
+      const authorizationUrl = oidc.buildAuthorizationUrl(config, authorizationParameters);
       return { authorizationUrl, attempt };
     },
 
@@ -82,8 +85,6 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         if (!params.get('code')) fail('callback-code');
 
         stage = 'token-exchange-or-id-token';
-        // max_age=0 is requested, but a provider may answer with its earlier device sign-in (Google does):
-        // auth_time is not enforced here, and the app session starts at this verified callback.
         const tokens = await oidc.authorizationCodeGrant(config, callback, {
           expectedState: attempt.state, expectedNonce: attempt.nonce, pkceCodeVerifier: attempt.verifier,
           idTokenExpected: true,
@@ -92,19 +93,22 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         if (!claims || claims.iss !== issuer || typeof claims.sub !== 'string' || !/^[!-~]{1,255}$/.test(claims.sub)) {
           fail('id-token-claims');
         }
+        const authenticatedAt = Date.now();
         stage = 'account-lookup';
-        const result = await pool.query(`SELECT tenant_id AS "tenantId", user_id AS "userId"
-          FROM public.production_account WHERE issuer=$1 AND subject=$2 AND enabled`, [claims.iss, claims.sub]);
+        let account = await findProductionAccount(pool, { issuer: claims.iss, subject: claims.sub });
+        // A verified identity mapped to a disabled account must never fall through to invite claiming
+        // or registration. Return a distinct result without creating a session.
+        if (account?.enabled === false) return { disabled: true };
         // An unknown identity may claim an open invite with its provider-verified email, once.
-        let account = result.rowCount === 1 ? result.rows[0] : null;
         if (!account) {
           if (!claimInvite) fail('no-account');
           if (claims.email_verified !== true || typeof claims.email !== 'string') fail('no-account-and-no-verified-email');
           stage = 'invite-claim';
-          account = await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email });
+          account = await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email }, attempt.catalog, attempt.inventoryName);
+          if (account?.choices) return account;
           if (!account) fail('no-account-and-no-open-invite-for-email');
         }
-        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt: Date.now(), sessionId: randomUUID() };
+        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt, sessionId: randomUUID() };
       } catch (error) {
         // The caller learns nothing. The operator log gets the stage and the library's error code or message,
         // never tokens, codes, URLs or email addresses.

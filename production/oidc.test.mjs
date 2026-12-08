@@ -13,7 +13,7 @@ const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS2
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 async function fixture({ claims = {}, wrongSignature = false, missingToken = false, registered = true,
-  discoveryIssuer = issuer, tokenError = false, claimInvite } = {}) {
+  accountEnabled = true, discoveryIssuer = issuer, tokenError = false, claimInvite } = {}) {
   const metadata = {
     issuer: discoveryIssuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
     jwks_uri: `${issuer}/jwks`, id_token_signing_alg_values_supported: ['RS256'],
@@ -24,12 +24,31 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
   let exchanges = 0;
   let lookups = 0;
   const pool = {
-    async query(sql, params) {
-      lookups++;
-      assert.match(sql, /WHERE issuer=\$1 AND subject=\$2 AND enabled/);
-      assert.deepEqual(params, [issuer, 'IdP-Subject-Preserves-Case']);
-      return registered ? { rowCount: 1, rows: [{ tenantId: 'local-tenant', userId: 'local-user' }] }
-        : { rowCount: 0, rows: [] };
+    async connect() {
+      const events = new Set();
+      return {
+        async query(sql, params = []) {
+          const normalized = sql.replace(/\s+/g, ' ').trim();
+          if (normalized === 'BEGIN') { events.add('begin'); return { rowCount: null, rows: [] }; }
+          if (normalized.includes('pg_advisory_xact_lock_shared')) {
+            assert.deepEqual(params, [JSON.stringify(['production-account-identity', issuer, 'IdP-Subject-Preserves-Case'])]);
+            events.add('identity-lock');
+            return { rowCount: null, rows: [] };
+          }
+          if (normalized.startsWith('SELECT tenant_id AS')) {
+            assert.ok(events.has('identity-lock'), 'account lookup must occur under the shared identity lock');
+            lookups++;
+            assert.match(normalized, /WHERE issuer=\$1 AND subject=\$2$/);
+            assert.deepEqual(params, [issuer, 'IdP-Subject-Preserves-Case']);
+            return registered ? { rowCount: 1, rows: [{ tenantId: 'local-tenant', userId: 'local-user', enabled: accountEnabled }] }
+              : { rowCount: 0, rows: [] };
+          }
+          if (normalized === 'COMMIT') { events.add('commit'); return { rowCount: null, rows: [] }; }
+          if (normalized === 'ROLLBACK') { events.add('rollback'); return { rowCount: null, rows: [] }; }
+          throw new Error('Unexpected OIDC account lookup SQL: ' + normalized);
+        },
+        release() { assert.ok(events.has('commit') || events.has('rollback')); },
+      };
     },
   };
   const login = await createLogin({ issuer, redirectUri, clientId, clientSecret, pool, claimInvite,
@@ -44,18 +63,22 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
           assert.equal(options.method, 'POST');
           // client_secret_post, with the client ID unencoded: Google does not decode a Basic header.
           assert.equal(new Headers(options.headers).get('authorization'), null);
-          const body = new URLSearchParams(options.body);
+          const requestBody = options.body instanceof URLSearchParams ? options.body.toString() : String(options.body);
+          const body = new URLSearchParams(requestBody);
+          const rawClientId = requestBody.split('&').find(part => part.startsWith('client_id='));
+          assert.equal(rawClientId, `client_id=${clientId}`, 'the hyphenated client ID must not be percent-escaped in client_secret_post');
           assert.equal(body.get('client_id'), clientId);
           assert.equal(body.get('client_secret'), clientSecret);
           assert.equal(body.get('redirect_uri'), redirectUri);
           assert.equal(body.get('code'), 'code');
           assert.equal(body.get('code_verifier'), expectedAttempt.verifier);
           if (tokenError) return Response.json({ error: 'invalid_grant' }, { status: 400 });
-          const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode({
+          const tokenClaims = {
             iss: issuer, aud: clientId, sub: 'IdP-Subject-Preserves-Case', exp: now + 300, iat: now,
-            auth_time: now, nonce: expectedAttempt.nonce, ...claims,
+            nonce: expectedAttempt.nonce, ...claims,
             email: 'ignored@example.test', tenant_id: 'untrusted-tenant', roles: ['coordinator'],
-          })}`;
+          };
+          const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode(tokenClaims)}`;
           const signature = sign('RSA-SHA256', Buffer.from(payload), wrongSignature ? otherKey : privateKey);
           return Response.json({ access_token: 'ignored-access-token', token_type: 'Bearer',
             ...(missingToken ? {} : { id_token: `${payload}.${signature.toString('base64url')}` }) });
@@ -85,7 +108,8 @@ test('authorization code with PKCE, state and nonce maps only the verified issue
   const params = authorizationUrl.searchParams;
   assert.equal(params.get('response_type'), 'code');
   assert.equal(params.get('scope'), 'openid');
-  assert.equal(params.get('max_age'), '0');
+  assert.equal(params.has('max_age'), false);
+  assert.equal(params.has('claims'), false);
   assert.equal(params.get('prompt'), 'select_account');
   assert.equal(params.get('state'), attempt.state);
   assert.equal(params.get('nonce'), attempt.nonce);
@@ -144,21 +168,17 @@ for (const [name, options] of Object.entries(rejectedTokens)) {
   });
 }
 
-// Google answers max_age=0 with the user's earlier sign-in on the device, or with no auth_time at all.
-for (const [name, claims] of Object.entries({
-  'an earlier provider sign-in (stale auth_time)': { auth_time: 1 },
-  'no auth_time': { auth_time: undefined },
-})) {
-  test(`accepts ${name}; the session starts now`, async () => {
-    const flow = await fixture({ claims });
-    const { authenticatedAt } = await flow.complete();
-    assert.ok(Math.abs(authenticatedAt - Date.now()) < 5000);
-  });
-}
-
-test('valid ID token for an unknown or disabled account is denied', async () => {
+test('valid ID token for an unknown account is denied without an invite', async () => {
   const flow = await fixture({ registered: false });
   await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
+});
+
+test('a verified disabled identity receives a distinct result and cannot claim an invite', async () => {
+  let claims = 0;
+  const flow = await fixture({ accountEnabled: false, claimInvite: async () => { claims++; return null; } });
+  assert.deepEqual(await flow.complete(), { disabled: true });
+  assert.equal(claims, 0);
   assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
 });
 

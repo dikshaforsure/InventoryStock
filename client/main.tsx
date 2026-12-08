@@ -203,7 +203,11 @@ function App() {
     // Hosted: offline, the line opens from what this device last received, while its 24-hour lease lasts.
     const keptKey = 'item' + location.search;
     let offlineItem: Item | null = null;
-    fetch(withSelection('/api/item'), { cache: 'no-store' })
+    const conflictReview = new URLSearchParams(location.search).has('conflicts');
+    // The resolver screen must also open for someone who has a counting assignment.
+    const initial = conflictReview ? Promise.resolve(new Response(null, { status: 404 }))
+      : fetch(withSelection('/api/item'), { cache: 'no-store' });
+    initial
       .catch(() => {
         offlineItem = recallLive<Item>(keptKey);
         if (!offlineItem && !cancelled) setError(lockedMessage);

@@ -30,10 +30,10 @@ try {
   await check('readiness probe answers 200', async () => {
     assert.equal((await request(`${origin}/health/ready`)).status, 200);
   });
-  await check('anonymous navigation redirects to /login', async () => {
+  await check('anonymous navigation redirects to /welcome', async () => {
     const res = await request(`${origin}/`, { headers: navigate });
     assert.equal(res.status, 303);
-    assert.equal(res.headers.location, '/login');
+    assert.equal(res.headers.location, '/welcome');
   });
   await check('anonymous API call is refused', async () => {
     assert.equal((await request(`${origin}/api/counts`)).status, 401);
@@ -41,7 +41,7 @@ try {
   const { done, callback, binding, session } = await signIn(`sub-${run}`);
   await check('provisioned account signs in and gets a session cookie', async () => {
     assert.equal(done.status, 303);
-    assert.equal(done.headers.location, '/#/counts');
+    assert.equal(done.headers.location, '/signed-in');
     assert.ok(session);
   });
   await check('signed-in navigation reaches the app shell', async () => {
@@ -60,7 +60,6 @@ try {
   });
   {
     const countId = randomUUID();
-    const itemId = `${countId}/item-${run}`;
     const command = async (path, body) => {
       const { grant } = (await api(session, `/api/counts/${countId}/grant`)).json();
       return api(session, path, { method: 'POST', body: { ...body, grant, operationId: `${grant.signature}.${randomUUID()}` } });
@@ -70,6 +69,7 @@ try {
       assert.equal(res.status, 200, res.body);
       assert.equal(res.json().disposition, 'created');
     });
+    const itemId = (await api(session, `/api/counts/${countId}`)).json().lines[0].itemId;
     await check('Coordinator assigns the line to a counter', async () => {
       const res = await command(`/api/counts/${countId}/assignments`, { assignments: [{ itemId, userId: counter }] });
       assert.equal(res.status, 200, res.body);
@@ -162,16 +162,15 @@ try {
       assert.equal((await api(session, '/admin/catalog', { method: 'POST', headers: { origin }, form: { lines: bad } })).status,
         400, bad);
     }
-    // An item ID owned by another tenant is refused, and the whole batch is rolled back.
+    // Tenants can independently use the same local item code.
     const foreignFile = join(dir, `foreign-${run}.json`);
     writeFileSync(foreignFile, JSON.stringify([{ id: `foreign-${run}`, name: 'Other', shelf: 'X', packSize: 1, onHand: 1 }]));
     assert.equal((await admin('tenant', `other-${run}`)).code, 0);
     assert.equal((await admin('catalog', `other-${run}`, foreignFile)).code, 0);
     const clash = await api(session, '/admin/catalog', { method: 'POST', headers: { origin },
       form: { lines: `fresh-${run}, Fresh, Bay 1, 1, 1\nforeign-${run}, Mine, Y, 1, 1` } });
-    assert.equal(clash.status, 400);
-    assert.match(clash.body, /already used elsewhere/);
-    assert.ok(!(await listed()).some(item => item.id === `fresh-${run}` || item.id === `foreign-${run}`));
+    assert.equal(clash.status, 200);
+    assert.equal((await listed()).find(item => item.id === `foreign-${run}`).name, 'Mine');
     // Removing an item takes it out of count setup; saving its line again restores it.
     const catalogForm = form => api(session, '/admin/catalog', { method: 'POST', headers: { origin }, form });
     assert.equal((await api(counterSession, '/admin/catalog', { method: 'POST', headers: { origin },
@@ -179,9 +178,9 @@ try {
     const removed = await catalogForm({ action: 'remove', id: `lids-${run}` });
     assert.equal(removed.status, 200, removed.body);
     assert.match(removed.body, /Removed items/);
-    assert.deepEqual((await listed()).map(item => item.id), [`crates-${run}`]);
+    assert.ok(!(await listed()).some(item => item.id === `lids-${run}`));
     assert.equal((await catalogForm({ action: 'remove', id: `lids-${run}` })).status, 400);
-    assert.equal((await catalogForm({ action: 'remove', id: `foreign-${run}` })).status, 400);
+    assert.equal((await catalogForm({ action: 'remove', id: `missing-${run}` })).status, 400);
     assert.equal((await catalogForm({ lines: `lids-${run}, Lids, Bay 9, 10, 25` })).status, 200);
     assert.equal((await listed()).find(item => item.id === `lids-${run}`)?.onHand, 25);
   });
@@ -240,6 +239,61 @@ try {
     assert.equal((await signIn(`google-spare-${run}`, { mail: spare })).done.status, 403);
     assert.doesNotMatch((await api(joined.session, '/admin/invites')).body, new RegExp(`spare-${run}`));
   });
+  if (process.env.COORDINATOR_REGISTRATION === 'true') {
+    await check('independent registration, sample isolation and verified invitation selection', async () => {
+      const mail = id => `${id}-${run}@example.test`;
+      const register = (id, catalog, verified = true) => signIn(mail(id), { catalog, mail: mail(id), verified });
+      assert.equal((await register('unverified', 'sample', false)).done.status, 403);
+      const raced = await Promise.all([register('raced','sample'), register('raced','empty')]);
+      const tenants = await Promise.all(raced.map(async account => {
+        assert.equal(account.done.status, 303);
+        return (await api(account.session, '/api/me')).json().tenantId;
+      }));
+      assert.equal(tenants[0], tenants[1]);
+      const empty = await register('empty', 'empty');
+      const sample = await register('sample', 'sample');
+      const other = await register('other', 'sample');
+      for (const [account, expected] of [[empty, 0], [sample, 8], [other, 8]]) {
+        assert.equal(account.done.status, 303);
+        const home = (await api(account.session, '/api/counts')).json();
+        assert.equal(home.coordinator, true);
+        assert.deepEqual(home.counts, []);
+        assert.equal((await api(account.session, '/api/setup')).json().catalog.length, expected);
+      }
+      const profile = async account => (await api(account.session, '/api/me')).json();
+      const sampleTenant = (await profile(sample)).tenantId;
+      assert.notEqual(sampleTenant, (await profile(other)).tenantId);
+      assert.equal((await profile(await register('sample', 'empty'))).tenantId, sampleTenant);
+      const oldContext = cookieOf(sample.done, '__Host-spectov-context').split('=')[1];
+      assert.equal((await api(other.session, '/api/workspace', {headers:{'x-spectov-context':oldContext}})).status, 401);
+      assert.equal((await api(other.session, '/admin/catalog', {method:'POST', headers:{origin},
+        form:{pageContext:oldContext, action:'remove',id:'demo-bins'}})).status, 403);
+      const countId = randomUUID();
+      const lines = [];
+      for (const account of [sample, other]) {
+        const {grant} = (await api(account.session, `/api/counts/${countId}/grant`)).json();
+        assert.equal((await api(account.session, '/api/counts', {method:'POST',body:{countId, name:'Bins',
+          items:['demo-bins'], grant, operationId:grant.signature + '.' + randomUUID()}})).status, 200);
+        lines.push((await api(account.session, `/api/counts/${countId}`)).json().lines[0].itemId);
+      }
+      assert.notEqual(lines[0],lines[1]);
+      const invite = (owner,id) => api(owner.session, '/admin/invites', {method:'POST',headers:{origin},
+        form:{email:mail(id),userId:id,role:'reviewer'}});
+      for (const owner of [sample, other]) assert.equal((await invite(owner,'employee')).status, 200);
+      const pending = await signIn(mail('employee'), {mail:mail('employee')});
+      assert.equal(pending.done.status, 200);
+      const state = pending.done.body.match(/name="state" value="([^"]+)"/)[1];
+      const selected = await request(origin + '/login/invitation', {method:'POST',headers:{origin,cookie:pending.binding},
+        form:{state,choice:'0'}});
+      assert.equal(selected.status,303);
+      const employee = await profile(await register('employee','sample'));
+      assert.equal(employee.role,'reviewer');
+      assert.equal((await invite(sample,'independent')).status,200);
+      const independent = await profile(await register('independent','empty'));
+      assert.equal(independent.role,'coordinator');
+      assert.notEqual(independent.tenantId,sampleTenant);
+    });
+  }
   await check('platform mode (Render): plain HTTP on PORT behind the platform proxy', async () => {
     const platform = staging.node(['production/start.mjs'], { INGRESS: 'platform', PORT: '4186', PUBLIC_ORIGIN: origin,
       SESSION_SECRET_FILE: staging.secretFile, OIDC_ISSUER: issuer, OIDC_CLIENT_ID: staging.clientId,
@@ -284,8 +338,10 @@ try {
     assert.equal((await admin('disable', 'pilot', coordinator)).code, 0);
     assert.equal((await request(`${origin}/api/counts`, { headers: { cookie: session } })).status, 401);
     const nav = await request(`${origin}/`, { headers: { ...navigate, cookie: session } });
-    assert.equal(nav.headers.location, '/login');
+    assert.equal(nav.headers.location, '/welcome');
     assert.equal((await signIn(`sub-${run}`)).done.status, 403);
+    if (process.env.COORDINATOR_REGISTRATION === 'true') assert.equal(
+      (await signIn(`sub-${run}`, {catalog:'empty', mail:`disabled-${run}@example.test`})).done.status, 403);
   });
   for (const name of results) console.log(`ok - ${name}`);
   console.log(`${results.length} checks passed`);

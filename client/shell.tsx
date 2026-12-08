@@ -7,7 +7,7 @@ import { hostedDevice } from './hosted';
 // Production pilot (owner decision, December 5, 2026, third): one shell for every screen, with the navigation of
 // the signed-in person's account role. The role only shapes the interface; the server still authorizes every action.
 export type Role = 'counter' | 'reviewer' | 'resolver' | 'coordinator';
-export type Me = { userId: string; tenantId: string; email: string | null; role: Role; sessionDays: number; signedInAt: number;
+export type Me = { userId: string; tenantId: string; tenantName: string; email: string | null; role: Role; sessionDays: number; signedInAt: number;
   sessions: { signedInAt: number; current: boolean }[] };
 export const roleLabel: Record<Role, string> = { counter: 'Counter', reviewer: 'Reviewer', resolver: 'Conflict resolver', coordinator: 'Coordinator' };
 export const brand = 'InventoryStocks';
@@ -33,7 +33,8 @@ export { hostedDevice };
 type Link = [id: string, href: string, label: string];
 const nav: Record<Role, Link[]> = {
   coordinator: [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'Counts'], ['reports', '/#/reports', 'Reports'],
-    ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']],
+    ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog'],
+    ['danger', '/admin/delete-inventory', 'Danger zone']],
   counter: [['dashboard', '/#/counts', 'Overview']],
   reviewer: [['dashboard', '/#/counts', 'Overview']],
   // The conflict screen opens from Open conflicts, and only when there is something to resolve.
@@ -45,6 +46,10 @@ const initials = (name: string) => (name.match(/[a-z0-9]+/gi) ?? ['?']).slice(0,
 function ProfileMenu({ me, role }: { me?: Me | null; role: Role }) {
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [tenantName, setTenantName] = useState(me?.tenantName ?? me?.tenantId ?? '');
+  useEffect(() => { setTenantName(me?.tenantName ?? me?.tenantId ?? ''); }, [me?.tenantName, me?.tenantId]);
+  useEffect(() => { const changed = (event: Event) => setTenantName((event as CustomEvent<string>).detail);
+    window.addEventListener('tenant-name-changed', changed); return () => window.removeEventListener('tenant-name-changed', changed); }, []);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -63,7 +68,7 @@ function ProfileMenu({ me, role }: { me?: Me | null; role: Role }) {
         <div><b>{name}</b><span>{me?.email ?? ''}</span></div></div>
       <dl className="menu-facts">
         <div><dt>Role</dt><dd><span className="role-chip">{roleLabel[role]}</span></dd></div>
-        {me && <div><dt>Organisation</dt><dd>{me.tenantId}</dd></div>}
+        {me && <div><dt>Inventory</dt><dd>{tenantName || me.tenantId}</dd></div>}
         {me && <div><dt>Signed in</dt><dd>{new Date(me.signedInAt).toLocaleDateString()} · {me.sessionDays} days</dd></div>}
       </dl>
       <a role="menuitem" href="/#/profile" onClick={() => setOpen(false)}>Profile and sessions</a>
@@ -175,10 +180,14 @@ function useTableLabels() {
 
 export function Shell({ me, role, active: wanted, children, inner = false }: { me?: Me | null; role: Role; active: string; children: ReactNode; inner?: boolean }) {
   const active = nav[role].some(([id]) => id === wanted) ? wanted : 'dashboard';
+  const [tenantName, setTenantName] = useState(me?.tenantName ?? me?.tenantId ?? '');
+  useEffect(() => { setTenantName(me?.tenantName ?? me?.tenantId ?? ''); }, [me?.tenantName, me?.tenantId]);
+  useEffect(() => { const changed = (event: Event) => setTenantName((event as CustomEvent<string>).detail);
+    window.addEventListener('tenant-name-changed', changed); return () => window.removeEventListener('tenant-name-changed', changed); }, []);
   const content = useTableLabels();
   return <div className="shell v2">
     <header className="topbar">
-      <a className="brand" href="/#/counts"><AppIcon size={34} /><span><b>{brand}</b><small>Stock counts <i>✦</i></small></span></a>
+      <a className="brand" href="/#/counts"><AppIcon size={34} /><span><b>{brand}</b><small>{tenantName || me?.tenantId || 'Stock counts'} <i>✦</i></small></span></a>
       <nav className="mainnav" aria-label="Sections" onClick={() => window.dispatchEvent(new Event('inventory-nav'))}>{nav[role].map(([id, href, label]) => <a key={id} href={href}
         className={id === active ? 'active' : undefined} aria-current={id === active ? 'page' : undefined}>{label}</a>)}</nav>
       <ProfileMenu me={me} role={role} />
@@ -200,6 +209,25 @@ export function Framed({ active, children }: { active: string; children: ReactNo
 
 const when = (at: number) => new Date(at).toLocaleString();
 export function Profile({ me, signOut: signOutButton }: { me: Me | null | undefined; signOut: ReactNode }) {
+  const [inventoryName, setInventoryName] = useState(me?.tenantName ?? me?.tenantId ?? 'My Inventory');
+  const [savingName, setSavingName] = useState(false);
+  const [nameMessage, setNameMessage] = useState('');
+  useEffect(() => { setInventoryName(me?.tenantName ?? me?.tenantId ?? 'My Inventory'); }, [me?.tenantName, me?.tenantId]);
+  async function saveInventoryName() {
+    const value = inventoryName.trim();
+    if (!value || value.length > 80) { setNameMessage('Enter a name of up to 80 characters.'); return; }
+    setSavingName(true); setNameMessage('');
+    try {
+      const response = await fetch('/api/tenant/name', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenantName: value }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'The inventory name could not be saved.');
+      setInventoryName(result.tenantName);
+      window.dispatchEvent(new CustomEvent('tenant-name-changed', { detail: result.tenantName }));
+      setNameMessage('Inventory name saved.');
+    } catch (error) { setNameMessage((error as Error).message); }
+    finally { setSavingName(false); }
+  }
   if (me === undefined) return <p role="status">Loading your profile…</p>;
   if (me === null) return <section className="page"><h1>Profile</h1><p>Your profile is available on the hosted site.</p>{signOutButton}</section>;
   const expires = me.signedInAt + me.sessionDays * 86_400_000;
@@ -210,8 +238,14 @@ export function Profile({ me, signOut: signOutButton }: { me: Me | null | undefi
       <div><dt>Name</dt><dd>{me.userId}</dd></div>
       <div><dt>Email</dt><dd>{me.email ?? '—'}</dd></div>
       <div><dt>Role</dt><dd>{roleLabel[me.role]}</dd></div>
-      <div><dt>Organisation</dt><dd>{me.tenantId}</dd></div>
-    </dl><p className="muted">Your Coordinator sets your role. A change applies at your next step.</p></div>
+      <div><dt>Inventory</dt><dd>{me.tenantName || me.tenantId}</dd></div>
+    </dl><p className="muted">Your Coordinator sets your role. A change applies at your next step.</p>
+    {me.role === 'coordinator' && <form onSubmit={event => { event.preventDefault(); void saveInventoryName(); }}>
+      <label htmlFor="inventory-name">Inventory name</label>
+      <div className="row"><input id="inventory-name" value={inventoryName} maxLength={80} onChange={event => setInventoryName(event.target.value)} />
+        <button type="submit" disabled={savingName}>{savingName ? 'Saving…' : 'Save name'}</button></div>
+      {nameMessage && <p role="status">{nameMessage}</p>}
+    </form>}</div>
     <div className="card"><h2>Sessions and devices</h2>
       <p className="muted">You stay signed in on this browser for {me.sessionDays} days, until {when(expires)}. Work saved on a device
         stays usable offline for up to 24 hours after it last reached the server.</p>

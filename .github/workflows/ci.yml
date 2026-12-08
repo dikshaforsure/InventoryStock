@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [prod-pilot]
+  pull_request:
+    branches: [prod-pilot]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (no deployment)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: spectov_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d spectov_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_test
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            production/package-lock.json
+
+      - name: Install application dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build application
+        run: npm run build
+
+      - name: Install test-only TypeScript loader
+        run: npm install --no-save --package-lock=false --no-audit --no-fund tsx
+
+      - name: Run unit tests
+        run: >-
+          node --import=tsx --experimental-test-isolation=none --test
+          tests/preview.test.mjs
+          tests/lease.test.mjs
+          tests/draft-state.test.mjs
+          tests/outcome-state.test.mjs
+          tests/physical-fixture.test.mjs
+          tests/lifecycle.test.mjs
+          tests/authorization.test.mjs
+          tests/commands.test.mjs
+          tests/session-grant.test.mjs
+          tests/checkpoint-schema.test.mjs
+          tests/navigation.test.mjs
+
+      - name: Prepare isolated test database
+        run: npm run db:seed
+
+      - name: Run database migration and invariant tests
+        run: npm run test:db
+
+      - name: Run API route inventory tests
+        run: npm run test:routes
+
+      - name: Install Chromium for browser tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser regression tests
+        run: npm run test:browser
+
+      - name: Install production OIDC test dependencies
+        id: production-deps
+        if: always()
+        run: npm ci --prefix production --no-audit --no-fund
+
+      - name: Run production OIDC and account tests
+        if: always() && steps.production-deps.outcome == 'success'
+        run: npm test --prefix production
+
+      - name: Create isolated production migration database
+        id: production-db
+        if: always() && steps.production-deps.outcome == 'success'
+        run: |
+          node --input-type=module <<'NODE'
+          import pg from 'pg';
+          const client = new pg.Client({ connectionString: 'postgresql://postgres:postgres@localhost:5432/postgres' });
+          await client.connect();
+          await client.query('CREATE DATABASE spectov_production_test');
+          await client.end();
+          NODE
+
+      - name: Apply production migrations to isolated database
+        if: always() && steps.production-db.outcome == 'success'
+        run: node production/migrate.mjs
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_production_test
+
+      - name: Run permanent inventory deletion database tests
+        if: always() && steps.production-db.outcome == 'success'
+        run: node --test production/tenant-deletion.db.test.mjs
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_production_test
+
+      - name: Run permanent inventory deletion HTTP and OIDC integration tests
+        if: always() && steps.production-db.outcome == 'success'
+        run: node --test production/tenant-deletion.http.test.mjs
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_production_test
+
+      - name: Drop isolated production migration database
+        if: always() && steps.production-db.outcome == 'success'
+        run: |
+          node --input-type=module <<'NODE'
+          import pg from 'pg';
+          const client = new pg.Client({ connectionString: 'postgresql://postgres:postgres@localhost:5432/postgres' });
+          await client.connect();
+          await client.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='spectov_production_test' AND pid<>pg_backend_pid()");
+          await client.query('DROP DATABASE IF EXISTS spectov_production_test');
+          await client.end();
+          NODE
+
+      - name: Upload browser failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-test-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

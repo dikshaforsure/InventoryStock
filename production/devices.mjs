@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import express from 'express';
-import { transaction } from './config.mjs';
-import { coordinatorOf, escape, slug } from './invites.mjs';
+import { coordinatorWrite, coordinatorOf, escape, slug } from './invites.mjs';
 
 // A one-time code, valid for 15 minutes, that qualifies the device redeeming it for offline work.
 // Re-issuing a code for a label replaces that device: the earlier one becomes online-only.
@@ -59,13 +58,13 @@ export function registerDevicePage(app, { pool, origin, liveSession, page }) {
     const label = req.body?.label?.trim();
     try {
       if (req.body?.action === 'issue') {
-        const code = await transaction(pool, db => issueDeviceCode(db, principal.tenantId, label));
+        const code = await coordinatorWrite(pool, principal, db => issueDeviceCode(db, principal.tenantId, label));
         const link = new URL(`/device/enroll?code=${code}`, origin).href;
         return render(res, principal, 200, `<p role="status">Open this link on <b>${escape(label)}</b> within 15 minutes,
           signed in to InventoryStocks:<br><a href="${escape(link)}">${escape(link)}</a></p>`);
       }
       if (req.body?.action === 'revoke') {
-        await transaction(pool, db => revokeDevice(db, principal.tenantId, label));
+        await coordinatorWrite(pool, principal, db => revokeDevice(db, principal.tenantId, label));
         return render(res, principal, 200, `<p role="status">${escape(label)} is now online-only.</p>`);
       }
       return render(res, principal, 400, '<p role="status">Unknown action.</p>');

@@ -63,6 +63,9 @@ main[role=alert] { padding: 1.25rem; border-radius: var(--radius); background: v
 main[role=alert] ~ p { width: min(100% - 2rem, 52rem); margin: -0.5rem auto 0; }
 [role=status] { color: #2F6B3F; }
 [role=status]:empty { display: none; }
+/* Keep the named editor live regions available to assistive technology before their first update. */
+[role=status][aria-label="Device save"]:empty,
+[role=status][aria-label="Device sync"]:empty { display: block; margin: 0; }
 [role=alert] { color: #8A1F17; }
 p[role=alert] { padding: 0.65rem 0.9rem; background: var(--red-soft); border-left: 4px solid var(--red); border-radius: 4px; }
 p[role=note] { padding: 0.65rem 0.9rem; background: #FBEBCF; border-left: 4px solid var(--amber); border-radius: 4px; color: #6B4A12; }
@@ -222,14 +225,29 @@ td.actions a.button-link:hover { background: var(--brand-soft); }
 .toast-close:hover { color: var(--text); background: #F3EDE2; }
 @keyframes toast-in { from { transform: translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
 
-/* Plain-language helpers (December 6, 2026): a lead sentence under each page title, the "How it works" guide,
-   numbered section headings and the Back button. */
+/* Plain-language helpers (December 8, 2026): a lead sentence and a hover/focus/tap "Know more" workflow guide. */
 .lead { margin: -0.4rem 0 1rem; color: #5E564C; font-size: 1rem; max-width: 46rem; }
-.guide { border-left: 4px solid var(--gold); }
-.guide summary { cursor: pointer; font-weight: 700; color: var(--ink); list-style: none; }
-.guide summary::-webkit-details-marker { display: none; }
-.guide summary::before { content: '▸'; display: inline-block; margin-right: 0.5rem; color: var(--gold); transition: transform 0.15s; }
-.guide[open] summary::before { transform: rotate(90deg); }
+.guide-help { position: relative; z-index: 5; display: flex; justify-content: flex-end; margin: 0.2rem 0 1rem; }
+.guide-help > summary { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.22rem 0.75rem 0.22rem 0.28rem;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--brand-dark); cursor: pointer;
+  font-size: 0.84rem; font-weight: 700; list-style: none; box-shadow: 0 1px 3px rgb(42 38 33 / 0.10); }
+.guide-help > summary::-webkit-details-marker { display: none; }
+.guide-help > summary::marker { content: ''; }
+.guide-info-icon { display: inline-grid; flex: none; place-items: center; width: 1.55rem; height: 1.55rem; border: 1px solid var(--brand);
+  border-radius: 50%; background: var(--brand-soft); color: var(--brand-dark); font-family: Georgia, serif; font-size: 1rem;
+  font-style: italic; font-weight: 800; line-height: 1; }
+.guide-help > summary:hover, .guide-help[open] > summary { border-color: var(--brand); background: var(--brand-soft); }
+.guide-help > summary:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+.guide-popover { display: none; position: absolute; top: calc(100% + 0.55rem); right: 0; z-index: 50; width: min(34rem, calc(100vw - 2.4rem));
+  max-height: min(72vh, 38rem); overflow: auto; padding: 1.05rem 1.2rem; border: 1px solid var(--line); border-top: 3px solid var(--gold);
+  border-radius: 12px; background: var(--card); box-shadow: 0 12px 32px rgb(42 38 33 / 0.20); text-align: left; }
+.guide-help:hover .guide-popover, .guide-help:focus-within .guide-popover, .guide-help[open] .guide-popover { display: block; }
+.guide-popover h2 { margin: 0; color: var(--ink); }
+.guide-intro { margin: 0.35rem 0 0.8rem; color: var(--muted); font-size: 0.9rem; }
+.guide-popover .steps { margin: 0.7rem 0 1rem; }
+.guide-note { margin-top: 0.9rem; padding: 0.8rem 0.9rem; border-left: 3px solid var(--gold); border-radius: 6px; background: #FBF7EF; }
+.guide-note > b { color: var(--ink); }
+.guide-note p { margin: 0.35rem 0 0; font-size: 0.86rem; line-height: 1.5; }
 .steps { margin: 0.8rem 0 0.2rem; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 0.55rem; }
 .steps li { counter-increment: step; position: relative; padding-left: 2.2rem; line-height: 1.5; }
 .steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 1.55rem; height: 1.55rem; display: grid; place-items: center;

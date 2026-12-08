@@ -5,7 +5,7 @@ import { database, transaction } from './config.mjs';
 const shared = new URL('../db/', import.meta.url);
 const names = (await readdir(shared)).filter(name => /^\d{3}-.*\.sql$/.test(name)).sort();
 const files = [...names.map(name => new URL(name, shared)),
-  ...['012-production-accounts.sql', '013-production-devices.sql', '014-production-invites.sql', '015-production-workspace.sql', '016-production-roles.sql', '017-production-editor.sql'].map(name => new URL(`./${name}`, import.meta.url))];
+  ...['012-production-accounts.sql', '013-production-devices.sql', '014-production-invites.sql', '015-production-workspace.sql', '016-production-roles.sql', '017-production-editor.sql', '018-independent-inventories.sql', '019-production-account-retirements.sql', '020-tenant-display-names.sql', '021-tenant-deletion.sql'].map(name => new URL(`./${name}`, import.meta.url))];
 const migrations = await Promise.all(files.map(async (file, index) => {
   const name = file.pathname.split('/').at(-1);
   if (Number(name.slice(0, 3)) !== index + 1) throw new Error('Migration sequence is incomplete or overlapping');
@@ -47,7 +47,14 @@ try {
   });
   console.log(`Applied ${applied} migrations`);
 } catch (error) {
-  console.error(error.code ? `Migration failed (${error.code})` : error.message);
+  console.error('Migration failed');
+  if (error.code) console.error(`PostgreSQL code: ${error.code}`);
+  if (error.message) console.error(`Detail: ${error.message}`);
+  if (error.where) console.error(`Context: ${error.where}`);
+  if (error.position) console.error(`Position: ${error.position}`);
+  if (error.file) console.error(`File: ${error.file}`);
+  if (error.line) console.error(`Line: ${error.line}`);
+  if (error.routine) console.error(`Routine: ${error.routine}`);
   process.exitCode = 1;
 } finally {
   await pool.end();

@@ -40,7 +40,7 @@ export function sessions(secret, now = Date.now) {
       if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) return null;
       let fields;
       try { fields = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); } catch { return null; }
-      if (!Array.isArray(fields) || fields.length !== 4) return null;
+      if (!Array.isArray(fields) || (fields.length !== 4 && fields.length !== 5)) return null;
       const [tenantId, userId, authenticatedAt, sessionId] = fields;
       const at = now();
       if (!slug.test(tenantId) || !slug.test(userId) || !uuid.test(sessionId) || !Number.isSafeInteger(authenticatedAt) ||

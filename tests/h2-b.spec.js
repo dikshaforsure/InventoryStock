@@ -228,7 +228,7 @@ test('H2-B · an unsupported active record prompts for a compatible update and i
   const before = await storedBytes(probe, [[key, incompatible]]);
   await page.goto('/');
   await expect(page.getByRole('alert')).toHaveText(
-    'Update SpectoV to a compatible version to open this draft. It is still saved on this device.');
+    'Update InventoryStocks to a compatible version to open this draft. It is still saved on this device.');
   await expect(page.getByRole('button', { name: 'Save draft on this device' })).toHaveCount(0);
   expect(await storedBytes(probe)).toEqual(before);
 });

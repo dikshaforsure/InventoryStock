@@ -367,3 +367,14 @@ The owner reported that edits made offline (loose units, a variance reason) vani
 1. **Mark.** Input typed while offline is marked on that device (the count line; for the other screens, their saved work) until it is synced.
 2. **Reclaim.** Reconnected, a tab with marked work that is still unsynced takes the screen back instead of becoming view-only. Its work then syncs as usual, and the other device becomes view-only and follows it. The mark clears once the work is synced, or once a recording has overtaken it.
 3. **Unchanged.** Online editing, Take ownership, view-only follow, the draft and recording rules, and the conflict choice on the other screens all stay as they were. The newest synced work wins, as before.
+
+
+## Production pilot: permanent removal of a member (December 8, 2026)
+
+The owner explicitly authorized implementation and push of Feature 1 on `prod-pilot`: a Coordinator may permanently remove a joined or disabled member from that tenant.
+
+1. The action is available only to an enabled Coordinator in the same tenant. It refuses self-removal and refuses removal of the last enabled Coordinator. Coordinator administration writes are serialized per tenant.
+2. Removal is serialized with verified OIDC account lookup and with the member's in-flight requests. It advances the server-side revocation watermark, ends active sessions, writes an immutable retired-user-ID record, anonymizes invitation-email history, and deletes the `production_account` membership mapping.
+3. A retired user ID cannot be used again by application or direct database insert/update paths. The same Google email may be invited again with a new user ID; historical invite rows no longer retain that email.
+4. Scope and retention: this is an explicit membership/access operation, not a general retention job. It retains private workspace and editor rows, session and revocation history, assignment/delegation provenance, stocktake records, conflict records, approved reports and audit history. No deletion job or bulk historical purge is introduced. The retired ID prevents retained per-user data or grants from being inherited by a replacement member.
+5. This authorization is limited to `prod-pilot`. It does not authorize a `main` promotion or a separate release/deployment action.

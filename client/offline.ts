@@ -4,20 +4,33 @@ import type { Grant } from './lease';
 // last reached the server, also across reloads and page changes. The last server answer of each screen is kept on
 // this device; offline, the screen opens from it with the same lease, whose remaining time keeps counting down by
 // this device's clock. A clock set back, a lease that ran out, sign-out or another account ends it.
-const prefix = 'spectov-offline:';
+const prefix = 'spectov-offline-v2:';
+export const readBrowserContext = () => document.cookie.match(/(?:^|;\s*)__Host-spectov-context=([a-f0-9]{64})(?:;|$)/)?.[1];
+export const browserContext = typeof document === 'undefined' ? undefined : readBrowserContext();
+const lockedKey = 'spectov-offline-locked:' + browserContext;
+const current = () => browserContext && browserContext === readBrowserContext() && !localStorage.getItem(lockedKey);
+const keyFor = (path: string) => prefix + browserContext + ':' + path;
 type Kept<T> = { at: number; body: T };
 import { hostedDevice as hosted } from './hosted';
 
 export function remember(path: string, body: unknown) {
-  if (!hosted()) return;
-  try { localStorage.setItem(prefix + path, JSON.stringify({ at: Date.now(), body })); } catch { /* storage full */ }
+  if (!hosted() || !current()) return;
+  try { localStorage.setItem(keyFor(path), JSON.stringify({ at: Date.now(), body })); } catch { /* storage full */ }
 }
 export function recall<T>(path: string): Kept<T> | null {
-  if (!hosted()) return null;
-  try { return JSON.parse(localStorage.getItem(prefix + path) ?? 'null'); } catch { return null; }
+  if (!hosted() || !current()) return null;
+  try {
+    const entry = JSON.parse(localStorage.getItem(keyFor(path)) ?? 'null');
+    const age = Date.now() - entry?.at;
+    return age >= 0 && age < 86400000 ? entry : null;
+  } catch { return null; }
 }
 export function forgetAll() {
-  try { for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key); } catch { /* ignore */ }
+  try {
+    if (!browserContext) return;
+    localStorage.setItem(lockedKey, '1');
+    for (const key of Object.keys(localStorage)) if (key.startsWith(prefix + browserContext + ':')) localStorage.removeItem(key);
+  } catch { /* storage unavailable */ }
 }
 
 // The kept lease, moved on by the time that passed on this device since the server issued it.

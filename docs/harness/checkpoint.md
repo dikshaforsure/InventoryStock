@@ -164,3 +164,34 @@ H5-02 slice 3 committed at ce57649 (7-day return and rebase; disclosed product c
 H5-02 slice 4 committed at 7186b09 (migration suite and Q8 notice; disclosed product changes: VersionError shows the update message, storage-loss notice with Find drafts on request; full 141 passed; db 14/14; invariants 14/14; 7 mutations detected; one failed full run and one stalled mutation batch recorded). Next: slice 5 on the owner's word.
 
 H5-02 slice 5 committed at 1176222 (offline sign-out Q6, R-1 fix incl. `ended`, R-2 test, R-4 wording, Q7 discard with identity proof, N-8 counts; disclosed: /api/session/grant returns scope and lease; one slice 3 assertion changed for the Q7 button; full 146 passed; unit 33; invariants 14/14; 10 mutations caught). Next: combine into main and push (owner instruction), then slice 6 on the owner's word.
+
+### Hosted branch handoff · 2026-12-08
+
+Self-service registration targets `prod-pilot`. Keep `COORDINATOR_REGISTRATION` off until the
+compatible release is ready and the Google audience is configured. The owner will exercise the
+live workflow before any separate main-branch promotion. Deployment and flag instructions are
+in [the production guide](../../production/README.md#open-registration).
+
+
+### Permanent member removal · 2026-12-08
+
+Feature 1 was implemented and pushed to `prod-pilot` by Diksha Anand at
+`94c494a21657eadd9ae90e6b0f27be92123b81a8`. People and roles now provides
+confirmation-gated permanent removal for joined and disabled members. The operation revokes
+sessions, anonymizes the removed member's invitation email, removes the live account mapping,
+and retires that user ID against reuse. It refuses self-removal and removal of the last enabled
+Coordinator. Private workspace/editor state and stocktake, delegation, report, session and audit
+history remain in place.
+
+Verification completed locally: the focused account-removal unit checks passed 9/9; Node syntax
+checks passed for the helper, unit test and Playwright browser spec. The Playwright/PostgreSQL
+integration scenario and migration 019 have been added but not executed here because this runtime
+has no PostgreSQL service/client or the application's installed dependencies. Run migration 019,
+the production test suite and the new browser spec on the staging test environment before treating
+the feature as fully qualified. No CI workflow ran for this commit. `main` remains unchanged at
+`876b393194859e1df1eb53c05e8dfed03bd57d41`; no main-branch promotion is included.
+
+
+Follow-up test-fixture correction pushed at `4460e4af220574464869dbb36fe95106e518ebab`:
+the Playwright spec refreshes the Coordinator's People page after members are provisioned by the
+test harness, before it locates and acts on their rows. Removal implementation unchanged.

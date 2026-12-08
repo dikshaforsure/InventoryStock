@@ -58,13 +58,13 @@ test('a judge\'s journey: offline counting, reload, automatic sync and send, the
   }
   const coord = (await staging.signIn(`sub-${coordinator}`)).session;
   const countId = randomUUID();
-  const itemId = `${countId}/bins-${run}`;
   const command = async (path, body) => {
     const { grant } = (await staging.api(coord, `/api/counts/${countId}/grant`)).json();
     const res = await staging.api(coord, path, { method: 'POST', body: { ...body, grant, operationId: `${grant.signature}.${randomUUID()}` } });
     expect(res.status, res.body).toBe(200);
   };
   await command('/api/counts', { countId, name: `Pilot ${run}`, items: [`bins-${run}`] });
+  const itemId = (await staging.api(coord, `/api/counts/${countId}`)).json().lines[0].itemId;
   await command(`/api/counts/${countId}/assignments`, { assignments: [{ itemId, userId: counter }] });
   expect((await staging.admin('role', 'pilot', resolver, 'resolver', countId, coordinator)).code).toBe(0);
 

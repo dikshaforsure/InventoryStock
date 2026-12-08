@@ -322,12 +322,24 @@ export function CountsApp() {
 const sections: [string, string, string][] = [['dashboard', '#/counts', 'Dashboard'], ['setup', '#/setup', 'Set up a count'],
   ['reports', '#/reports', 'Reports'], ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
 const groupTitle: Record<number, string> = { 0: 'Work', 3: 'Manage' };
-// Hosted: a short "How it works" card on each role's Overview, so a new person sees the whole workflow at once.
+// Hosted: a compact, accessible "Know more" help popover on every role's Overview.
 const Guide = ({ title, steps }: { title: string; steps: ReactNode[] }) => hostedDevice()
-  ? <details className="card guide" open={!localStorage.getItem('spectov-guide-closed:' + title)}
-      onToggle={event => { if ((event.target as HTMLDetailsElement).open) localStorage.removeItem('spectov-guide-closed:' + title);
-        else localStorage.setItem('spectov-guide-closed:' + title, '1'); }}>
-      <summary>{title}</summary><ol className="steps">{steps.map((step, index) => <li key={index}>{step}</li>)}</ol></details>
+  ? <details className="guide-help">
+      <summary aria-label="Know more">
+        <span className="guide-info-icon" aria-hidden="true">i</span><span>Know more</span>
+      </summary>
+      <div className="guide-popover" role="region" aria-label={title}>
+        <h2>{title}</h2>
+        <p className="guide-intro">The stocktake journey, from setup to the final report:</p>
+        <ol className="steps">{steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
+        <div className="guide-note">
+          <b>Important to know</b>
+          <p><b>Drafts vs. records:</b> Typing is saved as a draft. Only <b>Record Count</b> creates an official count observation.</p>
+          <p><b>Save and resume:</b> Work is saved on this device and syncs to your account when connected. Sign in with the same Google account on another device to continue.</p>
+          <p><b>Working offline:</b> Counting can continue for up to 24 hours under a valid offline lease; queued Record Count actions send when you reconnect. Catalog/setup, assignments, conflict decisions, and review/approval need an internet connection. After the lease expires or access changes, sign in again before protected work resumes.</p>
+        </div>
+      </div>
+    </details>
   : null;
 const percent = (part: number, whole: number) => whole ? Math.round(100 * part / whole) : 0;
 const Progress = ({ done, total }: { done: number; total: number }) => <span className="progress">
@@ -347,14 +359,16 @@ function Dashboard({ home }: { home: Home }) {
   ];
   const tile = (label: string, value: number | string, tone: string) => <div className={'tile ' + tone}><span>{label}</span><b>{value}</b></div>;
   return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">{hostedDevice() ? 'Overview' : 'Dashboard'}</h1>
-    {hostedDevice() && <p className="lead">Everything happening across your stock counts, and what needs you next.</p>}
+    {hostedDevice() && <p className="lead">Everything happening across your stock counts, and what needs you next. <a href="/?conflicts">Review delegated conflicts</a></p>}
     <Guide title="How a stock count works" steps={[
-      <><b>Add your items</b> under <a href="/admin/catalog">Catalog</a>: name, shelf, pack size and the quantity you expect.</>,
-      <><b>Invite your team</b> under <a href="/admin/invites">People</a> and give each person a role.</>,
-      <><b>Create a count</b> under <a href="#/setup">Counts</a> and pick the items to count.</>,
-      <><b>Assign the work</b>: choose who counts each line, who reviews the count and who settles disagreements.</>,
-      <><b>Counters record</b> what they find; a <b>Reviewer</b> approves the count or sends it back.</>,
-      <><b>Download the final report</b> under <a href="#/reports">Reports</a> once it is approved.</>]} />
+      <><b>Build the Catalog</b> under <a href="/admin/catalog">Catalog</a>: add each item's name, shelf, pack size and expected quantity.</>,
+      <><b>Invite your team</b> under <a href="/admin/invites">People</a>. Give teammates the Counter, Reviewer or Conflict resolver role.</>,
+      <><b>Create a count</b> under <a href="#/setup">Counts</a> and select the catalog items. Their names, shelves, pack sizes and expected quantities become that count's fixed baseline.</>,
+      <><b>Assign the work</b>: give each line to a Counter, then choose the Reviewer and Conflict resolver for that count.</>,
+      <><b>Record the shelf quantities</b>: Counters use the pack-size calculator, add a reason when the actual quantity differs, and press <b>Record Count</b>.</>,
+      <><b>Settle disagreements</b>: if two observations differ, the delegated Conflict resolver compares them and chooses one. Both original observations remain in the history.</>,
+      <><b>Submit and review</b>: once every line is recorded and conflicts are settled, a Counter submits. The Reviewer approves it or returns it with a reason for correction.</>,
+      <><b>Finish with the report</b>: approval closes the count and creates its final report. Download the CSV from <a href="#/reports">Reports</a>.</>]} />
     <div className="tiles">{tile('Open counts', by('open').length + by('returned').length, 'open')}
       {tile('Waiting for review', by('submitted').length, 'submitted')}{tile('Approved', by('approved').length, 'approved')}
       {tile('Lines counted', `${percent(counted, lines)}%`, 'lines')}</div>
@@ -370,7 +384,7 @@ function Dashboard({ home }: { home: Home }) {
         <td><Badge status={count.status} /></td><td><Progress done={count.counted} total={count.lines} /></td>
         <td className="actions"><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>{hostedDevice() ? 'Manage' : 'Assign people'}</a>
           {count.status === 'approved' && <a className="button-link" href={'#/counts/' + encodeURIComponent(count.countId) + '/report'}>Report</a>}</td></tr>)}</tbody></table>
-      : <p>No counts yet. Start with <b>Counts</b> in the header.</p>}</div>
+      : <p>No counts yet. {hostedDevice() ? <>Add items in <a href="/admin/catalog">Catalog</a>, invite your team in <a href="/admin/invites">People</a>, then <a href="#/setup">set up a count</a>.</> : <>Start with <b>Counts</b> in the header.</>}</p>}</div>
   </section>;
 }
 
@@ -394,10 +408,12 @@ function CounterHome({ home }: { home: Home }) {
   return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Overview</h1>
     <p className="lead">The lines you have been asked to count, and where each count stands.</p>
     <Guide title="How counting works" steps={[
-      <><b>Open a count</b> below and pick a line.</>,
-      <><b>Enter what you find</b> on the shelf. It saves as you type, also offline, and appears on your other devices.</>,
-      <><b>Record it.</b> If it differs from the expected quantity, add a short reason first.</>,
-      <><b>Submit the count</b> when every line is recorded. A Reviewer then approves it or sends it back with a note.</>]} />
+      <><b>Open a count assigned to you</b> and choose one of your lines. Your Coordinator controls which counts and lines appear here.</>,
+      <><b>Count what is on the shelf</b> using cartons and loose units. The calculator uses the item's pack size to work out the total.</>,
+      <><b>Explain a difference</b>: when your quantity does not match the expected quantity, enter a short reason before recording.</>,
+      <><b>Press Record Count</b> to create the official observation. Your draft saves while you type, but a draft alone is not an official count.</>,
+      <><b>Finish and submit</b> after all required lines are recorded and any disagreements are settled. If two counters disagree, the Conflict resolver chooses between the preserved observations.</>,
+      <><b>Respond to review</b>: the Reviewer approves the count or returns it with a note. If it is returned, correct the requested work and submit the new revision.</>]} />
     <div className="tiles"><Tile label="Lines assigned to you" value={lines} tone="lines" /><Tile label="Counts to do" value={open.length} tone="open" />
       <Tile label="Sent back" value={returned.length} tone="submitted" /><Tile label="Submitted" value={done.length} tone="approved" /></div>
     <SyncedDrafts />
@@ -418,9 +434,10 @@ function ReviewerHome({ home }: { home: Home }) {
   return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Overview</h1>
     <p className="lead">Counts waiting for your approval, and the ones you have already approved.</p>
     <Guide title="How reviewing works" steps={[
-      <><b>Open a submitted count</b> from the list below.</>,
-      <><b>Check the differences</b>: set <b>Show</b> to <i>Differences only</i> to see the lines that do not match, with each counter's reason.</>,
-      <><b>Approve</b> the count to create its final report, or <b>send it back</b> with a short note saying what to fix.</>]} />
+      <><b>Open a count waiting for your review</b>. It appears here after a Counter submits it.</>,
+      <><b>Check the frozen baseline and observations</b>. Use <b>Show → Differences only</b> to focus on mismatches, and read the Counter's reason for each difference.</>,
+      <><b>Approve the revision</b> when it is correct. Approval closes the count and creates an immutable final report.</>,
+      <><b>Return it for correction</b> when something needs fixing. Add a clear reason; the Counter can correct the work and submit a new revision for review.</>]} />
     <div className="tiles"><Tile label="Waiting for review" value={queue.length} tone="submitted" /><Tile label="Still being counted" value={waiting.length} tone="open" />
       <Tile label="Approved" value={history.length} tone="approved" /></div>
     <div className="card"><h2>Waiting for your review</h2><CountList counts={queue} action="Review" empty="Nothing is waiting for your review."
@@ -455,9 +472,10 @@ function ResolverHome({ home }: { home: Home }) {
   return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">Overview</h1>
     <p className="lead">Lines where two counters disagree, waiting for you to settle them.</p>
     <Guide title="How settling a disagreement works" steps={[
-      <><b>A disagreement opens</b> when two counters record different quantities for the same line.</>,
-      <><b>Open it</b> from the list below and compare what each counter recorded.</>,
-      <><b>Choose the right quantity.</b> The count can be submitted once every disagreement is settled.</>]} />
+      <><b>Open a disagreement</b> assigned to you. It appears when two Counters record different quantities for the same item and shelf.</>,
+      <><b>Compare both observations</b>, including the quantities, reasons and who recorded them.</>,
+      <><b>Choose the correct observation</b> against the current conflict. This is an explicit decision; neither original observation is silently overwritten.</>,
+      <><b>Unblock the count</b>: the Counter can submit only after every disagreement in that count has been settled.</>]} />
     <div className="tiles"><Tile label="Open conflicts" value={conflicts?.length ?? '…'} tone="submitted" />
       <Tile label="Counts you resolve for" value={counts} tone="open" /></div>
     <div className="card"><h2>Disagreements to settle</h2>{!conflicts ? <p role="status">Loading conflicts…</p> : groups.size ? [...groups].map(([name, list]) =>
@@ -466,7 +484,7 @@ function ResolverHome({ home }: { home: Home }) {
       : unnamed ? <p>No open count has you as its conflict resolver yet. Your Coordinator chooses the conflict resolver for each
         count under <b>Assign people</b>; its conflicts appear here once you are chosen.</p>
       : <p className="muted">No open conflicts. You will see them here when counters disagree.</p>}
-      {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/">Settle disagreements</a></p>}</div>
+      {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/?conflicts">Settle disagreements</a></p>}</div>
   </section>;
 }
 
@@ -673,7 +691,7 @@ function Delegations({ countId, scope, busy, reloadKey, change, people: pick = f
       <label>Role<select value={role} onChange={event => setRole(event.target.value as Role)}>
         <option value="reviewer">Reviewer</option><option value="resolver">Conflict resolver</option></select></label>
       <label>{hosted ? 'Person (user ID)' : 'Person'}<input value={person} list={pick ? 'people-delegate' : undefined} onChange={event => setPerson(event.target.value.trim())} /></label>
-      {pick && <PeopleList id="people-delegate" people={withRole(people, role)} />}
+      {pick && <PeopleList id="people-delegate" people={people.filter(person => person.role === role || person.role === 'coordinator' || !person.role)} />}
       <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'delegate:' + countId); change(role, person, true); }}>{hosted ? 'Add' : 'Delegate'}</button></fieldset>}
     {hosted ? <details className="history"><summary>Change history</summary>{historyTable()}</details>
       : <table><caption>Delegation history</caption>{historyBody()}</table>}

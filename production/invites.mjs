@@ -1,6 +1,8 @@
 import express from 'express';
+import { live } from '../dist/server/sessions.js';
 import { transaction } from './config.mjs';
 import { peopleDirectory } from './people.mjs';
+import { disableProductionAccount as disableAccount, lockCoordinatorAdministration, removeAccount } from './account-removal.mjs';
 
 export const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const normalEmail = value => typeof value === 'string' && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(value.trim())
@@ -19,6 +21,7 @@ export async function createInvite(db, { tenantId, email, userId, coordinator, r
   if (!roles.includes(role)) throw new Error('Choose a role');
   coordinator = role === 'coordinator';
   const taken = await db.query(`SELECT 1 FROM production_account WHERE tenant_id=$1 AND user_id=$2
+    UNION ALL SELECT 1 FROM production_account_retirement WHERE tenant_id=$1 AND user_id=$2
     UNION ALL SELECT 1 FROM production_invite WHERE tenant_id=$1 AND user_id=$2 AND withdrawn_at IS NULL AND email<>$3`,
   [tenantId, userId, address]);
   if (taken.rowCount) throw new Error('That user ID is already in use');
@@ -44,18 +47,7 @@ export async function setRole(db, tenantId, userId, role) {
     ON CONFLICT (tenant_id,actor) DO UPDATE SET enabled=EXCLUDED.enabled`, [tenantId, userId, role === 'coordinator']);
 }
 
-// Disabling ends every live session of the account at once (revocation watermark) and blocks sign-in.
-export async function disableAccount(db, tenantId, userId, endedBy = 'production-admin') {
-  const result = await db.query('UPDATE production_account SET enabled=false WHERE tenant_id=$1 AND user_id=$2', [tenantId, userId]);
-  if (!result.rowCount) throw new Error('No such account in this tenant');
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(['session-user', tenantId, userId])]);
-  const now = Date.now();
-  await db.query(`INSERT INTO session_revocation (tenant_id, user_id, revoked_through) VALUES ($1,$2,$3)
-    ON CONFLICT (tenant_id, user_id) DO UPDATE SET revoked_through=GREATEST(session_revocation.revoked_through, EXCLUDED.revoked_through)`,
-  [tenantId, userId, now]);
-  await db.query(`UPDATE auth_session SET ended_at=$3, end_reason='revoked', ended_by=$4
-    WHERE tenant_id=$1 AND user_id=$2 AND ended_at IS NULL AND authenticated_at <= $3`, [tenantId, userId, now, endedBy]);
-}
+
 
 // Re-enabling allows sign-in again; sessions ended by the disable stay ended.
 export async function enableAccount(db, tenantId, userId) {
@@ -72,25 +64,6 @@ export async function withdrawInvite(db, tenantId, email) {
 }
 
 // Sign-in hook: the provider verified this email; claim its open invite and create the account, once.
-export function inviteClaimer(pool) {
-  return ({ issuer, subject, email }) => transaction(pool, async db => {
-    const address = normalEmail(email);
-    if (!address) return null;
-    const { rows: [invite] } = await db.query(`UPDATE production_invite SET claimed_at=now()
-      WHERE email=$1 AND claimed_at IS NULL AND withdrawn_at IS NULL
-      RETURNING tenant_id AS "tenantId", user_id AS "userId", coordinator, role`, [address]);
-    if (!invite) return null;
-    const created = await db.query(`INSERT INTO production_account (tenant_id,user_id,issuer,subject,role)
-      VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [invite.tenantId, invite.userId, issuer, subject, invite.role]);
-    if (created.rowCount !== 1) throw new Error('Account conflict');
-    if (invite.coordinator) {
-      await db.query('INSERT INTO count_coordinator (tenant_id,actor) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-        [invite.tenantId, invite.userId]);
-    }
-    return { tenantId: invite.tenantId, userId: invite.userId };
-  });
-}
-
 // /admin/invites: a plain page for Coordinators to invite people and see who has joined.
 // The signed-in principal when it is an enabled Coordinator of its tenant, otherwise null.
 export function coordinatorOf(pool, liveSession) {
@@ -103,13 +76,33 @@ export function coordinatorOf(pool, liveSession) {
   };
 }
 
+export function coordinatorWrite(pool, principal, work) {
+  return transaction(pool, async db => {
+    await lockCoordinatorAdministration(db, principal.tenantId);
+    const grant = await db.query(`SELECT 1 FROM count_coordinator
+      WHERE tenant_id=$1 AND actor=$2 AND enabled FOR SHARE`, [principal.tenantId, principal.userId]);
+    if (!grant.rowCount || !await live(db, principal)) throw new Error('Sign in again to continue');
+    return work(db);
+  });
+}
+
 export function registerInvitePage(app, { pool, origin, liveSession, page }) {
   const coordinator = coordinatorOf(pool, liveSession);
-  const button = (action, field, value, label, tone = '') => `<form method="post" style="display:inline"><input type="hidden"
-    name="action" value="${action}"><input type="hidden" name="${field}" value="${escape(value)}"><button type="submit"${tone ? ` class="${tone}"` : ''}>${label}</button></form>`;
-  const action = (r, principal) => !r.joined ? button('withdraw', 'email', r.email, 'Withdraw invite')
-    : r.user_id === principal.userId ? '' : r.enabled ? button('disable', 'userId', r.user_id, 'Disable', 'danger')
-    : button('enable', 'userId', r.user_id, 'Re-enable');
+  const button = (action, field, value, label, tone = '', permanent = false) => {
+    const confirmation = permanent
+      ? " onclick=\"return window.confirm('Permanently remove " + escape(value) + "? This ends all sessions. Existing saved private work and stocktake history will be retained. Reinvite with a new user ID.')\""
+      : '';
+    return '<form method="post" style="display:inline"><input type="hidden" name="action" value="' + action +
+      '"><input type="hidden" name="' + field + '" value="' + escape(value) + '"><button type="submit"' +
+      (tone ? ' class="' + tone + '"' : '') + confirmation + '>' + label + '</button></form>';
+  };
+  const action = (r, principal) => {
+    if (!r.joined) return button('withdraw', 'email', r.email, 'Withdraw invite');
+    if (r.user_id === principal.userId) return '';
+    const access = r.enabled ? button('disable', 'userId', r.user_id, 'Disable', 'danger')
+      : button('enable', 'userId', r.user_id, 'Re-enable');
+    return access + ' ' + button('remove', 'userId', r.user_id, 'Remove permanently', 'danger', true);
+  };
   async function render(res, principal, status = 200, notice = '') {
     const { people, counts } = await peopleDirectory(pool, principal.tenantId);
     const statusWord = { joined: 'Joined', invited: 'Invited', disabled: 'Disabled' };
@@ -139,6 +132,7 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
     const has = role => active.filter(person => person.role === role);
     const roleOptions = selected => roles.map(role => `<option value="${role}"${role === selected ? ' selected' : ''}>${roleLabel[role]}</option>`).join('');
     page(res, status, `<h1>People and roles</h1>
+      <p class="muted">Disable temporarily blocks sign-in. Remove permanently deletes the membership and anonymizes its invitation email. Saved private work and stocktake history are retained. Reinvite the same email with a new user ID.</p>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
       <section class="card"><h2>Invite a person</h2>
       <p class="muted">Enter the email of their Google account and choose their role. They join the first time they sign in with it.
@@ -154,7 +148,7 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
       ${group('Reviewers', 'Approve a submitted count or return it with a reason.', has('reviewer'), 'reviewer')}
       ${group('Conflict resolvers', 'Choose the right quantity when two counters disagree.', has('resolver'), 'resolver')}
       ${group('Invited, not joined yet', 'They have not signed in yet. You can withdraw the invite.', people.filter(person => person.state === 'invited'))}
-      ${group('Disabled', 'They cannot sign in. Re-enable to let them back.', people.filter(person => person.state === 'disabled'))}`, 'people');
+      ${group('Disabled', 'They cannot sign in. Re-enable to let them back, or remove their membership permanently.', people.filter(person => person.state === 'disabled'))}`, 'people');
   }
   app.get('/admin/invites', async (req, res) => {
     const principal = await coordinator(req).catch(() => null);
@@ -168,25 +162,33 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
     const { action: kind = 'invite', email, userId } = req.body ?? {};
     try {
       if (kind === 'invite') {
-        await transaction(pool, db => createInvite(db, { tenantId: principal.tenantId, email,
+        await coordinatorWrite(pool, principal, db => createInvite(db, { tenantId: principal.tenantId, email,
           userId: userId?.trim(), role: roles.includes(req.body?.role) ? req.body.role : 'counter', invitedBy: principal.userId }));
         return await render(res, principal, 200, `Invited ${email.trim()}.`);
       }
       if (kind === 'role' && typeof userId === 'string') {
         if (userId === principal.userId) throw new Error('You cannot change your own role');
-        await transaction(pool, db => setRole(db, principal.tenantId, userId, req.body?.role));
+        await coordinatorWrite(pool, principal, db => setRole(db, principal.tenantId, userId, req.body?.role));
         return await render(res, principal, 200, `${userId} is now ${roleLabel[req.body.role]}. It applies at their next step.`);
       }
       if (kind === 'withdraw') {
-        await transaction(pool, db => withdrawInvite(db, principal.tenantId, email));
+        await coordinatorWrite(pool, principal, db => withdrawInvite(db, principal.tenantId, email));
         return await render(res, principal, 200, `Withdrew the invite for ${email}.`);
       }
       if ((kind === 'disable' || kind === 'enable') && typeof userId === 'string') {
         if (userId === principal.userId) throw new Error('You cannot disable your own account');
-        await transaction(pool, db => kind === 'disable' ? disableAccount(db, principal.tenantId, userId, principal.userId)
+        await coordinatorWrite(pool, principal, db => kind === 'disable' ? disableAccount(db, principal.tenantId, userId, principal.userId)
           : enableAccount(db, principal.tenantId, userId));
         return await render(res, principal, 200, kind === 'disable' ? `${userId} is disabled and signed out everywhere.`
           : `${userId} can sign in again.`);
+      }
+      if (kind === 'remove' && typeof userId === 'string') {
+        if (userId === principal.userId) throw new Error('You cannot remove your own account');
+        const result = await coordinatorWrite(pool, principal, db => removeAccount(db, {
+          tenantId: principal.tenantId, userId, removedBy: principal.userId,
+        }));
+        return await render(res, principal, 200, userId + ' was permanently removed. ' + result.sessionsEnded +
+          ' session(s) ended; historical records and saved private work are retained. Reinvite them with a new user ID.');
       }
       await render(res, principal, 400, 'Unknown action.');
     } catch (error) {

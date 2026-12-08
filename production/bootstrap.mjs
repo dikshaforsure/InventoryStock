@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { database, httpsUrl, transaction } from './config.mjs';
 import { upsertCatalog } from './catalog.mjs';
 import { issueDeviceCode, revokeDevice } from './devices.mjs';
-import { createInvite, disableAccount } from './invites.mjs';
+import { createInvite } from './invites.mjs';
+import { disableProductionAccount as disableAccount } from './account-removal.mjs';
 
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
@@ -83,7 +84,7 @@ const pool = await database();
 try {
   const message = await transaction(pool, async db => {
     if (command === 'tenant') {
-      await db.query('INSERT INTO production_tenant VALUES ($1) ON CONFLICT DO NOTHING', [tenant]);
+      await db.query('INSERT INTO production_tenant (id) VALUES ($1) ON CONFLICT DO NOTHING', [tenant]);
       return;
     }
     const result = await db.query('SELECT 1 FROM production_tenant WHERE id=$1 FOR SHARE', [tenant]);

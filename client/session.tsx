@@ -1,4 +1,4 @@
-import { forgetAll } from './offline';
+import { browserContext, readBrowserContext, forgetAll } from './offline';
 import { useEffect, useState } from 'react';
 import { holdRecovery, lockWork } from './lease';
 import { hostedDevice, toWelcome } from './hosted';
@@ -55,13 +55,46 @@ function leave() {
 // (the first load) carry none.
 const send = window.fetch.bind(window);
 // The caller's input is passed on unchanged; only the headers of init are extended.
-window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-  if (expected === undefined) return send(input, init);
+const lockedContext = "Session changed";
+const contextChanged = () => hostedDevice() && browserContext !== readBrowserContext();
+function checkContext() {
+  if (!contextChanged()) return;
+  document.documentElement.hidden = true;
+  holdRecovery();
+  lockWork();
+  if (browserContext) location.replace('/welcome');
+  else location.reload(); // first authenticated response upgraded a legacy session
+}
+if (hostedDevice()) {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('spectov-offline:') || (browserContext && key.startsWith('spectov-offline-v2:') &&
+        !key.startsWith('spectov-offline-v2:' + browserContext + ':'))) localStorage.removeItem(key);
+  }
+  addEventListener('storage', checkContext);
+  addEventListener('pageshow', checkContext);
+  addEventListener('focus', checkContext);
+  setInterval(checkContext, 1000);
+  if (browserContext) localStorage.setItem('spectov-active-context', browserContext);
+}
+window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input), location.href);
   if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return send(input, init);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-  headers.set('x-spectov-scope', expected);
-  return send(input, { ...init, headers });
+  if (contextChanged()) { checkContext(); throw new Error(lockedContext); }
+  if (expected !== undefined) headers.set('x-spectov-scope', expected);
+  if (browserContext) headers.set('x-spectov-context', browserContext);
+  const response = await send(input, { ...init, headers });
+  if (contextChanged()) { checkContext(); throw new Error(lockedContext); }
+  if (response.status === 401 && browserContext) forgetAll();
+  if (response.status === 403) {
+    const body = await response.clone().json().catch(() => undefined);
+    if (body?.code === 'ACCOUNT_DISABLED') {
+      holdRecovery();
+      lockWork();
+      location.replace('/account-disabled');
+    }
+  }
+  return response;
 };
 
 // Returns false when the page must not continue: another scope than the one it adopted, or a sign-out of
