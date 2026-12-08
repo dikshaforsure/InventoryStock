@@ -318,7 +318,7 @@ CREATE OR REPLACE FUNCTION require_enabled_production_account_session() RETURNS 
 BEGIN
   PERFORM 1 FROM production_account
     WHERE tenant_id=NEW.tenant_id AND user_id=NEW.user_id AND enabled
-    FOR KEY SHARE;
+    FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'A session requires an enabled production account' USING ERRCODE = 'check_violation';
   END IF;

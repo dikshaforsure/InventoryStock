@@ -56,6 +56,19 @@ async function seedTargetInventory() {
   await createAccount(tenant,'counter-one','subject-counter');
   const coordinator = await sessionFor(tenant,'coordinator');
   const memberSession = await sessionFor(tenant,'counter-one');
+  await pool.query("UPDATE production_account SET enabled=false WHERE tenant_id=$1 AND user_id='counter-one'", [tenant]);
+  const disabledSession = {
+    tenantId: tenant, userId: 'counter-one', authenticatedAt: Date.now(),
+    sessionId: randomUUID()
+  };
+  await assert.rejects(
+    pool.query(
+      'INSERT INTO auth_session(session_key,tenant_id,user_id,authenticated_at,first_seen) VALUES ($1,$2,$3,$4,$5)',
+      [sessionKey(disabledSession),tenant,'counter-one',disabledSession.authenticatedAt,Date.now()]
+    ),
+    error => error.code === '23514'
+  );
+  await pool.query("UPDATE production_account SET enabled=true WHERE tenant_id=$1 AND user_id='counter-one'", [tenant]);
   await pool.query('INSERT INTO session_revocation(tenant_id,user_id,revoked_through) VALUES ($1,$2,$3)',
     [tenant,'counter-one',Date.now()]);
   await pool.query(
