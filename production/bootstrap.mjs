@@ -83,7 +83,7 @@ const pool = await database();
 try {
   const message = await transaction(pool, async db => {
     if (command === 'tenant') {
-      await db.query('INSERT INTO production_tenant VALUES ($1) ON CONFLICT DO NOTHING', [tenant]);
+      await db.query('INSERT INTO production_tenant (id) VALUES ($1) ON CONFLICT DO NOTHING', [tenant]);
       return;
     }
     const result = await db.query('SELECT 1 FROM production_tenant WHERE id=$1 FOR SHARE', [tenant]);
