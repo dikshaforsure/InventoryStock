@@ -6,6 +6,10 @@
 
 SpectoV helps equipment-room teams resume unfinished stocktake work on another device or after an interruption. Coordinators create and assign counts. Counters record observations and explain variances. Reviewers return or approve a specific revision. The MVP has My Counts and Setup, Count Sheet, Discrepancies, Review and Report, and Recovery and Devices. An approved report closes the stocktake. Inventory ledger updates, scanning, media uploads, and general-purpose continuity tooling are outside MVP scope.
 
+## Hosted release branches
+
+As of 8 December 2026, the project owner has configured Render to deploy the live InventoryStocks service from `main`. Coordinator registration is staged on `prod-pilot`. Releasing it to the live service requires the owner's explicit approval to promote the tested changes to `main`. After Render deploys that revision and migration 018 is ready, the operator can enable registration with `COORDINATOR_REGISTRATION=true`.
+
 ## Proposed architecture and guarantees
 
 Use React, TypeScript and Vite with one Express service and PostgreSQL. Managed OIDC and an HTTPS single-origin deployment are proposed defaults. IndexedDB keeps an account-and-tenant-scoped working set, private checkpoints, and outbox. A versioned service worker caches the application shell. Shared snapshots and per-count cursors come from a consistent database boundary. Commit accepted mutations, journal entries, and receipts together. Apply pulled changes and advance the local cursor atomically. Rebase pending work on a fresh snapshot when a cursor expires.
