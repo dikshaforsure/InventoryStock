@@ -84,8 +84,8 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
     let out = '';
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
-    const [code] = await once(child, 'exit');
-    return { code, out: out.trim() };
+    const [code, signal] = await once(child, 'close');
+    return { code, signal, out: out.trim() };
   }
 
 

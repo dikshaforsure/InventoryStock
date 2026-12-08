@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { database, httpsUrl, transaction } from './config.mjs';
 import { upsertCatalog } from './catalog.mjs';
 import { issueDeviceCode, revokeDevice } from './devices.mjs';
-import { createInvite, disableAccount } from './invites.mjs';
+import { createInvite } from './invites.mjs';
+import { disableProductionAccount as disableAccount } from './account-removal.mjs';
 
 const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
