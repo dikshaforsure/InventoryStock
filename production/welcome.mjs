@@ -30,7 +30,7 @@ a{color:inherit}
 .float{position:absolute;bottom:-60px;opacity:.16;animation:rise linear infinite}
 .float svg{display:block}
 @keyframes rise{from{transform:translateY(0) rotate(0)}to{transform:translateY(-115vh) rotate(25deg)}}
-.hero{position:relative;z-index:1;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1.4rem 1.2rem .4rem}
+.hero{position:relative;z-index:2;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1.4rem 1.2rem .4rem}
 .badge{position:relative;width:116px;height:116px;display:grid;place-items:center;margin-bottom:1rem;animation:bob 4.5s ease-in-out infinite}
 .badge::before,.badge::after{content:"";position:absolute;inset:-14px;border-radius:38px;border:2px solid rgba(233,162,59,.55);animation:pulse 3s ease-out infinite}
 .badge::after{animation-delay:1.5s}
