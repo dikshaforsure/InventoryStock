@@ -63,8 +63,9 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
           assert.equal(options.method, 'POST');
           // client_secret_post, with the client ID unencoded: Google does not decode a Basic header.
           assert.equal(new Headers(options.headers).get('authorization'), null);
-          const body = new URLSearchParams(options.body);
-          const rawClientId = options.body.split('&').find(part => part.startsWith('client_id='));
+          const requestBody = options.body instanceof URLSearchParams ? options.body.toString() : String(options.body);
+          const body = new URLSearchParams(requestBody);
+          const rawClientId = requestBody.split('&').find(part => part.startsWith('client_id='));
           assert.equal(rawClientId, `client_id=${clientId}`, 'the hyphenated client ID must not be percent-escaped in client_secret_post');
           assert.equal(body.get('client_id'), clientId);
           assert.equal(body.get('client_secret'), clientSecret);
