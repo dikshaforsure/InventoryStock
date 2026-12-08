@@ -5,10 +5,17 @@ import { transaction } from './config.mjs';
 import { normalEmail } from './invites.mjs';
 
 export const registrationEnabled = () => process.env.COORDINATOR_REGISTRATION === 'true';
+export const DEFAULT_INVENTORY_NAME = 'My Inventory';
+export function normalizeInventoryName(value) {
+  if (typeof value !== 'string') return DEFAULT_INVENTORY_NAME;
+  const name = value.trim();
+  if (!name) return DEFAULT_INVENTORY_NAME;
+  return name.length <= 80 && !/[\u0000-\u001f\u007f]/.test(name) ? name : null;
+}
 
 // All membership decisions for a subject use the same lock, including completion
 // of an invitation choice after the browser returns.
-export function resolveMembership(pool, identity, catalog, choice) {
+export function resolveMembership(pool, identity, catalog, choice, inventoryName) {
   return transaction(pool, async db => {
     const { issuer, subject } = identity;
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['membership', issuer, subject])]);
@@ -23,7 +30,8 @@ export function resolveMembership(pool, identity, catalog, choice) {
       tenantId = randomUUID();
       userId = 'coordinator';
       role = 'coordinator';
-      await db.query('INSERT INTO production_tenant(id) VALUES ($1)', [tenantId]);
+      const tenantName = normalizeInventoryName(inventoryName) ?? DEFAULT_INVENTORY_NAME;
+      await db.query('INSERT INTO production_tenant(id, display_name) VALUES ($1,$2)', [tenantId, tenantName]);
       if (catalog === 'sample') await upsertCatalog(db, tenantId,
         JSON.parse(await readFile(new URL('./demo-catalog.json', import.meta.url), 'utf8')));
     } else {

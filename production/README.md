@@ -14,7 +14,7 @@ For local staging set `PUBLIC_ORIGIN=https://127.0.0.1:4184`, `TLS_PORT=4184`, `
 
 ## Empty database and administration
 
-Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus production migrations 012 through 019 in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
+Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus production migrations 012 through 020 in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
 
 Run each administrative operation with the intended production database configured and verified first. Tenant and user IDs are lower-case slugs of up to 64 characters. Subjects are case-sensitive opaque identifiers taken from the provider and the issuer must match the configured issuer exactly. A verified issuer and subject have one provisioned account mapping to one tenant in this foundation.
 
@@ -74,13 +74,13 @@ After a Reviewer approves a count, its final report (count → Open final report
 
 ## Open registration
 
-Deploy the compatible build with registration disabled and wait for readiness on migration 019.
+Deploy the compatible build with registration disabled and wait for readiness on migration 020.
 Keep the existing database, session secret, Google client and callback URI. For a restricted
 runtime database role, allow tenant, account and Coordinator inserts, catalog upserts and
 invitation claims. On Render, set `COORDINATOR_REGISTRATION=true` on the deployed service
 and restart it to show **Create my inventory** on `/welcome`. Missing or false disables new
-registrations. The same flag is checked again before provisioning. Disabling it leaves
-existing users and inventories usable. Roll back to a schema-019-compatible build.
+registrations. New Coordinators choose an inventory name (default `My Inventory`) and an empty or eight-item sample catalog; both are created with the Coordinator account in one transaction. Any enabled Coordinator can later rename the tenant's inventory. Existing tenants keep a null name and display their tenant ID until a Coordinator sets one. The same flag is checked again before provisioning. Disabling it leaves
+existing users and inventories usable. Roll back to a schema-020-compatible build.
 
 For public registration, configure the Google consent audience for external users in production
 or explicitly list the judges as test users if testing access is intentional. Use the existing

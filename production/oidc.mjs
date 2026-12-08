@@ -101,7 +101,7 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
           if (!claimInvite) fail('no-account');
           if (claims.email_verified !== true || typeof claims.email !== 'string') fail('no-account-and-no-verified-email');
           stage = 'invite-claim';
-          account = await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email }, attempt.catalog);
+          account = await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email }, attempt.catalog, attempt.inventoryName);
           if (account?.choices) return account;
           if (!account) fail('no-account-and-no-open-invite-for-email');
         }

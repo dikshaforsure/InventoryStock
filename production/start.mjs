@@ -14,7 +14,7 @@ import { registerWorkspace } from './workspace.mjs';
 import { registerEditor } from './editor.mjs';
 import { welcomePage } from './welcome.mjs';
 import { registerPeople } from './people.mjs';
-import { resolveMembership, registrationEnabled } from './registration.mjs';
+import { resolveMembership, registrationEnabled, normalizeInventoryName, DEFAULT_INVENTORY_NAME } from './registration.mjs';
 import { escape, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { loginAttempts, sessions } from './session.mjs';
@@ -79,7 +79,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='019-production-account-retirements.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='020-tenant-display-names.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.
@@ -111,15 +111,16 @@ upstream.post(['/admin/*path','/device/enroll'], express.urlencoded({ extended:f
 });
 const attempts = loginAttempts();
 const selections = loginAttempts();
-const login = await productionOidc(pool, (identity, catalog) => resolveMembership(pool, identity, catalog));
+const login = await productionOidc(pool, (identity, catalog, inventoryName) => resolveMembership(pool, identity, catalog, undefined, inventoryName));
 const noStore = res => res.set('Cache-Control', 'no-store');
 const rejected = res => noStore(res).status(403).type('html')
   .send('<!doctype html><title>InventoryStocks</title><p>Sign-in was not completed. <a href="/welcome">Try again</a></p>');
 
-async function startLogin(req, res, catalog) {
+async function startLogin(req, res, catalog, inventoryName) {
   try {
     const { authorizationUrl, attempt } = await login.beginLogin();
     attempt.catalog = catalog;
+    attempt.inventoryName = inventoryName;
     noStore(res).append('Set-Cookie', attempts.put(req, attempt)).redirect(303, authorizationUrl.href);
   } catch {
     noStore(res).sendStatus(503);
@@ -130,7 +131,9 @@ upstream.get('/register', (_req, res) => {
   if (!registrationEnabled()) return noStore(res).sendStatus(404);
   page(res, 200, `<h1>Create your inventory</h1><p>Sign in with Google to manage your own inventory.
     If you already have an account, you will return to it.</p>
-    <form method="post"><fieldset><legend>Starting catalog</legend>
+    <form method="post"><label for="inventoryName">What would you like to call your inventory?</label>
+    <input id="inventoryName" name="inventoryName" maxlength="80" value="${DEFAULT_INVENTORY_NAME}" required>
+    <fieldset><legend>How would you like to start?</legend>
     <label><input type="radio" name="catalog" value="empty" checked> Empty inventory</label>
     <label><input type="radio" name="catalog" value="sample"> Sample catalog (8 items)</label></fieldset>
     <button>Continue with Google</button></form><a href="/welcome">Back</a>`);
@@ -140,7 +143,8 @@ upstream.get('/register', (_req, res) => {
 const registrationStarts = new Map();
 upstream.post('/register', express.urlencoded({extended:false, limit:'1kb'}), (req,res) => {
   if (!registrationEnabled()) return noStore(res).sendStatus(404);
-  if (req.get('origin') !== origin.origin || !['empty','sample'].includes(req.body?.catalog)) return rejected(res);
+  const inventoryName = normalizeInventoryName(req.body?.inventoryName);
+  if (req.get('origin') !== origin.origin || !['empty','sample'].includes(req.body?.catalog) || !inventoryName) return rejected(res);
   const now = Date.now();
   for (const [ip, entry] of registrationStarts) if (entry.until <= now) registrationStarts.delete(ip);
   const hits = registrationStarts.get(req.ip) ?? { count: 0, until: now + 60000 };
@@ -148,7 +152,7 @@ upstream.post('/register', express.urlencoded({extended:false, limit:'1kb'}), (r
     return noStore(res).set('Retry-After','60').sendStatus(429);
   hits.count++;
   registrationStarts.set(req.ip, hits);
-  return startLogin(req,res,req.body.catalog);
+  return startLogin(req,res,req.body.catalog,inventoryName);
 });
 upstream.get('/login/callback', async (req, res) => {
   try {
@@ -306,7 +310,7 @@ const mainnav = active => `<nav class="mainnav" aria-label="Sections">${sections
 // The profile button reads the signed-in person from /api/me in the browser, like the app's own header.
 const profileMenu = `<div class="profile-menu"><button type="button" class="avatar" id="avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">·</button>
 <div class="menu" role="menu" hidden><div class="menu-head"><span class="avatar large" id="avatar2">·</span><div><b id="me-name"></b><span id="me-email"></span></div></div>
-<div class="menu-facts"><div><span>Role</span><b id="me-role"></b></div><div><span>Organisation</span><b id="me-org"></b></div></div>
+<div class="menu-facts"><div><span>Role</span><b id="me-role"></b></div><div><span>Inventory</span><b id="me-org"></b></div></div>
 <a role="menuitem" href="/#/profile">Profile and sessions</a><a role="menuitem" class="out" href="/#/profile">Sign out…</a></div></div>`;
 const profileScript = context => `(() => {
   const button = document.getElementById('avatar'); if (!button) return;
@@ -314,7 +318,7 @@ const profileScript = context => `(() => {
   const roles = { counter: 'Counter', reviewer: 'Reviewer', resolver: 'Conflict resolver', coordinator: 'Coordinator' };
   fetch('/api/me', { cache: 'no-store', headers: { 'x-spectov-context': ${JSON.stringify(context)} } }).then(r => r.ok ? r.json() : null).then(me => { if (!me) return;
     const ini = (me.userId.match(/[a-z0-9]+/gi) || ['?']).slice(0, 2).map(p => p[0]).join('').toUpperCase();
-    set('avatar', ini); set('avatar2', ini); set('me-name', me.userId); set('me-email', me.email || ''); set('me-role', roles[me.role] || me.role); set('me-org', me.tenantId);
+    set('avatar', ini); set('avatar2', ini); set('me-name', me.userId); set('me-email', me.email || ''); set('me-role', roles[me.role] || me.role); set('me-org', me.tenantName || me.tenantId); set('tenant-name', me.tenantName || me.tenantId);
     button.setAttribute('aria-label', 'Account menu for ' + me.userId); }).catch(() => {});
   const show = open => { menu.hidden = !open; button.setAttribute('aria-expanded', String(open)); };
   button.addEventListener('click', () => show(menu.hidden));
@@ -339,7 +343,7 @@ const page = (res, status, body, active) => {
   return noStore(res).status(status).type('html')
   .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1C3A33"><title>InventoryStocks</title>
 <link rel="icon" type="image/svg+xml" href="${iconUri}"><style>${pageStyle}</style>
-<header class="topbar"><a class="brand" href="/#/counts"><img src="${iconUri}" width="34" height="34" alt=""><span><b>InventoryStocks</b><small>Stock counts <i>✦</i></small></span></a>${active ? mainnav(active) + profileMenu : ''}</header>
+<header class="topbar"><a class="brand" href="/#/counts"><img src="${iconUri}" width="34" height="34" alt=""><span><b>InventoryStocks</b><small id="tenant-name">Stock counts ✦</small></span></a>${active ? mainnav(active) + profileMenu : ''}</header>
 ${active ? `<div class="content">${backButton}<main>${body}</main>${footer}</div>` : `<div class="plain"><main>${body}</main></div>`}${res.locals.context && active ? `<script>${keepDrafts(res.locals.context)}</script>` : ''}${active ? `<script>${profileScript(res.locals.context)}</script><script>${tableLabels}</script>` : ''}`);
 };
 const liveSession = async req => {
@@ -352,7 +356,7 @@ registerDevicePage(upstream, { pool, origin, liveSession, page });
 registerCatalogPage(upstream, { pool, origin, liveSession, page });
 registerWorkspace(upstream, { pool, origin, liveSession });
 registerEditor(upstream, { pool, origin, liveSession });
-registerPeople(upstream, { pool, liveSession });
+registerPeople(upstream, { pool, liveSession, origin });
 
 upstream.get('/device/enroll', (req, res) => {
   const code = typeof req.query.code === 'string' && /^[A-Za-z0-9_-]{24}$/.test(req.query.code) ? req.query.code : '';

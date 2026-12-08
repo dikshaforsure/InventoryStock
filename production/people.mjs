@@ -1,5 +1,6 @@
+import express from 'express';
 import { sessionKey } from '../dist/server/sessions.js';
-import { coordinatorOf, slug } from './invites.mjs';
+import { coordinatorOf, coordinatorWrite, slug } from './invites.mjs';
 import { sessionLifetimeMs } from './session.mjs';
 
 // Everyone in a tenant with what they do: their account state, their roles and the unfinished counts each
@@ -42,7 +43,7 @@ export async function peopleDirectory(pool, tenantId) {
   };
 }
 
-export function registerPeople(app, { pool, liveSession }) {
+export function registerPeople(app, { pool, liveSession, origin }) {
   const coordinator = coordinatorOf(pool, liveSession);
   // The assign screen's pickers: who can be given work. Coordinators only.
   app.get('/api/people', async (req, res) => {
@@ -61,9 +62,9 @@ export function registerPeople(app, { pool, liveSession }) {
     if (!principal) return res.sendStatus(401);
     try {
       const { tenantId, userId } = principal;
-      const { rows: [me] } = await pool.query(`SELECT a.role, i.email,
+      const { rows: [me] } = await pool.query(`SELECT a.role, i.email, t.display_name AS "tenantName",
           EXISTS (SELECT 1 FROM count_coordinator c WHERE c.tenant_id=a.tenant_id AND c.actor=a.user_id AND c.enabled) AS coordinator
-        FROM production_account a LEFT JOIN production_invite i
+        FROM production_account a JOIN production_tenant t ON t.id=a.tenant_id LEFT JOIN production_invite i
           ON i.tenant_id=a.tenant_id AND i.user_id=a.user_id AND i.withdrawn_at IS NULL AND i.claimed_at IS NOT NULL
         WHERE a.tenant_id=$1 AND a.user_id=$2 AND a.enabled`, [tenantId, userId]);
       if (!me) return res.sendStatus(401);
@@ -72,11 +73,28 @@ export function registerPeople(app, { pool, liveSession }) {
           AND authenticated_at > coalesce((SELECT revoked_through FROM session_revocation v WHERE v.tenant_id=$1 AND v.user_id=$2), 0)
         ORDER BY authenticated_at DESC LIMIT 20`, [tenantId, userId, Date.now() - sessionLifetimeMs]);
       const current = sessionKey(principal);
-      res.json({ userId, tenantId, email: me.email ?? null, role: me.coordinator ? 'coordinator' : me.role,
+      res.json({ userId, tenantId, tenantName: me.tenantName || tenantId, email: me.email ?? null, role: me.coordinator ? 'coordinator' : me.role,
         sessionDays: sessionLifetimeMs / 86_400_000, signedInAt: principal.authenticatedAt,
         sessions: sessions.map(({ key, signedInAt }) => ({ signedInAt: Number(signedInAt), current: key === current })) });
     } catch {
       res.sendStatus(503);
+    }
+  });
+  app.patch('/api/tenant/name', express.json({ limit: '1kb' }), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!origin || req.get('origin') !== origin.origin) return res.sendStatus(403);
+    const principal = await coordinator(req).catch(() => null);
+    if (!principal) return res.sendStatus(403);
+    const rawName = typeof req.body?.tenantName === 'string' ? req.body.tenantName.trim() : '';
+    const tenantName = rawName && rawName.length <= 80 && !/[\\u0000-\\u001f\\u007f]/.test(rawName) ? rawName : null;
+    if (!tenantName) return res.status(400).json({ error: 'Enter an inventory name of up to 80 characters.' });
+    try {
+      await coordinatorWrite(pool, principal, async db => {
+        await db.query('UPDATE production_tenant SET display_name=$2 WHERE id=$1', [principal.tenantId, tenantName]);
+      });
+      return res.json({ tenantName });
+    } catch {
+      return res.sendStatus(503);
     }
   });
   // "Give a task" on the People page: open the count's assign screen with that person already chosen.
