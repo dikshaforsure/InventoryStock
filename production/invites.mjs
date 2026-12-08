@@ -2,6 +2,7 @@ import express from 'express';
 import { live } from '../dist/server/sessions.js';
 import { transaction } from './config.mjs';
 import { peopleDirectory } from './people.mjs';
+import { lockCoordinatorAdministration, removeAccount } from './account-removal.mjs';
 
 export const slug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const normalEmail = value => typeof value === 'string' && /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(value.trim())
@@ -20,6 +21,7 @@ export async function createInvite(db, { tenantId, email, userId, coordinator, r
   if (!roles.includes(role)) throw new Error('Choose a role');
   coordinator = role === 'coordinator';
   const taken = await db.query(`SELECT 1 FROM production_account WHERE tenant_id=$1 AND user_id=$2
+    UNION ALL SELECT 1 FROM production_account_retirement WHERE tenant_id=$1 AND user_id=$2
     UNION ALL SELECT 1 FROM production_invite WHERE tenant_id=$1 AND user_id=$2 AND withdrawn_at IS NULL AND email<>$3`,
   [tenantId, userId, address]);
   if (taken.rowCount) throw new Error('That user ID is already in use');
@@ -87,6 +89,7 @@ export function coordinatorOf(pool, liveSession) {
 
 export function coordinatorWrite(pool, principal, work) {
   return transaction(pool, async db => {
+    await lockCoordinatorAdministration(db, principal.tenantId);
     const grant = await db.query(`SELECT 1 FROM count_coordinator
       WHERE tenant_id=$1 AND actor=$2 AND enabled FOR SHARE`, [principal.tenantId, principal.userId]);
     if (!grant.rowCount || !await live(db, principal)) throw new Error('Sign in again to continue');
@@ -96,11 +99,21 @@ export function coordinatorWrite(pool, principal, work) {
 
 export function registerInvitePage(app, { pool, origin, liveSession, page }) {
   const coordinator = coordinatorOf(pool, liveSession);
-  const button = (action, field, value, label, tone = '') => `<form method="post" style="display:inline"><input type="hidden"
-    name="action" value="${action}"><input type="hidden" name="${field}" value="${escape(value)}"><button type="submit"${tone ? ` class="${tone}"` : ''}>${label}</button></form>`;
-  const action = (r, principal) => !r.joined ? button('withdraw', 'email', r.email, 'Withdraw invite')
-    : r.user_id === principal.userId ? '' : r.enabled ? button('disable', 'userId', r.user_id, 'Disable', 'danger')
-    : button('enable', 'userId', r.user_id, 'Re-enable');
+  const button = (action, field, value, label, tone = '', permanent = false) => {
+    const confirmation = permanent
+      ? " onclick=\"return window.confirm('Permanently remove " + escape(value) + "? This ends all sessions. Existing saved private work and stocktake history will be retained. Reinvite with a new user ID.')\""
+      : '';
+    return '<form method="post" style="display:inline"><input type="hidden" name="action" value="' + action +
+      '"><input type="hidden" name="' + field + '" value="' + escape(value) + '"><button type="submit"' +
+      (tone ? ' class="' + tone + '"' : '') + confirmation + '>' + label + '</button></form>';
+  };
+  const action = (r, principal) => {
+    if (!r.joined) return button('withdraw', 'email', r.email, 'Withdraw invite');
+    if (r.user_id === principal.userId) return '';
+    const access = r.enabled ? button('disable', 'userId', r.user_id, 'Disable', 'danger')
+      : button('enable', 'userId', r.user_id, 'Re-enable');
+    return access + ' ' + button('remove', 'userId', r.user_id, 'Remove permanently', 'danger', true);
+  };
   async function render(res, principal, status = 200, notice = '') {
     const { people, counts } = await peopleDirectory(pool, principal.tenantId);
     const statusWord = { joined: 'Joined', invited: 'Invited', disabled: 'Disabled' };
@@ -130,6 +143,7 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
     const has = role => active.filter(person => person.role === role);
     const roleOptions = selected => roles.map(role => `<option value="${role}"${role === selected ? ' selected' : ''}>${roleLabel[role]}</option>`).join('');
     page(res, status, `<h1>People and roles</h1>
+      <p class="muted">Disable temporarily blocks sign-in. Remove permanently deletes the membership and anonymizes its invitation email. Saved private work and stocktake history are retained. Reinvite the same email with a new user ID.</p>
       ${notice ? `<p role="status">${escape(notice)}</p>` : ''}
       <section class="card"><h2>Invite a person</h2>
       <p class="muted">Enter the email of their Google account and choose their role. They join the first time they sign in with it.
@@ -145,7 +159,7 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
       ${group('Reviewers', 'Approve a submitted count or return it with a reason.', has('reviewer'), 'reviewer')}
       ${group('Conflict resolvers', 'Choose the right quantity when two counters disagree.', has('resolver'), 'resolver')}
       ${group('Invited, not joined yet', 'They have not signed in yet. You can withdraw the invite.', people.filter(person => person.state === 'invited'))}
-      ${group('Disabled', 'They cannot sign in. Re-enable to let them back.', people.filter(person => person.state === 'disabled'))}`, 'people');
+      ${group('Disabled', 'They cannot sign in. Re-enable to let them back, or remove their membership permanently.', people.filter(person => person.state === 'disabled'))}`, 'people');
   }
   app.get('/admin/invites', async (req, res) => {
     const principal = await coordinator(req).catch(() => null);
@@ -178,6 +192,14 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
           : enableAccount(db, principal.tenantId, userId));
         return await render(res, principal, 200, kind === 'disable' ? `${userId} is disabled and signed out everywhere.`
           : `${userId} can sign in again.`);
+      }
+      if (kind === 'remove' && typeof userId === 'string') {
+        if (userId === principal.userId) throw new Error('You cannot remove your own account');
+        const result = await coordinatorWrite(pool, principal, db => removeAccount(db, {
+          tenantId: principal.tenantId, userId, removedBy: principal.userId,
+        }));
+        return await render(res, principal, 200, userId + ' was permanently removed. ' + result.sessionsEnded +
+          ' session(s) ended; historical records and saved private work are retained. Reinvite them with a new user ID.');
       }
       await render(res, principal, 400, 'Unknown action.');
     } catch (error) {

@@ -79,7 +79,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='018-independent-inventories.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='019-production-account-retirements.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.

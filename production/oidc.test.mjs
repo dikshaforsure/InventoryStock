@@ -24,12 +24,31 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
   let exchanges = 0;
   let lookups = 0;
   const pool = {
-    async query(sql, params) {
-      lookups++;
-      assert.match(sql, /WHERE issuer=\$1 AND subject=\$2 AND enabled/);
-      assert.deepEqual(params, [issuer, 'IdP-Subject-Preserves-Case']);
-      return registered ? { rowCount: 1, rows: [{ tenantId: 'local-tenant', userId: 'local-user' }] }
-        : { rowCount: 0, rows: [] };
+    async connect() {
+      const events = new Set();
+      return {
+        async query(sql, params = []) {
+          const normalized = sql.replace(/\s+/g, ' ').trim();
+          if (normalized === 'BEGIN') { events.add('begin'); return { rowCount: null, rows: [] }; }
+          if (normalized.includes('pg_advisory_xact_lock_shared')) {
+            assert.deepEqual(params, [JSON.stringify(['production-account-identity', issuer, 'IdP-Subject-Preserves-Case'])]);
+            events.add('identity-lock');
+            return { rowCount: null, rows: [] };
+          }
+          if (normalized.startsWith('SELECT tenant_id AS')) {
+            assert.ok(events.has('identity-lock'), 'account lookup must occur under the shared identity lock');
+            lookups++;
+            assert.match(normalized, /WHERE issuer=\$1 AND subject=\$2 AND enabled/);
+            assert.deepEqual(params, [issuer, 'IdP-Subject-Preserves-Case']);
+            return registered ? { rowCount: 1, rows: [{ tenantId: 'local-tenant', userId: 'local-user' }] }
+              : { rowCount: 0, rows: [] };
+          }
+          if (normalized === 'COMMIT') { events.add('commit'); return { rowCount: null, rows: [] }; }
+          if (normalized === 'ROLLBACK') { events.add('rollback'); return { rowCount: null, rows: [] }; }
+          throw new Error('Unexpected OIDC account lookup SQL: ' + normalized);
+        },
+        release() { assert.ok(events.has('commit') || events.has('rollback')); },
+      };
     },
   };
   const login = await createLogin({ issuer, redirectUri, clientId, clientSecret, pool, claimInvite,

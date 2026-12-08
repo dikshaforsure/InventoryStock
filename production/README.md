@@ -14,7 +14,7 @@ For local staging set `PUBLIC_ORIGIN=https://127.0.0.1:4184`, `TLS_PORT=4184`, `
 
 ## Empty database and administration
 
-Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus production migrations 012 through 018 in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
+Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus production migrations 012 through 019 in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
 
 Run each administrative operation with the intended production database configured and verified first. Tenant and user IDs are lower-case slugs of up to 64 characters. Subjects are case-sensitive opaque identifiers taken from the provider and the issuer must match the configured issuer exactly. A verified issuer and subject have one provisioned account mapping to one tenant in this foundation.
 
@@ -61,7 +61,7 @@ Render terminates HTTPS and forwards plain HTTP to `PORT`; `INGRESS=platform` ru
 
 1. Google Cloud console → APIs & Services → Credentials → Create OAuth client ID → Web application. Authorized redirect URI: `https://<your-service>.onrender.com/login/callback`. Configure the consent screen (External, Testing) and add your pilot users' Gmail addresses as test users.
 2. Render → New → Blueprint → this repository. Fill `PUBLIC_ORIGIN`, `OIDC_REDIRECT_URI`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `PILOT_COORDINATOR_EMAIL`.
-3. Open the site and sign in with the Coordinator's Google account. Open `/admin/catalog` to add your own items (one per line: item ID, name, shelf, pack size, on hand; re-entering an item ID updates it), and `/admin/invites` to invite people by their Google email with a user ID. On People you can also withdraw an unused invite, disable a member (which signs them out everywhere and blocks sign-in) and re-enable them; on Catalog, Remove takes an item out of new counts. Then create a count, assign lines to those user IDs and delegate a Reviewer or conflict resolver in the app.
+3. Open the site and sign in with the Coordinator's Google account. Open `/admin/catalog` to add your own items (one per line: item ID, name, shelf, pack size, on hand; re-entering an item ID updates it), and `/admin/invites` to invite people by their Google email with a user ID. On People you can also withdraw an unused invite, disable a member (which signs them out everywhere and blocks sign-in), re-enable them, or permanently remove a joined/disabled member. Removal ends all sessions, deletes the membership mapping and anonymizes the old invite email; saved private work and stocktake history are retained. The old user ID is retired, so invite the same email with a new user ID. On Catalog, Remove takes an item out of new counts. Then create a count, assign lines to those user IDs and delegate a Reviewer or conflict resolver in the app.
 
    The Coordinator's screens share one layout: a top bar, a sidebar (Work: Dashboard, Set up a count, Reports; Manage: People, Catalog; Settings: Offline devices) and a footer. The Dashboard shows open, waiting-for-review and approved counts, overall progress, what needs attention and every count's actions; it refreshes every 15 seconds. People lists everyone under Coordinators, Counters, Reviewers, Conflict resolvers, Joined with no task yet, Invited and Disabled, each with their open tasks; "Give a task" opens a count's assign screen with that person already chosen (Select all lines, then Assign), where the Reviewer and conflict resolver are delegated too. Reports lists every count's progress and opens each approved count's final report with its CSV. Opening the bare site address with nothing to count lands on the Dashboard.
 4. Devices need no setup: every signed-in phone, tablet or laptop can keep counting offline for up to 24 hours after sign-in. Counter drafts save as they are typed and sync by themselves; recordings made offline send by themselves after reconnecting. Another device signing in opens the latest synced draft. If another device took over a line meanwhile, the first device asks to sign in again before sending.
@@ -74,13 +74,13 @@ After a Reviewer approves a count, its final report (count → Open final report
 
 ## Open registration
 
-Deploy the compatible build with registration disabled and wait for readiness on migration 018.
+Deploy the compatible build with registration disabled and wait for readiness on migration 019.
 Keep the existing database, session secret, Google client and callback URI. For a restricted
 runtime database role, allow tenant, account and Coordinator inserts, catalog upserts and
 invitation claims. On Render, set `COORDINATOR_REGISTRATION=true` on the deployed service
 and restart it to show **Create my inventory** on `/welcome`. Missing or false disables new
 registrations. The same flag is checked again before provisioning. Disabling it leaves
-existing users and inventories usable. Roll back to a schema-018-compatible build.
+existing users and inventories usable. Roll back to a schema-019-compatible build.
 
 For public registration, configure the Google consent audience for external users in production
 or explicitly list the judges as test users if testing access is intentional. Use the existing

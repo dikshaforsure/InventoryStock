@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as oidc from 'openid-client';
 import { httpsUrl, required, secret } from './config.mjs';
+import { findProductionAccount } from './account-removal.mjs';
 
 const attemptLifetimeMs = 5 * 60 * 1000;
 
@@ -94,10 +95,8 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         }
         const authenticatedAt = Date.now();
         stage = 'account-lookup';
-        const result = await pool.query(`SELECT tenant_id AS "tenantId", user_id AS "userId"
-          FROM public.production_account WHERE issuer=$1 AND subject=$2 AND enabled`, [claims.iss, claims.sub]);
+        let account = await findProductionAccount(pool, { issuer: claims.iss, subject: claims.sub });
         // An unknown identity may claim an open invite with its provider-verified email, once.
-        let account = result.rowCount === 1 ? result.rows[0] : null;
         if (!account) {
           if (!claimInvite) fail('no-account');
           if (claims.email_verified !== true || typeof claims.email !== 'string') fail('no-account-and-no-verified-email');
