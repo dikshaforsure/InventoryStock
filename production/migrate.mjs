@@ -47,7 +47,14 @@ try {
   });
   console.log(`Applied ${applied} migrations`);
 } catch (error) {
-  console.error(error.code ? `Migration failed (${error.code})` : error.message);
+  console.error('Migration failed');
+  if (error.code) console.error(`PostgreSQL code: ${error.code}`);
+  if (error.message) console.error(`Detail: ${error.message}`);
+  if (error.where) console.error(`Context: ${error.where}`);
+  if (error.position) console.error(`Position: ${error.position}`);
+  if (error.file) console.error(`File: ${error.file}`);
+  if (error.line) console.error(`Line: ${error.line}`);
+  if (error.routine) console.error(`Routine: ${error.routine}`);
   process.exitCode = 1;
 } finally {
   await pool.end();
