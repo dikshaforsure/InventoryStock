@@ -96,6 +96,9 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         const authenticatedAt = Date.now();
         stage = 'account-lookup';
         let account = await findProductionAccount(pool, { issuer: claims.iss, subject: claims.sub });
+        // A verified identity mapped to a disabled account must never fall through to invite claiming
+        // or registration. Return a distinct result without creating a session.
+        if (account?.enabled === false) return { disabled: true };
         // An unknown identity may claim an open invite with its provider-verified email, once.
         if (!account) {
           if (!claimInvite) fail('no-account');

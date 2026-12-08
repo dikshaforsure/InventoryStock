@@ -19,6 +19,13 @@ export async function lockProductionIdentity(db, identity, { shared = false } = 
     [JSON.stringify(['production-account-identity', issuer, subject])]);
 }
 
+export async function productionAccountStatus(pool, principal) {
+  const { rows } = await pool.query(`SELECT enabled FROM public.production_account
+    WHERE tenant_id=$1 AND user_id=$2`, [principal.tenantId, principal.userId]);
+  if (!rows.length) return 'unknown';
+  return rows[0].enabled === false ? 'disabled' : 'enabled';
+}
+
 export async function findProductionAccount(pool, identity) {
   const db = await pool.connect();
   let inTransaction = false;
@@ -26,10 +33,10 @@ export async function findProductionAccount(pool, identity) {
     await db.query('BEGIN');
     inTransaction = true;
     await lockProductionIdentity(db, identity, { shared: true });
-    const { rows } = await db.query(`SELECT tenant_id AS "tenantId", user_id AS "userId"
-      FROM public.production_account WHERE issuer=$1 AND subject=$2 AND enabled`,
+    const { rows } = await db.query(`SELECT tenant_id AS "tenantId", user_id AS "userId", enabled
+      FROM public.production_account WHERE issuer=$1 AND subject=$2`,
     [identity.issuer, identity.subject]);
-    if (rows.length > 1) throw new Error('A verified identity has multiple active account mappings');
+    if (rows.length > 1) throw new Error('A verified identity has multiple account mappings');
     await db.query('COMMIT');
     inTransaction = false;
     return rows[0] ?? null;

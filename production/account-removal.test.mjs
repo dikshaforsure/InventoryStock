@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  findProductionAccount, lockCoordinatorAdministration, removeAccount,
+  findProductionAccount, lockCoordinatorAdministration, productionAccountStatus, removeAccount,
 } from './account-removal.mjs';
 
 const identity = { issuer: 'https://issuer.example.test', subject: 'subject-123' };
@@ -173,4 +173,22 @@ test('Coordinator administration uses the tenant lock shared with the retirement
   assert.equal(calls.length, 1);
   assert.match(calls[0].sql, /pg_advisory_xact_lock/);
   assert.deepEqual(calls[0].params, ['production-coordinator-admin:pilot']);
+});
+
+
+test('account status distinguishes disabled, enabled and missing memberships', async () => {
+  for (const [rows, expected] of [
+    [[{ enabled: false }], 'disabled'],
+    [[{ enabled: true }], 'enabled'],
+    [[], 'unknown'],
+  ]) {
+    const calls = [];
+    const status = await productionAccountStatus({ query: async (sql, params) => {
+      calls.push({ sql: sql.replace(/\\s+/g, ' ').trim(), params });
+      return { rows };
+    } }, { tenantId: 'pilot', userId: 'counter-1' });
+    assert.equal(status, expected);
+    assert.match(calls[0].sql, /FROM public\.production_account WHERE tenant_id=\\$1 AND user_id=\\$2/);
+    assert.deepEqual(calls[0].params, ['pilot', 'counter-1']);
+  }
 });

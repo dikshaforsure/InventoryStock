@@ -86,6 +86,14 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const response = await send(input, { ...init, headers });
   if (contextChanged()) { checkContext(); throw new Error(lockedContext); }
   if (response.status === 401 && browserContext) forgetAll();
+  if (response.status === 403) {
+    const body = await response.clone().json().catch(() => undefined);
+    if (body?.code === 'ACCOUNT_DISABLED') {
+      holdRecovery();
+      lockWork();
+      location.replace('/account-disabled');
+    }
+  }
   return response;
 };
 

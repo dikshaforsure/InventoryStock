@@ -13,7 +13,7 @@ const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS2
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 async function fixture({ claims = {}, wrongSignature = false, missingToken = false, registered = true,
-  discoveryIssuer = issuer, tokenError = false, claimInvite } = {}) {
+  accountEnabled = true, discoveryIssuer = issuer, tokenError = false, claimInvite } = {}) {
   const metadata = {
     issuer: discoveryIssuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
     jwks_uri: `${issuer}/jwks`, id_token_signing_alg_values_supported: ['RS256'],
@@ -38,9 +38,9 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
           if (normalized.startsWith('SELECT tenant_id AS')) {
             assert.ok(events.has('identity-lock'), 'account lookup must occur under the shared identity lock');
             lookups++;
-            assert.match(normalized, /WHERE issuer=\$1 AND subject=\$2 AND enabled/);
+            assert.match(normalized, /WHERE issuer=\$1 AND subject=\$2$/);
             assert.deepEqual(params, [issuer, 'IdP-Subject-Preserves-Case']);
-            return registered ? { rowCount: 1, rows: [{ tenantId: 'local-tenant', userId: 'local-user' }] }
+            return registered ? { rowCount: 1, rows: [{ tenantId: 'local-tenant', userId: 'local-user', enabled: accountEnabled }] }
               : { rowCount: 0, rows: [] };
           }
           if (normalized === 'COMMIT') { events.add('commit'); return { rowCount: null, rows: [] }; }
@@ -175,9 +175,17 @@ for (const [name, claims] of Object.entries({
   });
 }
 
-test('valid ID token for an unknown or disabled account is denied', async () => {
+test('valid ID token for an unknown account is denied without an invite', async () => {
   const flow = await fixture({ registered: false });
   await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
+});
+
+test('a verified disabled identity receives a distinct result and cannot claim an invite', async () => {
+  let claims = 0;
+  const flow = await fixture({ accountEnabled: false, claimInvite: async () => { claims++; return null; } });
+  assert.deepEqual(await flow.complete(), { disabled: true });
+  assert.equal(claims, 0);
   assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
 });
 

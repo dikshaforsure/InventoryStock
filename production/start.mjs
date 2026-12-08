@@ -17,6 +17,7 @@ import { registerPeople } from './people.mjs';
 import { resolveMembership, registrationEnabled, normalizeInventoryName, DEFAULT_INVENTORY_NAME } from './registration.mjs';
 import { escape, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
+import { productionAccountStatus } from './account-removal.mjs';
 import { loginAttempts, sessions } from './session.mjs';
 
 const loopback = '127.0.0.1';
@@ -87,6 +88,30 @@ upstream.get('/health/ready', async (_req, res) => {
   return healthResponse(res, 503, 'unavailable');
 });
 const session = sessions(await secret('SESSION_SECRET'));
+
+// A disabled membership is different from an expired, revoked or absent session. Check the
+// signed principal against the account table before ordinary session admission can collapse
+// that distinction into a generic 401.
+const disabledExemptions = new Set(['/account-disabled', '/welcome', '/login', '/login/callback',
+  '/login/invitation', '/register']);
+upstream.use(async (req, res, next) => {
+  if (disabledExemptions.has(req.path)) return next();
+  const principal = session.read(req);
+  if (!principal) return next();
+  const api = req.path.startsWith('/api/');
+  const navigation = req.get('sec-fetch-mode') === 'navigate' ||
+    (req.method === 'GET' && /text\/html/.test(req.get('accept') ?? ''));
+  if (!api && !navigation) return next();
+  try {
+    if (await productionAccountStatus(pool, principal) !== 'disabled') return next();
+    noStore(res);
+    if (api) return res.status(403).json({ code: 'ACCOUNT_DISABLED' });
+    return res.redirect(303, '/account-disabled');
+  } catch {
+    return noStore(res).sendStatus(503);
+  }
+});
+
 // A readable, non-authorizing browser cache namespace. Only the signed HttpOnly
 // session authenticates requests. Old pages send their original namespace.
 const contextName = '__Host-spectov-context';
@@ -126,6 +151,13 @@ async function startLogin(req, res, catalog, inventoryName) {
     noStore(res).sendStatus(503);
   }
 }
+upstream.get('/account-disabled', (_req, res) => page(res, 200, `
+  <h1>Your account has been disabled</h1>
+  <p>Your access to this inventory has been disabled by its Coordinator.</p>
+  <p>Please contact your Coordinator and request that they re-enable your account.</p>
+  <p>Your previous inventory records have not been deleted.</p>
+  <p><a href="/welcome">Return to homepage</a></p>`));
+
 upstream.get('/login', (req, res) => startLogin(req, res));
 upstream.get('/register', (_req, res) => {
   if (!registrationEnabled()) return noStore(res).sendStatus(404);
@@ -157,6 +189,7 @@ upstream.post('/register', express.urlencoded({extended:false, limit:'1kb'}), (r
 upstream.get('/login/callback', async (req, res) => {
   try {
     const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => attempts.take(req, state));
+    if (principal.disabled) return noStore(res).redirect(303, '/account-disabled');
     if (principal.choices) {
       const state = randomUUID();
       const selection = { ...principal, state, expiresAt: Date.now() + 300000 };
