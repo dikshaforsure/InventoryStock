@@ -73,11 +73,13 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
           assert.equal(body.get('code'), 'code');
           assert.equal(body.get('code_verifier'), expectedAttempt.verifier);
           if (tokenError) return Response.json({ error: 'invalid_grant' }, { status: 400 });
-          const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode({
+          const tokenClaims = {
             iss: issuer, aud: clientId, sub: 'IdP-Subject-Preserves-Case', exp: now + 300, iat: now,
-            auth_time: now, nonce: expectedAttempt.nonce, ...claims,
+            nonce: expectedAttempt.nonce, ...claims,
             email: 'ignored@example.test', tenant_id: 'untrusted-tenant', roles: ['coordinator'],
-          })}`;
+          };
+          if (expectedAttempt.requireRecentAuth && !Object.hasOwn(claims, 'auth_time')) tokenClaims.auth_time = now;
+          const payload = `${encode({ alg: 'RS256', kid: jwk.kid })}.${encode(tokenClaims)}`;
           const signature = sign('RSA-SHA256', Buffer.from(payload), wrongSignature ? otherKey : privateKey);
           return Response.json({ access_token: 'ignored-access-token', token_type: 'Bearer',
             ...(missingToken ? {} : { id_token: `${payload}.${signature.toString('base64url')}` }) });
