@@ -94,11 +94,27 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
           fail('id-token-claims');
         }
         const authenticatedAt = Date.now();
+        let reauthenticatedAt;
+        if (attempt.requireRecentAuth === true) {
+          const authTime = claims.auth_time;
+          const nowSeconds = Math.floor(authenticatedAt / 1000);
+          const authTimeMs = Math.floor(authTime * 1000);
+          const requestedAt = attempt.requireRecentAuthAt;
+          if (typeof authTime !== 'number' || !Number.isFinite(authTime) ||
+              !Number.isSafeInteger(requestedAt) || authTimeMs < requestedAt - 30_000 ||
+              authTime > nowSeconds + 30 || nowSeconds - authTime > 300) {
+            fail('recent-google-authentication-required');
+          }
+          reauthenticatedAt = Math.floor(authTime * 1000);
+        }
         stage = 'account-lookup';
         let account = await findProductionAccount(pool, { issuer: claims.iss, subject: claims.sub });
         // A verified identity mapped to a disabled account must never fall through to invite claiming
         // or registration. Return a distinct result without creating a session.
         if (account?.enabled === false) return { disabled: true };
+        // A destructive-action reauthentication is lookup-only: it must never claim an invite
+        // or create a new membership as a side effect of confirming deletion.
+        if (!account && attempt.requireRecentAuth === true) fail('reauthenticated-account-not-found');
         // An unknown identity may claim an open invite with its provider-verified email, once.
         if (!account) {
           if (!claimInvite) fail('no-account');
@@ -108,7 +124,8 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
           if (account?.choices) return account;
           if (!account) fail('no-account-and-no-open-invite-for-email');
         }
-        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt, sessionId: randomUUID() };
+        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt, sessionId: randomUUID(),
+          ...(reauthenticatedAt === undefined ? {} : { reauthenticatedAt }) };
       } catch (error) {
         // The caller learns nothing. The operator log gets the stage and the library's error code or message,
         // never tokens, codes, URLs or email addresses.

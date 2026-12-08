@@ -97,6 +97,48 @@ jobs:
         if: always() && steps.production-deps.outcome == 'success'
         run: npm test --prefix production
 
+      - name: Create isolated production migration database
+        id: production-db
+        if: always() && steps.production-deps.outcome == 'success'
+        run: |
+          node --input-type=module <<'NODE'
+          import pg from 'pg';
+          const client = new pg.Client({ connectionString: 'postgresql://postgres:postgres@localhost:5432/postgres' });
+          await client.connect();
+          await client.query('CREATE DATABASE spectov_production_test');
+          await client.end();
+          NODE
+
+      - name: Apply production migrations to isolated database
+        if: always() && steps.production-db.outcome == 'success'
+        run: node production/migrate.mjs
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_production_test
+
+      - name: Run permanent inventory deletion database tests
+        if: always() && steps.production-db.outcome == 'success'
+        run: node --test production/tenant-deletion.db.test.mjs
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_production_test
+
+      - name: Run permanent inventory deletion HTTP and OIDC integration tests
+        if: always() && steps.production-db.outcome == 'success'
+        run: node --test production/tenant-deletion.http.test.mjs
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_production_test
+
+      - name: Drop isolated production migration database
+        if: always() && steps.production-db.outcome == 'success'
+        run: |
+          node --input-type=module <<'NODE'
+          import pg from 'pg';
+          const client = new pg.Client({ connectionString: 'postgresql://postgres:postgres@localhost:5432/postgres' });
+          await client.connect();
+          await client.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='spectov_production_test' AND pid<>pg_backend_pid()");
+          await client.query('DROP DATABASE IF EXISTS spectov_production_test');
+          await client.end();
+          NODE
+
       - name: Upload browser failure diagnostics
         if: always()
         uses: actions/upload-artifact@v4

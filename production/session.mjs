@@ -26,8 +26,9 @@ export function sessions(secret, now = Date.now) {
   const mac = body => createHmac('sha256', secret).update(body).digest('base64url');
 
   return {
-    issue({ tenantId, userId, authenticatedAt, sessionId }) {
-      const body = Buffer.from(JSON.stringify([tenantId, userId, authenticatedAt, sessionId])).toString('base64url');
+    issue({ tenantId, userId, authenticatedAt, sessionId, reauthenticatedAt }) {
+      const recentAuth = Number.isSafeInteger(reauthenticatedAt) ? reauthenticatedAt : null;
+      const body = Buffer.from(JSON.stringify([tenantId, userId, authenticatedAt, sessionId, recentAuth])).toString('base64url');
       return cookie(sessionCookie, `${body}.${mac(body)}`, (authenticatedAt + sessionLifetimeMs - now()) / 1000);
     },
     clear: () => cookie(sessionCookie, '', 0),
@@ -40,12 +41,15 @@ export function sessions(secret, now = Date.now) {
       if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) return null;
       let fields;
       try { fields = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); } catch { return null; }
-      if (!Array.isArray(fields) || fields.length !== 4) return null;
-      const [tenantId, userId, authenticatedAt, sessionId] = fields;
+      if (!Array.isArray(fields) || (fields.length !== 4 && fields.length !== 5)) return null;
+      const [tenantId, userId, authenticatedAt, sessionId, reauthenticatedAt = null] = fields;
       const at = now();
       if (!slug.test(tenantId) || !slug.test(userId) || !uuid.test(sessionId) || !Number.isSafeInteger(authenticatedAt) ||
-          authenticatedAt > at + 60_000 || at >= authenticatedAt + sessionLifetimeMs) return null;
-      return { tenantId, userId, authenticatedAt, sessionId };
+          authenticatedAt > at + 60_000 || at >= authenticatedAt + sessionLifetimeMs ||
+          (reauthenticatedAt !== null && (!Number.isSafeInteger(reauthenticatedAt) ||
+            reauthenticatedAt > authenticatedAt + 30_000 || reauthenticatedAt > at + 30_000))) return null;
+      return { tenantId, userId, authenticatedAt, sessionId,
+        ...(reauthenticatedAt === null ? {} : { reauthenticatedAt }) };
     },
   };
 }

@@ -14,7 +14,7 @@ For local staging set `PUBLIC_ORIGIN=https://127.0.0.1:4184`, `TLS_PORT=4184`, `
 
 ## Empty database and administration
 
-Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus production migrations 012 through 020 in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
+Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus production migrations 012 through 021 in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects. The runtime database role must have the required SELECT/INSERT/UPDATE/DELETE permissions on the application tables and permission to create temporary tables for the inventory purge; the purge uses row-level DELETE statements and does not require TRUNCATE or runtime DDL privileges.
 
 Run each administrative operation with the intended production database configured and verified first. Tenant and user IDs are lower-case slugs of up to 64 characters. Subjects are case-sensitive opaque identifiers taken from the provider and the issuer must match the configured issuer exactly. A verified issuer and subject have one provisioned account mapping to one tenant in this foundation.
 
@@ -37,7 +37,26 @@ Catalog files contain a nonempty JSON array of `id`, `name`, `shelf`, `packSize`
 
 Install the isolated dependency with `npm install --prefix production` and run `npm test --prefix production` after installing the root dependencies. Configure an HTTPS issuer and a confidential `client_secret_basic` client that signs ID tokens with RS256. Supply `OIDC_CLIENT_SECRET_FILE` or an injected `OIDC_CLIENT_SECRET`. Register the exact HTTPS callback URL. The module uses openid-client for discovery, authorization code exchange, PKCE, state, nonce, ID-token signature and claim checks. Account resolution uses only the verified issuer and subject and checks whether the local account is enabled.
 
-`productionOidc(pool)` creates the login adapter. `beginLogin()` returns the provider URL and an attempt with a five-minute lifetime. Future HTTP wiring must store the attempt server-side with its initiating browser, consume it atomically by state, and construct the callback URL from the configured origin. `completeLogin(callbackUrl, takeAttempt)` returns the mapped local identity and verified authentication time. The caller owns session issuance and rotation, cookies, callback routing, tenant switching, provider logout and any subsequent authorization. Keep these paths closed until integration is authorized.
+`productionOidc(pool)` creates the login adapter. `beginLogin()` returns the provider URL and a five-minute, browser-bound attempt containing the OIDC state, nonce and PKCE verifier. The production HTTP server stores and consumes that attempt server-side. `completeLogin(callbackUrl, takeAttempt)` validates the callback and signed ID token, then resolves only the verified issuer and subject. Ordinary sign-in uses the verified callback time for the app session. The inventory-deletion reauthentication flow additionally requires a signed `auth_time` no earlier than the start of that specific reauthentication attempt (allowing 30 seconds of clock skew) and no more than five minutes old; it fails closed if the claim is missing or stale.
+
+## Permanent inventory deletion
+
+The Coordinator-only **Danger zone** is available at `/admin/delete-inventory`. It permanently deletes one tenant/inventory and its server-side data: member account mappings, pending invitations, device registrations, cross-device workspaces and editor leases, sessions and revocation records, catalog entries owned by that tenant, stocktake lines, counts, observations, conflicts, audit/delegation rows and approved report snapshots. Removing the account mappings frees those verified Google identities to join another inventory; it does not automatically invite them into one.
+
+Deletion requires all of the following: an enabled Coordinator in the inventory being deleted; a new Google OIDC authentication whose signed `auth_time` proves authentication began after the reauthentication attempt; a five-minute, one-use server-side challenge bound to that Coordinator, session and inventory-name hash; an exact, case-sensitive inventory-name match; and an explicit acknowledgement checkbox. Five incorrect name attempts invalidate the challenge.
+
+The purge runs in one database transaction. It locks the tenant, identity mappings and member session/write fences, checks unscoped legacy records and cross-tenant references, and deletes in foreign-key-safe order. Any ambiguous ownership, uncovered tenant-owned table, timeout or database error aborts the transaction; there is no partial application-level purge. Database triggers retain their normal immutability rules outside the transaction-specific delete path. The production readiness check now requires `021-tenant-deletion.sql`; apply migrations with `node production/migrate.mjs` before deploying the application build.
+
+**Operational limits:** devices already offline cannot be remotely signed out. Their existing offline lease may permit local work until its 24-hour expiry, but queued records cannot sync to the deleted inventory. Data in a member's browser is not remotely wiped. Database-provider backups, WAL archives or snapshots may retain historical copies until their configured retention period expires. A successful application purge therefore means no remaining live rows for that tenant in the application schema, not forensic erasure from provider backups or offline devices.
+
+Run the destructive-flow tests only against a disposable migrated database:
+
+```sh
+npm test --prefix production
+node --test production/tenant-deletion.db.test.mjs production/tenant-deletion.http.test.mjs
+```
+
+The database tests create and purge synthetic tenants and verify that other tenants and global catalog rows remain intact. Never point these tests at a real inventory database.
 
 ## Sign-in
 
@@ -63,7 +82,7 @@ Render terminates HTTPS and forwards plain HTTP to `PORT`; `INGRESS=platform` ru
 2. Render → New → Blueprint → this repository. Fill `PUBLIC_ORIGIN`, `OIDC_REDIRECT_URI`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `PILOT_COORDINATOR_EMAIL`.
 3. Open the site and sign in with the Coordinator's Google account. Open `/admin/catalog` to add your own items (one per line: item ID, name, shelf, pack size, on hand; re-entering an item ID updates it), and `/admin/invites` to invite people by their Google email with a user ID. On People you can also withdraw an unused invite, disable a member (which signs them out everywhere and blocks sign-in), re-enable them, or permanently remove a joined/disabled member. Removal ends all sessions, deletes the membership mapping and anonymizes the old invite email; saved private work and stocktake history are retained. The old user ID is retired, so invite the same email with a new user ID. On Catalog, Remove takes an item out of new counts. Then create a count, assign lines to those user IDs and delegate a Reviewer or conflict resolver in the app.
 
-   The Coordinator's screens share one layout: a top bar, a sidebar (Work: Dashboard, Set up a count, Reports; Manage: People, Catalog; Settings: Offline devices) and a footer. The Dashboard shows open, waiting-for-review and approved counts, overall progress, what needs attention and every count's actions; it refreshes every 15 seconds. People lists everyone under Coordinators, Counters, Reviewers, Conflict resolvers, Joined with no task yet, Invited and Disabled, each with their open tasks; "Give a task" opens a count's assign screen with that person already chosen (Select all lines, then Assign), where the Reviewer and conflict resolver are delegated too. Reports lists every count's progress and opens each approved count's final report with its CSV. Opening the bare site address with nothing to count lands on the Dashboard.
+   The Coordinator's screens share one layout: a top bar, a sidebar (Work: Dashboard, Set up a count, Reports; Manage: People, Catalog; Settings: Offline devices; Danger zone) and a footer. The Dashboard shows open, waiting-for-review and approved counts, overall progress, what needs attention and every count's actions; it refreshes every 15 seconds. People lists everyone under Coordinators, Counters, Reviewers, Conflict resolvers, Joined with no task yet, Invited and Disabled, each with their open tasks; "Give a task" opens a count's assign screen with that person already chosen (Select all lines, then Assign), where the Reviewer and conflict resolver are delegated too. Reports lists every count's progress and opens each approved count's final report with its CSV. Opening the bare site address with nothing to count lands on the Dashboard.
 4. Devices need no setup: every signed-in phone, tablet or laptop can keep counting offline for up to 24 hours after sign-in. Counter drafts save as they are typed and sync by themselves; recordings made offline send by themselves after reconnecting. Another device signing in opens the latest synced draft. If another device took over a line meanwhile, the first device asks to sign in again before sending.
 
 Suggested demo roles: one Coordinator (you), two counters (`counter-1`, `counter-2`), one Reviewer who is also the conflict resolver (`reviewer-1`).
@@ -74,7 +93,7 @@ After a Reviewer approves a count, its final report (count → Open final report
 
 ## Open registration
 
-Deploy the compatible build with registration disabled and wait for readiness on migration 020.
+Deploy the compatible build with registration disabled and wait for readiness on migration 021.
 Keep the existing database, session secret, Google client and callback URI. For a restricted
 runtime database role, allow tenant, account and Coordinator inserts, catalog upserts and
 invitation claims. On Render, set `COORDINATOR_REGISTRATION=true` on the deployed service

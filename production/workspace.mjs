@@ -1,5 +1,6 @@
 import express from 'express';
 import { transaction } from './config.mjs';
+import { live } from '../dist/server/sessions.js';
 
 // /api/workspace: cross-device resume. The client captures a screen's unfinished state on the device and
 // syncs it here only when the user asks; another device lists it and resumes it. A sync based on an older
@@ -33,6 +34,7 @@ export function registerWorkspace(app, { pool, origin, liveSession }) {
       return res.sendStatus(400);
     }
     const result = await transaction(pool, async db => {
+      if (!await live(db, principal)) return { unauthorized: true };
       const { rows: [current] } = await db.query(`SELECT * FROM production_workspace WHERE tenant_id=$1 AND user_id=$2
         AND key=$3 FOR UPDATE`, [principal.tenantId, principal.userId, key]);
       if (current && current.version !== baseVersion && force !== true) return { conflict: row(current) };
@@ -44,6 +46,7 @@ export function registerWorkspace(app, { pool, origin, liveSession }) {
       return { saved: row(saved) };
     });
     res.set('Cache-Control', 'no-store');
+    if (result.unauthorized) return res.sendStatus(401);
     if (result.conflict) return res.status(409).json({ current: result.conflict });
     res.json(result.saved);
   });
@@ -53,8 +56,13 @@ export function registerWorkspace(app, { pool, origin, liveSession }) {
     if (!principal) return;
     const key = typeof req.query.key === 'string' ? req.query.key : '';
     if (!keyPattern.test(key)) return res.sendStatus(400);
-    await pool.query('DELETE FROM production_workspace WHERE tenant_id=$1 AND user_id=$2 AND key=$3',
-      [principal.tenantId, principal.userId, key]);
+    const deleted = await transaction(pool, async db => {
+      if (!await live(db, principal)) return false;
+      await db.query('DELETE FROM production_workspace WHERE tenant_id=$1 AND user_id=$2 AND key=$3',
+        [principal.tenantId, principal.userId, key]);
+      return true;
+    });
+    if (!deleted) return res.set('Cache-Control', 'no-store').sendStatus(401);
     res.set('Cache-Control', 'no-store').sendStatus(204);
   });
 }

@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import express from 'express';
 import { createApp } from '../dist/server/app.js';
 import { hostedPolicy } from '../dist/server/policy.js';
-import { admit } from '../dist/server/sessions.js';
+import { admit, sessionKey } from '../dist/server/sessions.js';
 import { database, httpsUrl, required, secret } from './config.mjs';
 import { registerCatalogPage } from './catalog.mjs';
 import { registerDevicePage } from './devices.mjs';
@@ -14,8 +14,9 @@ import { registerWorkspace } from './workspace.mjs';
 import { registerEditor } from './editor.mjs';
 import { welcomePage } from './welcome.mjs';
 import { registerPeople } from './people.mjs';
+import { registerTenantDeletionRoutes, hasFreshAuthentication } from './tenant-deletion.mjs';
 import { resolveMembership, registrationEnabled, normalizeInventoryName, DEFAULT_INVENTORY_NAME } from './registration.mjs';
-import { escape, registerInvitePage } from './invites.mjs';
+import { coordinatorOf, escape, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { productionAccountStatus } from './account-removal.mjs';
 import { loginAttempts, sessions } from './session.mjs';
@@ -80,7 +81,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='020-tenant-display-names.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='021-tenant-deletion.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.
@@ -103,10 +104,14 @@ upstream.use(async (req, res, next) => {
     (req.method === 'GET' && /text\/html/.test(req.get('accept') ?? ''));
   if (!api && !navigation) return next();
   try {
-    if (await productionAccountStatus(pool, principal) !== 'disabled') return next();
+    const status = await productionAccountStatus(pool, principal);
+    if (status === 'enabled') return next();
     noStore(res);
-    if (api) return res.status(403).json({ code: 'ACCOUNT_DISABLED' });
-    return res.redirect(303, '/account-disabled');
+    if (api) {
+      if (status === 'disabled') return res.status(403).json({ code: 'ACCOUNT_DISABLED' });
+      return res.sendStatus(401);
+    }
+    return res.redirect(303, status === 'disabled' ? '/account-disabled' : '/welcome');
   } catch {
     return noStore(res).sendStatus(503);
   }
@@ -188,8 +193,29 @@ upstream.post('/register', express.urlencoded({extended:false, limit:'1kb'}), (r
 });
 upstream.get('/login/callback', async (req, res) => {
   try {
-    const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => attempts.take(req, state));
+    let consumedAttempt;
+    const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => {
+      consumedAttempt = attempts.take(req, state);
+      return consumedAttempt;
+    });
     if (principal.disabled) return noStore(res).redirect(303, '/account-disabled');
+
+    const reauth = consumedAttempt?.tenantDeletionReauth;
+    if (reauth) {
+      const current = session.read(req);
+      if (!current || current.tenantId !== reauth.tenantId || current.userId !== reauth.userId ||
+          sessionKey(current) !== reauth.sessionKey ||
+          principal.tenantId !== reauth.tenantId || principal.userId !== reauth.userId ||
+          await productionAccountStatus(pool, current) !== 'enabled' || !await admit(pool, current)) {
+        return rejected(res);
+      }
+      const { rowCount: coordinator } = await pool.query(
+        'SELECT 1 FROM count_coordinator WHERE tenant_id=$1 AND actor=$2 AND enabled',
+        [current.tenantId, current.userId]);
+      if (!coordinator) return rejected(res);
+      return noStore(res).append('Set-Cookie', session.issue(principal))
+        .append('Set-Cookie', contextCookie(principal)).redirect(303, '/admin/delete-inventory');
+    }
     if (principal.choices) {
       const state = randomUUID();
       const selection = { ...principal, state, expiresAt: Date.now() + 300000 };
@@ -210,7 +236,8 @@ const signedInEntry = (await readFile(new URL('../dist/client/index.html', impor
   .replace('<head>', `<head><script>history.replaceState(null,'','/?signed-in=1#/counts');</script>`);
 upstream.get('/signed-in', async (req,res) => {
   const principal = session.read(req);
-  if (!principal || !await admit(pool, principal)) return noStore(res).redirect(303,'/welcome');
+  if (!principal || await productionAccountStatus(pool, principal) !== 'enabled' ||
+      !await admit(pool, principal)) return noStore(res).redirect(303,'/welcome');
   noStore(res).type('html').send(signedInEntry);
 });
 function finishLogin(res, principal) {
@@ -251,7 +278,8 @@ upstream.get(['/', '/index.html'], async (req, res, next) => {
 upstream.get('/welcome', async (req, res) => {
   const principal = session.read(req);
   try {
-    if (principal && await admit(pool, principal)) return noStore(res).redirect(303, '/?signed-in=1#/counts');
+    if (principal && await productionAccountStatus(pool, principal) === 'enabled' &&
+        await admit(pool, principal)) return noStore(res).redirect(303, '/?signed-in=1#/counts');
   } catch { /* show the page */ }
   noStore(res).type('html').send(welcomePage(iconSvg, registrationEnabled()));
 });
@@ -337,7 +365,8 @@ table td[data-label]::before{content:attr(data-label);flex:none;color:#786F64;fo
 td.actions{flex-wrap:wrap;justify-content:flex-start;white-space:normal}td.actions::before{flex-basis:100%}form.inline{flex-wrap:wrap}
 label{display:flex;width:100%;margin-right:0}input,select{width:100%}.row{flex-direction:column;align-items:stretch}}`;
 const sections = [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'Counts'], ['reports', '/#/reports', 'Reports'],
-  ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']];
+  ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog'],
+  ['danger', '/admin/delete-inventory', 'Danger zone']];
 const mainnav = active => `<nav class="mainnav" aria-label="Sections">${sections.map(([id, href, label]) =>
   `<a href="${href}"${id === active ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 // The profile button reads the signed-in person from /api/me in the browser, like the app's own header.
@@ -381,10 +410,34 @@ ${active ? `<div class="content">${backButton}<main>${body}</main>${footer}</div
 };
 const liveSession = async req => {
   const principal = session.read(req);
-  return principal && await admit(pool, principal) ? principal : null;
+  if (!principal || await productionAccountStatus(pool, principal) !== 'enabled') return null;
+  return await admit(pool, principal) ? principal : null;
 };
 
+const deletionCoordinator = coordinatorOf(pool, liveSession);
+upstream.get('/admin/delete-inventory/reauth', async (req, res) => {
+  const principal = await deletionCoordinator(req).catch(() => null);
+  if (!principal) return page(res, 403, '<h1>Access denied</h1><p>Only a signed-in Coordinator can reauthenticate.</p>');
+  if (hasFreshAuthentication(principal)) return noStore(res).redirect(303, '/admin/delete-inventory');
+  try {
+    const { authorizationUrl, attempt } = await login.beginLogin();
+    attempt.requireRecentAuth = true;
+    attempt.requireRecentAuthAt = Date.now();
+    attempt.tenantDeletionReauth = {
+      tenantId: principal.tenantId,
+      userId: principal.userId,
+      sessionKey: sessionKey(principal)
+    };
+    return noStore(res).append('Set-Cookie', attempts.put(req, attempt)).redirect(303, authorizationUrl.href);
+  } catch {
+    return noStore(res).sendStatus(503);
+  }
+});
+
 registerInvitePage(upstream, { pool, origin, liveSession, page });
+registerTenantDeletionRoutes(upstream, {
+  pool, origin, liveSession, page, clearSession: () => session.clear()
+});
 registerDevicePage(upstream, { pool, origin, liveSession, page });
 registerCatalogPage(upstream, { pool, origin, liveSession, page });
 registerWorkspace(upstream, { pool, origin, liveSession });

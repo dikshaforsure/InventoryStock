@@ -175,6 +175,44 @@ for (const [name, claims] of Object.entries({
   });
 }
 
+test('deletion reauthentication requires a recent provider-authenticated auth_time', async () => {
+  const fresh = await fixture();
+  fresh.attempt.requireRecentAuth = true;
+  fresh.attempt.requireRecentAuthAt = Date.now() - 10_000;
+  const principal = await fresh.complete();
+  assert.ok(Number.isSafeInteger(principal.reauthenticatedAt));
+  assert.ok(Math.abs(principal.reauthenticatedAt - Date.now()) < 5_000);
+
+  for (const claims of [{ auth_time: 1 }, { auth_time: undefined }]) {
+    const stale = await fixture({ claims });
+    stale.attempt.requireRecentAuth = true;
+    stale.attempt.requireRecentAuthAt = Date.now() - 10_000;
+    await assert.rejects(stale.complete(), /^Error: OIDC login rejected$/);
+    assert.deepEqual(stale.counts(), { exchanges: 1, lookups: 0 });
+  }
+});
+
+test('deletion reauthentication rejects auth_time that predates the Google reauthentication attempt', async () => {
+  const flow = await fixture({ claims: { auth_time: Math.floor(Date.now() / 1000) - 90 } });
+  flow.attempt.requireRecentAuth = true;
+  flow.attempt.requireRecentAuthAt = Date.now() - 10_000;
+  await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
+});
+
+test('deletion reauthentication cannot claim an invitation or create another membership', async () => {
+  let claims = 0;
+  const flow = await fixture({
+    registered: false,
+    claimInvite: async () => { claims++; return { tenantId: 'other-tenant', userId: 'coordinator' }; }
+  });
+  flow.attempt.requireRecentAuth = true;
+  flow.attempt.requireRecentAuthAt = Date.now() - 10_000;
+  await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+  assert.equal(claims, 0);
+  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
+});
+
 test('valid ID token for an unknown account is denied without an invite', async () => {
   const flow = await fixture({ registered: false });
   await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);

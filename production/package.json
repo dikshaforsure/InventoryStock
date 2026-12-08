@@ -6,7 +6,7 @@
     "node": ">=22.16"
   },
   "scripts": {
-    "test": "node --test oidc.test.mjs account-removal.test.mjs"
+    "test": "node --test oidc.test.mjs account-removal.test.mjs tenant-deletion.test.mjs"
   },
   "dependencies": {
     "openid-client": "6.8.2",

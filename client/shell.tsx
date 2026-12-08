@@ -33,7 +33,8 @@ export { hostedDevice };
 type Link = [id: string, href: string, label: string];
 const nav: Record<Role, Link[]> = {
   coordinator: [['dashboard', '/#/counts', 'Overview'], ['setup', '/#/setup', 'Counts'], ['reports', '/#/reports', 'Reports'],
-    ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog']],
+    ['people', '/admin/invites', 'People'], ['catalog', '/admin/catalog', 'Catalog'],
+    ['danger', '/admin/delete-inventory', 'Danger zone']],
   counter: [['dashboard', '/#/counts', 'Overview']],
   reviewer: [['dashboard', '/#/counts', 'Overview']],
   // The conflict screen opens from Open conflicts, and only when there is something to resolve.
