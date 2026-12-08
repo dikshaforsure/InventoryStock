@@ -31,7 +31,8 @@ test('Coordinator must reauthenticate with Google, type the exact inventory name
   const keepSubject = 'delete-keep-' + suffix;
   const inventoryName = 'Warehouse Delete ' + suffix;
 
-  assert.equal((await staging.admin('tenant', tenant)).code, 0);
+  const tenantProvision = await staging.admin('tenant', tenant);
+  assert.equal(tenantProvision.code, 0, tenantProvision.out || 'Tenant provisioning failed without output.');
   assert.equal((await staging.admin('user', tenant, 'coordinator', staging.issuer, coordinatorSubject)).code, 0);
   assert.equal((await staging.admin('role', tenant, 'coordinator', 'coordinator')).code, 0);
   assert.equal((await staging.admin('user', tenant, 'counter-one', staging.issuer, memberSubject)).code, 0);
