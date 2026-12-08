@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { DEFAULT_INVENTORY_NAME, normalizeInventoryName, resolveMembership } from './registration.mjs';
+
+const previousRegistration = process.env.COORDINATOR_REGISTRATION;
+before(() => { process.env.COORDINATOR_REGISTRATION = 'true'; });
+after(() => { if (previousRegistration === undefined) delete process.env.COORDINATOR_REGISTRATION;
+  else process.env.COORDINATOR_REGISTRATION = previousRegistration; });
 
 function mockPool({ existing = null, failAt } = {}) {
   const statements = [];
