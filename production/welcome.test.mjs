@@ -34,7 +34,8 @@ test('the small information control opens an accessible Coordinator setup summar
   assert.match(html, /Start a stocktake/);
   assert.match(html, /Finish and approve/);
   assert.match(html, /position:absolute/);
-  assert.match(html, /\.coordinator-guide\{position:absolute;top:auto;bottom:calc\(100% \\+ \.55rem\)/);
+  assert.match(html, /\.hero\{position:relative;z-index:2/);
+  assert.match(html, /\.coordinator-guide\{position:absolute;top:auto;bottom:calc\(100% \+ \.55rem\)/);
   assert.match(html, /max-height:min\(22rem,calc\(100vh - 7rem\)\);overflow-y:auto/);
   assert.match(html, /overscroll-behavior:contain/);
 });
