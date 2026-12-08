@@ -73,10 +73,25 @@ test('Coordinator must reauthenticate with Google, type the exact inventory name
   assert.match(dangerPage.body, /Reauthenticate with Google/);
   assert.ok(dangerPage.body.includes(inventoryName));
 
-  const reauthStart = await staging.request(staging.origin + '/admin/delete-inventory/reauth', {
+  const reauthInstructions = await staging.request(staging.origin + '/admin/delete-inventory/reauth', {
     headers: { cookie: oldCookie, ...staging.navigate }
   });
+  assert.equal(reauthInstructions.status, 200);
+  assert.match(reauthInstructions.body, /Google does not allow this app to force a fresh Google Account sign-in/);
+  assert.match(reauthInstructions.body, /sign out of your Google account/);
+
+  const oldContextValue = oldContext.slice(oldContext.indexOf('=') + 1);
+  const reauthStart = await staging.request(staging.origin + '/admin/delete-inventory/reauth', {
+    method: 'POST',
+    headers: { cookie: oldCookie, origin: staging.origin },
+    form: { pageContext: oldContextValue }
+  });
   assert.equal(reauthStart.status, 303);
+  const authorization = new URL(reauthStart.headers.location);
+  assert.deepEqual(JSON.parse(authorization.searchParams.get('claims')), {
+    id_token: { auth_time: { essential: true } }
+  });
+  assert.equal(authorization.searchParams.has('max_age'), false);
   const reauthBinding = cookieValue(reauthStart.headers['set-cookie'], '__Host-spectov-login') ?? signIn.binding;
   const authorize = await staging.request(reauthStart.headers.location);
   assert.equal(authorize.status, 302);
