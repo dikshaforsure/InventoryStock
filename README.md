@@ -88,7 +88,7 @@ While you work, the **StateSync engine in the browser** saves your state. When t
 
 ---
 
-## Recent changes (December 8, 2026)
+## Later changes
 
 The following capabilities were added or completed in the current release:
 
@@ -98,7 +98,7 @@ The following capabilities were added or completed in the current release:
 - **Permanent inventory deletion:** the Coordinator-only **Danger zone** provides a separate, irreversible inventory purge. It requires an active Coordinator session, a one-use challenge bound to that session, an exact case-sensitive inventory-name match and an explicit acknowledgement. The challenge expires after five minutes and is invalidated after five incorrect name attempts. The purge runs in one transaction and refuses to commit if ownership is ambiguous, cross-tenant references exist or an inventory-owned table is not covered. An already-offline device cannot be remotely wiped; its offline lease may remain usable until expiry, local browser data is not erased remotely, and provider backups may retain historical copies.
 - **Role and welcome guidance:** all four role Overviews now have compact, expandable **Know more** workflow guides. The welcome page separates invited-user Google sign-in from new-Coordinator registration and includes a small information control with a Coordinator setup summary. Registration-disabled deployments do not expose a working registration link.
 - **Account/session isolation:** a disabled account receives a dedicated access-denied experience instead of silently falling through to registration. Browser working-state caches are scoped to the signed-in context so switching identities locks the prior context instead of opening its saved work under another account.
-- **Verification:** the production CI workflow was expanded to cover build, unit, database/migration invariants, API routes, browser regression, OIDC/account behavior and isolated permanent-inventory-deletion database and HTTP integration tests. The full suite passed for the promoted application source on December 8, 2026 ([CI run](https://github.com/dikshaforsure/InventoryStock/actions/runs/48122313158)).
+- **Verification:** the production CI workflow was expanded to cover build, unit, database/migration invariants, API routes, browser regression, OIDC/account behavior and isolated permanent-inventory-deletion database and HTTP integration tests.
 
 ---
 
