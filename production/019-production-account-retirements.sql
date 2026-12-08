@@ -1,6 +1,5 @@
 -- Permanent membership removal for the hosted production pilot.
 -- Access mappings and invitation PII can be removed; history, private workspace and session records remain.
-BEGIN;
 
 CREATE TABLE production_account_retirement (
   tenant_id text NOT NULL REFERENCES production_tenant(id),
@@ -14,7 +13,8 @@ CREATE TABLE production_account_retirement (
 CREATE OR REPLACE FUNCTION refuse_account_retirement_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'Account retirement history is append-only' USING ERRCODE = 'check_violation';
-END $$;
+END;
+$$;
 CREATE TRIGGER production_account_retirement_append_only
   BEFORE UPDATE OR DELETE ON production_account_retirement
   FOR EACH ROW EXECUTE FUNCTION refuse_account_retirement_change();
@@ -30,12 +30,11 @@ BEGIN
     RAISE EXCEPTION 'This user ID has been permanently retired' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
-END $$;
+END;
+$$;
 CREATE TRIGGER production_account_retired_id
   BEFORE INSERT OR UPDATE OF tenant_id, user_id ON production_account
   FOR EACH ROW EXECUTE FUNCTION refuse_retired_production_user_id();
 CREATE TRIGGER production_invite_retired_id
   BEFORE INSERT OR UPDATE OF tenant_id, user_id ON production_invite
   FOR EACH ROW EXECUTE FUNCTION refuse_retired_production_user_id();
-
-COMMIT;
