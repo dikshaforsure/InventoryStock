@@ -86,7 +86,7 @@ export function registerPeople(app, { pool, liveSession, origin }) {
     const principal = await coordinator(req).catch(() => null);
     if (!principal) return res.sendStatus(403);
     const rawName = typeof req.body?.tenantName === 'string' ? req.body.tenantName.trim() : '';
-    const tenantName = rawName && rawName.length <= 80 && !/[\\u0000-\\u001f\\u007f]/.test(rawName) ? rawName : null;
+    const tenantName = rawName && rawName.length <= 80 && !/[\u0000-\u001f\u007f]/.test(rawName) ? rawName : null;
     if (!tenantName) return res.status(400).json({ error: 'Enter an inventory name of up to 80 characters.' });
     try {
       await coordinatorWrite(pool, principal, async db => {

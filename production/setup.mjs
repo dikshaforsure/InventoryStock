@@ -10,7 +10,7 @@ if (process.env.PILOT_TENANT || process.env.PILOT_COORDINATOR_EMAIL) {
   const pool = await database();
   try {
     await transaction(pool, async db => {
-      const inserted = await db.query('INSERT INTO production_tenant(id, display_name) VALUES ($1, 'My Inventory') ON CONFLICT DO NOTHING', [tenantId]);
+      const inserted = await db.query('INSERT INTO production_tenant(id, display_name) VALUES ($1,$2) ON CONFLICT DO NOTHING', [tenantId, 'My Inventory']);
       if (!inserted.rowCount) return;
       await createInvite(db, { tenantId, email: required('PILOT_COORDINATOR_EMAIL'),
         userId: process.env.PILOT_COORDINATOR_ID ?? 'coordinator', coordinator: true, invitedBy: 'production-admin' });
