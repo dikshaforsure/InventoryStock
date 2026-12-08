@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [prod-pilot]
+  pull_request:
+    branches: [prod-pilot]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (no deployment)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: spectov_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d spectov_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/spectov_test
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            production/package-lock.json
+
+      - name: Install application dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build application
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm run test:unit
+
+      - name: Prepare isolated test database
+        run: npm run db:seed
+
+      - name: Run database migration and invariant tests
+        run: npm run test:db
+
+      - name: Run API route inventory tests
+        run: npm run test:routes
+
+      - name: Install Chromium for browser tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser regression tests
+        run: npm run test:browser
+
+      - name: Install production OIDC test dependencies
+        run: npm ci --prefix production --no-audit --no-fund
+
+      - name: Run production OIDC and account tests
+        run: npm test --prefix production
