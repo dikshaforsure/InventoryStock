@@ -1515,3 +1515,26 @@ reference across pilot setup and migration reruns. The hosted checks exercised s
 creation, verified invitation selection, duplicate local item codes and count UUIDs, two-device
 checkpoint resume, account disabling, and stale-session rejection. The Edge registration
 check covered a shared browser, stale admin form and offline reload under the second account.
+
+
+### 2026-12-08 · Permanent Coordinator member removal on prod-pilot
+
+Implementation pushed in `94c494a21657eadd9ae90e6b0f27be92123b81a8` by Diksha Anand.
+Feature scope: a same-tenant Coordinator can permanently remove a joined or disabled member.
+Self-removal and removal of the last enabled Coordinator are rejected. Removal serializes with
+Coordinator administration and OIDC account lookup, revokes sessions, records an append-only
+retired user ID, anonymizes invitation-email history, and deletes the live membership mapping.
+Re-invitation remains possible using the same email and a new user ID. Workspace/editor drafts,
+session/revocation records, assignment/delegation history, stocktake records, reports and audit
+history are deliberately retained.
+
+Local checks: Node.js 22.16.0 syntax checks passed for the account-removal helper, its focused
+unit-test file, and the new Playwright spec. The focused unit checks passed 9/9 against the local
+helper/test copy. The OIDC unit fixture was updated to exercise the shared identity lock.
+
+Not run in this environment: the full production unit suite, application build, PostgreSQL migration
+019 against a disposable database, and the Playwright/PostgreSQL browser integration test. The
+runtime has no PostgreSQL server/client or installed `pg`, `openid-client`, and
+`@playwright/test` dependencies; a source checkout could not be fetched into the runtime.
+The browser/database regression spec is committed for execution in the project test environment.
+No GitHub Actions run was configured for this push. `main` was not changed.
