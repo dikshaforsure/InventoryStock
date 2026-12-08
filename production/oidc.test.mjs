@@ -13,7 +13,7 @@ const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-key', alg: 'RS2
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 async function fixture({ claims = {}, wrongSignature = false, missingToken = false, registered = true,
-  accountEnabled = true, discoveryIssuer = issuer, tokenError = false, claimInvite } = {}) {
+  accountEnabled = true, discoveryIssuer = issuer, tokenError = false, claimInvite, beginOptions } = {}) {
   const metadata = {
     issuer: discoveryIssuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
     jwks_uri: `${issuer}/jwks`, id_token_signing_alg_values_supported: ['RS256'],
@@ -64,6 +64,8 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
           // client_secret_post, with the client ID unencoded: Google does not decode a Basic header.
           assert.equal(new Headers(options.headers).get('authorization'), null);
           const body = new URLSearchParams(options.body);
+          const rawClientId = options.body.split('&').find(part => part.startsWith('client_id='));
+          assert.equal(rawClientId, `client_id=${clientId}`, 'the hyphenated client ID must not be percent-escaped in client_secret_post');
           assert.equal(body.get('client_id'), clientId);
           assert.equal(body.get('client_secret'), clientSecret);
           assert.equal(body.get('redirect_uri'), redirectUri);
@@ -83,7 +85,7 @@ async function fixture({ claims = {}, wrongSignature = false, missingToken = fal
       }
     },
   });
-  const { authorizationUrl, attempt } = await login.beginLogin();
+  const { authorizationUrl, attempt } = await login.beginLogin(beginOptions);
   expectedAttempt = attempt;
   const attempts = new Map([[attempt.state, attempt]]);
   const callback = new URL(redirectUri);
@@ -104,7 +106,8 @@ test('authorization code with PKCE, state and nonce maps only the verified issue
   const params = authorizationUrl.searchParams;
   assert.equal(params.get('response_type'), 'code');
   assert.equal(params.get('scope'), 'openid');
-  assert.equal(params.get('max_age'), '0');
+  assert.equal(params.has('max_age'), false);
+  assert.equal(params.has('claims'), false);
   assert.equal(params.get('prompt'), 'select_account');
   assert.equal(params.get('state'), attempt.state);
   assert.equal(params.get('nonce'), attempt.nonce);
@@ -175,27 +178,36 @@ for (const [name, claims] of Object.entries({
   });
 }
 
-test('deletion reauthentication requires a recent provider-authenticated auth_time', async () => {
-  const fresh = await fixture();
-  fresh.attempt.requireRecentAuth = true;
-  fresh.attempt.requireRecentAuthAt = Date.now() - 10_000;
-  const principal = await fresh.complete();
+const deletionReauth = { requireRecentAuth: true };
+
+test('deletion reauthentication explicitly requests auth_time and binds it to the attempt start', async () => {
+  const flow = await fixture({ beginOptions: deletionReauth });
+  const params = flow.authorizationUrl.searchParams;
+  assert.deepEqual(JSON.parse(params.get('claims')), {
+    id_token: { auth_time: { essential: true } }
+  });
+  assert.equal(params.has('max_age'), false, 'Google does not support app-forced Google Account reauthentication');
+  assert.equal(flow.attempt.requireRecentAuth, true);
+  assert.ok(Number.isSafeInteger(flow.attempt.requireRecentAuthAt));
+  const principal = await flow.complete();
   assert.ok(Number.isSafeInteger(principal.reauthenticatedAt));
   assert.ok(Math.abs(principal.reauthenticatedAt - Date.now()) < 5_000);
-
-  for (const claims of [{ auth_time: 1 }, { auth_time: undefined }]) {
-    const stale = await fixture({ claims });
-    stale.attempt.requireRecentAuth = true;
-    stale.attempt.requireRecentAuthAt = Date.now() - 10_000;
-    await assert.rejects(stale.complete(), /^Error: OIDC login rejected$/);
-    assert.deepEqual(stale.counts(), { exchanges: 1, lookups: 0 });
-  }
 });
 
-test('deletion reauthentication rejects auth_time that predates the Google reauthentication attempt', async () => {
-  const flow = await fixture({ claims: { auth_time: Math.floor(Date.now() / 1000) - 90 } });
-  flow.attempt.requireRecentAuth = true;
-  flow.attempt.requireRecentAuthAt = Date.now() - 10_000;
+test('deletion reauthentication rejects auth_time that predates the request', async () => {
+  const flow = await fixture({
+    claims: { auth_time: Math.floor(Date.now() / 1000) - 90 },
+    beginOptions: deletionReauth
+  });
+  await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
+  assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
+});
+
+test('deletion reauthentication rejects a missing auth_time claim', async () => {
+  const flow = await fixture({
+    claims: { auth_time: undefined },
+    beginOptions: deletionReauth
+  });
   await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
   assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 0 });
 });
@@ -204,10 +216,9 @@ test('deletion reauthentication cannot claim an invitation or create another mem
   let claims = 0;
   const flow = await fixture({
     registered: false,
+    beginOptions: deletionReauth,
     claimInvite: async () => { claims++; return { tenantId: 'other-tenant', userId: 'coordinator' }; }
   });
-  flow.attempt.requireRecentAuth = true;
-  flow.attempt.requireRecentAuthAt = Date.now() - 10_000;
   await assert.rejects(flow.complete(), /^Error: OIDC login rejected$/);
   assert.equal(claims, 0);
   assert.deepEqual(flow.counts(), { exchanges: 1, lookups: 1 });
