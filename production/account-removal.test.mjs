@@ -192,3 +192,28 @@ test('account status distinguishes disabled, enabled and missing memberships', a
     assert.deepEqual(calls[0].params, ['pilot', 'counter-1']);
   }
 });
+
+test('disabling an account locks its verified identity before disabling and revoking sessions', async () => {
+  const calls = [];
+  const db = { async query(sql, params = []) {
+    const normalized = sql.replace(/\\s+/g, ' ').trim();
+    calls.push({ sql: normalized, params });
+    if (normalized.startsWith('SELECT issuer, subject FROM production_account')) {
+      return { rowCount: 1, rows: [{ issuer: identity.issuer, subject: identity.subject }] };
+    }
+    if (normalized.includes('pg_advisory_xact_lock')) return { rowCount: 1, rows: [] };
+    if (normalized.startsWith('UPDATE production_account SET enabled=false')) return { rowCount: 1, rows: [] };
+    if (normalized.startsWith('INSERT INTO session_revocation')) return { rowCount: 1, rows: [] };
+    if (normalized.startsWith('UPDATE auth_session')) return { rowCount: 2, rows: [] };
+    throw new Error('Unexpected SQL: ' + normalized);
+  } };
+  const { disableAccount } = await import('./invites.mjs');
+  await disableAccount(db, 'pilot', 'counter-1', 'coordinator-1');
+  const identityLock = calls.findIndex(call => call.params[0] === JSON.stringify([
+    'production-account-identity', identity.issuer, identity.subject,
+  ]));
+  const disable = calls.findIndex(call => call.sql.startsWith('UPDATE production_account SET enabled=false'));
+  const revoke = calls.findIndex(call => call.sql.startsWith('INSERT INTO session_revocation'));
+  const endSessions = calls.findIndex(call => call.sql.startsWith('UPDATE auth_session'));
+  assert.ok(identityLock >= 0 && identityLock < disable && disable < revoke && revoke < endSessions);
+});
