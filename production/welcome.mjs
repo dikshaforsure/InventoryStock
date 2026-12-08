@@ -15,7 +15,7 @@ const freight = [
   container(622, 22, 104, 42, '#5E9C86', '#2F6B5A'), box(740, 36, 34, 28, '#D7B07A', '#A9834D', '#E8C996'),
 ].join('');
 
-export function welcomePage(iconSvg) {
+export function welcomePage(iconSvg, registration = false) {
   const logo = iconSvg.replace('<svg ', '<svg class="logo" role="img" aria-label="InventoryStocks" ');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1C3A33">
@@ -103,7 +103,7 @@ footer{position:relative;z-index:1;text-align:center;font-size:.78rem;color:#86A
     <div><svg width="34" height="44" viewBox="0 0 34 44"><rect x="5" y="1" width="24" height="42" rx="5" fill="#FFFDF9" opacity=".9"/><rect x="8" y="6" width="18" height="30" rx="1" fill="#2F6B5A"/><rect x="11" y="12" width="9" height="3" rx="1" fill="#E9A23B"/><rect x="11" y="18" width="12" height="3" rx="1" fill="#D5DDD7"/></svg><small>Phone</small></div>
   </div>
   <div class="cta">
-    <a class="signin" href="/login"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>Sign in with Google</a>
+    <a class="signin" href="/login"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.3 14.3a7.2 7.2 0 0 1 0-4.6V6.6h-4a12 12 0 0 0 0 10.8z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>Sign in with Google</a>${registration ? '<p><a href="/register">Create my inventory</a></p><p>Invited employees can use Sign in with Google.</p>' : ''}
     <span class="note">Your Coordinator invites you. Sign in with the Google account they invited.</span>
   </div>
 </main>

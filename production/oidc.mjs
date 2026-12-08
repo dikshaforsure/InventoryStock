@@ -92,6 +92,7 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
         if (!claims || claims.iss !== issuer || typeof claims.sub !== 'string' || !/^[!-~]{1,255}$/.test(claims.sub)) {
           fail('id-token-claims');
         }
+        const authenticatedAt = Date.now();
         stage = 'account-lookup';
         const result = await pool.query(`SELECT tenant_id AS "tenantId", user_id AS "userId"
           FROM public.production_account WHERE issuer=$1 AND subject=$2 AND enabled`, [claims.iss, claims.sub]);
@@ -101,10 +102,11 @@ export async function createLogin({ issuer, clientId, clientSecret, redirectUri,
           if (!claimInvite) fail('no-account');
           if (claims.email_verified !== true || typeof claims.email !== 'string') fail('no-account-and-no-verified-email');
           stage = 'invite-claim';
-          account = await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email });
+          account = await claimInvite({ issuer: claims.iss, subject: claims.sub, email: claims.email }, attempt.catalog);
+          if (account?.choices) return account;
           if (!account) fail('no-account-and-no-open-invite-for-email');
         }
-        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt: Date.now(), sessionId: randomUUID() };
+        return { tenantId: account.tenantId, userId: account.userId, authenticatedAt, sessionId: randomUUID() };
       } catch (error) {
         // The caller learns nothing. The operator log gets the stage and the library's error code or message,
         // never tokens, codes, URLs or email addresses.

@@ -14,7 +14,7 @@ For local staging set `PUBLIC_ORIGIN=https://127.0.0.1:4184`, `TLS_PORT=4184`, `
 
 ## Empty database and administration
 
-Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus `012-production-accounts.sql` and `013-production-devices.sql` in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
+Run `node production/migrate.mjs` against a dedicated empty database with its default public schema. It applies the shared migrations plus production migrations 012 through 018 in one transaction with a database advisory lock and an ordered checksum ledger. A rerun checks the ledger and applies pending migrations. Use the existing demo seeder only for demo databases. The foundation runner refuses to adopt an untracked public schema containing existing objects.
 
 Run each administrative operation with the intended production database configured and verified first. Tenant and user IDs are lower-case slugs of up to 64 characters. Subjects are case-sensitive opaque identifiers taken from the provider and the issuer must match the configured issuer exactly. A verified issuer and subject have one provisioned account mapping to one tenant in this foundation.
 
@@ -41,7 +41,7 @@ Install the isolated dependency with `npm install --prefix production` and run `
 
 ## Sign-in
 
-`GET /login` starts an OIDC sign-in and binds the attempt to the browser with a short-lived `__Host-spectov-login` cookie. `GET /login/callback` completes it and sets `__Host-spectov-session`: a signed cookie (Secure, HttpOnly, SameSite=Lax) naming the tenant, user, sign-in time and session ID, valid for 24 hours to match the server lease. The cookie grants nothing by itself. Every request is admitted through the H5-01 session registry, so sign-out, Coordinator revocation and account disabling end it on the server. A page navigation to `/` without a live session redirects to `/login`. Supply `SESSION_SECRET_FILE` (at least 32 bytes). Rotating it signs everyone out.
+`GET /login` starts an OIDC sign-in and binds the attempt to the browser with a short-lived `__Host-spectov-login` cookie. `GET /login/callback` completes it and sets `__Host-spectov-session`: a signed cookie (Secure, HttpOnly, SameSite=Lax) naming the tenant, user, sign-in time and session ID, valid for seven days with a separate renewable offline lease of up to 24 hours. The cookie grants nothing by itself. Every request is admitted through the H5-01 session registry, so sign-out, Coordinator revocation and account disabling end it on the server. A page navigation to `/` without a live session redirects to `/welcome`. Supply `SESSION_SECRET_FILE` (at least 32 bytes). Rotating it signs everyone out.
 
 `node production/bootstrap.mjs disable TENANT USER` refuses future sign-ins for that account and ends every session it has open.
 
@@ -57,7 +57,7 @@ Devices: since the owner's second December 5, 2026 decision, every signed-in dev
 
 ## Deploy the hackathon pilot on Render (free)
 
-Render terminates HTTPS and forwards plain HTTP to `PORT`; `INGRESS=platform` runs the server that way (trusting one proxy hop, requiring the forwarded HTTPS scheme and the configured host). `render.yaml` at the repository root is a blueprint for the web service and a free PostgreSQL database. Every start runs the migrations and `production/setup.mjs`, which creates the tenant, invites `PILOT_COORDINATOR_EMAIL` as Coordinator (user ID `coordinator`) and imports `production/demo-catalog.json` (or `PILOT_CATALOG`). Re-running changes nothing that already exists.
+Render terminates HTTPS and forwards plain HTTP to `PORT`; `INGRESS=platform` runs the server that way (trusting one proxy hop, requiring the forwarded HTTPS scheme and the configured host). `render.yaml` at the repository root is a blueprint for the web service and a free PostgreSQL database. Every start runs migrations and pilot setup. Setup initializes a missing configured pilot tenant in one transaction. An existing tenant is left intact, including withdrawn invitations and edited or retired catalog items. Operators can inspect and complete any older partial pilot setup with the bootstrap CLI. Omit both pilot settings for a self-service-only install.
 
 1. Google Cloud console → APIs & Services → Credentials → Create OAuth client ID → Web application. Authorized redirect URI: `https://<your-service>.onrender.com/login/callback`. Configure the consent screen (External, Testing) and add your pilot users' Gmail addresses as test users.
 2. Render → New → Blueprint → this repository. Fill `PUBLIC_ORIGIN`, `OIDC_REDIRECT_URI`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `PILOT_COORDINATOR_EMAIL`.
@@ -71,3 +71,20 @@ Suggested demo roles: one Coordinator (you), two counters (`counter-1`, `counter
 Free-plan limits: the service sleeps after about 15 minutes idle (open it a minute before a demo), and the free database is temporary and has no backups. For a manual backup run `pg_dump "<external database URL>" > spectov-backup.sql`.
 
 After a Reviewer approves a count, its final report (count → Open final report) has **Download CSV** with the approved lines and the audit trail.
+
+## Open registration
+
+Deploy the compatible build with registration disabled and wait for readiness on migration 018.
+Keep the existing database, session secret, Google client and callback URI. For a restricted
+runtime database role, allow tenant, account and Coordinator inserts, catalog upserts and
+invitation claims. On Render, set `COORDINATOR_REGISTRATION=true` on the deployed service
+and restart it to show **Create my inventory** on `/welcome`. Missing or false disables new
+registrations. The same flag is checked again before provisioning. Disabling it leaves
+existing users and inventories usable. Roll back to a schema-018-compatible build.
+
+For public registration, configure the Google consent audience for external users in production
+or explicitly list the judges as test users if testing access is intentional. Use the existing
+authorized redirect URI ending in `/login/callback`. No Google email allowlist is applied by the app.
+An identity is bound to one inventory. Sign in joins a sole pending verified-email invitation;
+recipients with several invitations choose one. Explicit creation defaults to an empty catalog;
+the optional sample imports only the eight bundled catalog entries.

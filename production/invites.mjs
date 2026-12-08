@@ -1,4 +1,5 @@
 import express from 'express';
+import { live } from '../dist/server/sessions.js';
 import { transaction } from './config.mjs';
 import { peopleDirectory } from './people.mjs';
 
@@ -72,25 +73,6 @@ export async function withdrawInvite(db, tenantId, email) {
 }
 
 // Sign-in hook: the provider verified this email; claim its open invite and create the account, once.
-export function inviteClaimer(pool) {
-  return ({ issuer, subject, email }) => transaction(pool, async db => {
-    const address = normalEmail(email);
-    if (!address) return null;
-    const { rows: [invite] } = await db.query(`UPDATE production_invite SET claimed_at=now()
-      WHERE email=$1 AND claimed_at IS NULL AND withdrawn_at IS NULL
-      RETURNING tenant_id AS "tenantId", user_id AS "userId", coordinator, role`, [address]);
-    if (!invite) return null;
-    const created = await db.query(`INSERT INTO production_account (tenant_id,user_id,issuer,subject,role)
-      VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [invite.tenantId, invite.userId, issuer, subject, invite.role]);
-    if (created.rowCount !== 1) throw new Error('Account conflict');
-    if (invite.coordinator) {
-      await db.query('INSERT INTO count_coordinator (tenant_id,actor) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-        [invite.tenantId, invite.userId]);
-    }
-    return { tenantId: invite.tenantId, userId: invite.userId };
-  });
-}
-
 // /admin/invites: a plain page for Coordinators to invite people and see who has joined.
 // The signed-in principal when it is an enabled Coordinator of its tenant, otherwise null.
 export function coordinatorOf(pool, liveSession) {
@@ -101,6 +83,15 @@ export function coordinatorOf(pool, liveSession) {
       [principal.tenantId, principal.userId]);
     return rowCount ? principal : null;
   };
+}
+
+export function coordinatorWrite(pool, principal, work) {
+  return transaction(pool, async db => {
+    const grant = await db.query(`SELECT 1 FROM count_coordinator
+      WHERE tenant_id=$1 AND actor=$2 AND enabled FOR SHARE`, [principal.tenantId, principal.userId]);
+    if (!grant.rowCount || !await live(db, principal)) throw new Error('Sign in again to continue');
+    return work(db);
+  });
 }
 
 export function registerInvitePage(app, { pool, origin, liveSession, page }) {
@@ -168,22 +159,22 @@ export function registerInvitePage(app, { pool, origin, liveSession, page }) {
     const { action: kind = 'invite', email, userId } = req.body ?? {};
     try {
       if (kind === 'invite') {
-        await transaction(pool, db => createInvite(db, { tenantId: principal.tenantId, email,
+        await coordinatorWrite(pool, principal, db => createInvite(db, { tenantId: principal.tenantId, email,
           userId: userId?.trim(), role: roles.includes(req.body?.role) ? req.body.role : 'counter', invitedBy: principal.userId }));
         return await render(res, principal, 200, `Invited ${email.trim()}.`);
       }
       if (kind === 'role' && typeof userId === 'string') {
         if (userId === principal.userId) throw new Error('You cannot change your own role');
-        await transaction(pool, db => setRole(db, principal.tenantId, userId, req.body?.role));
+        await coordinatorWrite(pool, principal, db => setRole(db, principal.tenantId, userId, req.body?.role));
         return await render(res, principal, 200, `${userId} is now ${roleLabel[req.body.role]}. It applies at their next step.`);
       }
       if (kind === 'withdraw') {
-        await transaction(pool, db => withdrawInvite(db, principal.tenantId, email));
+        await coordinatorWrite(pool, principal, db => withdrawInvite(db, principal.tenantId, email));
         return await render(res, principal, 200, `Withdrew the invite for ${email}.`);
       }
       if ((kind === 'disable' || kind === 'enable') && typeof userId === 'string') {
         if (userId === principal.userId) throw new Error('You cannot disable your own account');
-        await transaction(pool, db => kind === 'disable' ? disableAccount(db, principal.tenantId, userId, principal.userId)
+        await coordinatorWrite(pool, principal, db => kind === 'disable' ? disableAccount(db, principal.tenantId, userId, principal.userId)
           : enableAccount(db, principal.tenantId, userId));
         return await render(res, principal, 200, kind === 'disable' ? `${userId} is disabled and signed out everywhere.`
           : `${userId} can sign in again.`);

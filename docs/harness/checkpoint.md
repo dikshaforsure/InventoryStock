@@ -164,3 +164,10 @@ H5-02 slice 3 committed at ce57649 (7-day return and rebase; disclosed product c
 H5-02 slice 4 committed at 7186b09 (migration suite and Q8 notice; disclosed product changes: VersionError shows the update message, storage-loss notice with Find drafts on request; full 141 passed; db 14/14; invariants 14/14; 7 mutations detected; one failed full run and one stalled mutation batch recorded). Next: slice 5 on the owner's word.
 
 H5-02 slice 5 committed at 1176222 (offline sign-out Q6, R-1 fix incl. `ended`, R-2 test, R-4 wording, Q7 discard with identity proof, N-8 counts; disclosed: /api/session/grant returns scope and lease; one slice 3 assertion changed for the Q7 button; full 146 passed; unit 33; invariants 14/14; 10 mutations caught). Next: combine into main and push (owner instruction), then slice 6 on the owner's word.
+
+### Hosted branch handoff · 2026-12-08
+
+Self-service registration targets `prod-pilot`. Keep `COORDINATOR_REGISTRATION` off until the
+compatible release is ready and the Google audience is configured. The owner will exercise the
+live workflow before any separate main-branch promotion. Deployment and flag instructions are
+in [the production guide](../../production/README.md#open-registration).

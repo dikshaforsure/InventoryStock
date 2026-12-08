@@ -118,14 +118,20 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
       req.end(payload);
     });
   }
-  const api = (cookie, path, options = {}) => request(`${origin}${path}`, { ...options, headers: { cookie, ...options.headers } });
+  const contexts = new Map();
+  const api = (cookie, path, options = {}) => {
+    const context = contexts.get(cookie?.split(';')[0]);
+    return request(`${origin}${path}`, { ...options, headers: { cookie, ...options.headers },
+      ...(options.form ? { form: { pageContext: context, ...options.form } } : {}) });
+  };
   const cookieOf = (res, name) => res.headers['set-cookie']?.find(c => c.startsWith(`${name}=`))?.split(';')[0];
   const navigate = { accept: 'text/html', 'sec-fetch-mode': 'navigate' };
 
-  async function signIn(sub, { keepBinding = true, mail, verified = true } = {}) {
+  async function signIn(sub, { keepBinding = true, mail, verified = true, catalog } = {}) {
     subject = sub;
     email = mail ? { address: mail, verified } : undefined;
-    const start = await request(`${origin}/login`);
+    const start = catalog ? await request(`${origin}/register`, { method:'POST', headers:{ origin }, form:{ catalog } })
+      : await request(`${origin}/login`);
     assert.equal(start.status, 303);
     const binding = cookieOf(start, '__Host-spectov-login');
     assert.match(start.headers['set-cookie'].join(), /Secure; HttpOnly; SameSite=Lax/);
@@ -133,7 +139,9 @@ export async function startStaging(databaseUrl = process.env.DATABASE_URL) {
     assert.equal(authorize.status, 302);
     const callback = authorize.headers.location;
     const done = await request(callback, { headers: keepBinding ? { cookie: binding } : {} });
-    return { done, callback, binding, session: cookieOf(done, '__Host-spectov-session') };
+    const session = cookieOf(done, '__Host-spectov-session');
+    if (session) contexts.set(session, cookieOf(done, '__Host-spectov-context').split('=')[1]);
+    return { done, callback, binding, session };
   }
   const setSubject = (sub, mail) => { subject = sub; email = mail ? { address: mail, verified: true } : undefined; };
   const stop = async () => {

@@ -1,6 +1,5 @@
 import express from 'express';
-import { transaction } from './config.mjs';
-import { coordinatorOf, escape, slug } from './invites.mjs';
+import { coordinatorWrite, coordinatorOf, escape, slug } from './invites.mjs';
 
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
   value.length <= max && !/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value);
@@ -23,18 +22,18 @@ export async function upsertCatalog(db, tenant, items) {
   // Acquire conflicting catalog row locks in a consistent order across imports.
   const sorted = [...items].sort((a, b) => a.id.localeCompare(b.id));
   for (const { id, name, shelf, packSize, onHand } of sorted) {
-    const result = await db.query(`INSERT INTO catalog_item (id, tenant_id, name, shelf, pack_size, on_hand)
-      VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO UPDATE
+    const result = await db.query(`INSERT INTO catalog_item (id, local_code, tenant_id, name, shelf, pack_size, on_hand)
+      VALUES ('catalog:' || gen_random_uuid(),$1,$2,$3,$4,$5,$6) ON CONFLICT (tenant_id,(coalesce(local_code,id))) DO UPDATE
       SET name=EXCLUDED.name, shelf=EXCLUDED.shelf, pack_size=EXCLUDED.pack_size, on_hand=EXCLUDED.on_hand
       WHERE catalog_item.tenant_id=EXCLUDED.tenant_id`, [id, tenant, name.trim(), shelf.trim(), packSize, onHand]);
-    if (result.rowCount !== 1) throw new Error(`Item ID ${id} is already used elsewhere; choose another`);
+    if (result.rowCount !== 1) throw new Error(`Catalog item could not be saved`);
   }
 }
 
 // Removes an item from new counts. Count setup offers only items with an on-hand quantity, so clearing it
 // retires the item; counts already set up keep their copied values. Saving the item again restores it.
 export async function removeCatalogItem(db, tenant, id) {
-  const result = await db.query(`UPDATE catalog_item SET on_hand=NULL WHERE tenant_id=$1 AND id=$2 AND on_hand IS NOT NULL`,
+  const result = await db.query(`UPDATE catalog_item SET on_hand=NULL WHERE tenant_id=$1 AND coalesce(local_code,id)=$2 AND on_hand IS NOT NULL`,
     [tenant, id]);
   if (!result.rowCount) throw new Error('No such item in the catalog');
 }
@@ -58,7 +57,7 @@ export function parseCatalogLines(input) {
 export function registerCatalogPage(app, { pool, origin, liveSession, page }) {
   const coordinator = coordinatorOf(pool, liveSession);
   async function render(res, principal, status = 200, notice = '', draft = '') {
-    const { rows: all } = await pool.query(`SELECT id, name, shelf, pack_size, on_hand FROM catalog_item
+    const { rows: all } = await pool.query(`SELECT coalesce(local_code,id) AS id, name, shelf, pack_size, on_hand FROM catalog_item
       WHERE tenant_id=$1 AND name IS NOT NULL ORDER BY shelf, name, id`, [principal.tenantId]);
     const rows = all.filter(r => r.on_hand !== null);
     const removed = all.filter(r => r.on_hand === null);
@@ -92,7 +91,7 @@ export function registerCatalogPage(app, { pool, origin, liveSession, page }) {
     if (req.body?.action === 'remove') {
       const id = typeof req.body.id === 'string' ? req.body.id : '';
       try {
-        await transaction(pool, db => removeCatalogItem(db, principal.tenantId, id));
+        await coordinatorWrite(pool, principal, db => removeCatalogItem(db, principal.tenantId, id));
         return await render(res, principal, 200, `Removed ${id} from new counts.`);
       } catch (error) {
         return await render(res, principal, 400, error.code ? 'That item could not be removed.' : error.message);
@@ -100,7 +99,7 @@ export function registerCatalogPage(app, { pool, origin, liveSession, page }) {
     }
     try {
       const items = parseCatalogLines(lines);
-      await transaction(pool, db => upsertCatalog(db, principal.tenantId, items));
+      await coordinatorWrite(pool, principal, db => upsertCatalog(db, principal.tenantId, items));
       await render(res, principal, 200, `Saved ${items.length} item${items.length === 1 ? '' : 's'}.`);
     } catch (error) {
       await render(res, principal, 400, error.code ? 'Those items could not be saved.' : error.message, lines);

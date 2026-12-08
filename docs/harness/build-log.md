@@ -1504,3 +1504,14 @@ SPEC.md and PLAN.md unchanged. Committed SHA-256 (LF):
 - tests/h5-02.spec.js d9b4660bd40c830c64d056885c57708d47b83949da2f1f3b44b701754246c9dd
 
 Next: by the owner's instruction of December 5, 2026, the work is combined into `main` in E:\SpectoV and pushed; then slice 6 on the owner's word.
+
+### 2026-12-08 · Self-service registration on prod-pilot
+
+The owner authorized implementation and release on prod-pilot with one inventory per Google
+identity, explicit registration, delegated review and a default-off public registration flag.
+Targeted local qualification used a disposable PostgreSQL 17 database and synthetic OIDC.
+Migration 017 → 018 retained a retired, edited catalog entry and its original stocktake-line
+reference across pilot setup and migration reruns. The hosted checks exercised sample/empty
+creation, verified invitation selection, duplicate local item codes and count UUIDs, two-device
+checkpoint resume, account disabling, and stale-session rejection. The Edge registration
+check covered a shared browser, stale admin form and offline reload under the second account.

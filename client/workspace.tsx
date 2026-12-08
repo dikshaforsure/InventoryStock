@@ -1,3 +1,4 @@
+import { browserContext } from './offline';
 import { useEffect, useRef, useState } from 'react';
 import { hostedDevice } from './hosted';
 import { useEditor, viewOnlyText } from './editor';
@@ -44,7 +45,7 @@ const readLocal = (scope: string, key: string): Local | null => {
 };
 const writeLocal = (scope: string, key: string, local: Local) => localStorage.setItem(localKey(scope, key), JSON.stringify(local));
 export const when = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-const arrivalKey = 'spectov-workspace-arrival';
+const arrivalKey = 'spectov-workspace-arrival:' + browserContext;
 
 // A finished workflow is cleared on this device and from the account.
 export function finishWorkspace(scope: string, key: string) {

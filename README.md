@@ -5,7 +5,7 @@
 Built for the **StateSync Web: "Websites That Resume Themselves"** challenge (Web Development track). The repository and internal code name is **SpectoV**.
 
 - **Live pilot:** https://spectov-oq8a.onrender.com (hosted on Render's free plan, so the first load after a quiet period can take up to a minute)
-- **Sign-in:** Google account. A Coordinator must invite you first.
+- **Sign-in:** Google account. Employees join by invitation. When public registration is enabled, choose **Create my inventory** to start a separate inventory as its Coordinator.
 
 ---
 
@@ -22,7 +22,7 @@ InventoryStocks keeps the working state on the device as you type, syncs it to y
 ### 1. Sign in
 1. The **Coordinator** invites a person by email and gives them a role.
 2. The person signs in with **Google** (OpenID Connect). Sessions last 7 days.
-3. Every request checks the account, its role and its offline lease. An account that isn't invited, or has been disabled, gets no access.
+3. Every request checks the account, its role and its offline lease. A previously unknown Google identity needs a matching verified-email invitation for ordinary sign-in, or explicit registration to create its own inventory. Disabled accounts cannot sign in.
 
 ### 2. Land on your own dashboard
 Each role lands on its own **Overview** page, with a short "How it works" guide, progress tiles and the work waiting for it. When you come back, a note tells you where you were, for example *"You were counting Bins on Windows · Edge at 10:42"*.

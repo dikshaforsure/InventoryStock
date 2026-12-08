@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -14,7 +14,8 @@ import { registerWorkspace } from './workspace.mjs';
 import { registerEditor } from './editor.mjs';
 import { welcomePage } from './welcome.mjs';
 import { registerPeople } from './people.mjs';
-import { inviteClaimer, registerInvitePage } from './invites.mjs';
+import { resolveMembership, registrationEnabled } from './registration.mjs';
+import { escape, registerInvitePage } from './invites.mjs';
 import { productionOidc } from './oidc.mjs';
 import { loginAttempts, sessions } from './session.mjs';
 
@@ -78,7 +79,7 @@ const healthResponse = (res, status, body) => res.set('Cache-Control', 'no-store
 upstream.get('/health/live', (_req, res) => healthResponse(res, 200, 'live'));
 upstream.get('/health/ready', async (_req, res) => {
   try {
-    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='016-production-roles.sql'");
+    const result = await healthPool.query("SELECT 1 FROM public.production_migration WHERE name='018-independent-inventories.sql'");
     if (result.rowCount === 1) return healthResponse(res, 200, 'ready');
   } catch {
     // Keep connection and SQL details out of the probe response.
@@ -86,33 +87,110 @@ upstream.get('/health/ready', async (_req, res) => {
   return healthResponse(res, 503, 'unavailable');
 });
 const session = sessions(await secret('SESSION_SECRET'));
+// A readable, non-authorizing browser cache namespace. Only the signed HttpOnly
+// session authenticates requests. Old pages send their original namespace.
+const contextName = '__Host-spectov-context';
+const contextFor = p => createHash('sha256').update('browser-context:' + p.sessionId).digest('hex');
+const contextCookie = p => `${contextName}=${contextFor(p)}; Path=/; Secure; SameSite=Lax; Max-Age=${Math.max(0, Math.floor((p.authenticatedAt + 7 * 86400000 - Date.now()) / 1000))}`;
+upstream.use(['/api','/admin','/device'], (req,res,next) => {
+  const p = session.read(req);
+  if (p) {
+    const context = contextFor(p);
+    res.locals.context = context;
+    const supplied = req.get('x-spectov-context');
+    const scope = req.get('x-spectov-scope');
+    if ((supplied && supplied !== context) || (scope && scope !== JSON.stringify([p.tenantId,p.userId])))
+      return res.set('Cache-Control','no-store').sendStatus(401);
+    if (!req.headers.cookie?.includes(contextName + '=')) res.append('Set-Cookie', contextCookie(p));
+  }
+  next();
+});
+upstream.post(['/admin/*path','/device/enroll'], express.urlencoded({ extended:false, limit:'64kb' }), (req,res,next) => {
+  if (res.locals.context && req.body?.pageContext !== res.locals.context) return res.set('Cache-Control','no-store').sendStatus(403);
+  next();
+});
 const attempts = loginAttempts();
-const login = await productionOidc(pool, inviteClaimer(pool));
+const selections = loginAttempts();
+const login = await productionOidc(pool, (identity, catalog) => resolveMembership(pool, identity, catalog));
 const noStore = res => res.set('Cache-Control', 'no-store');
 const rejected = res => noStore(res).status(403).type('html')
   .send('<!doctype html><title>InventoryStocks</title><p>Sign-in was not completed. <a href="/welcome">Try again</a></p>');
 
-upstream.get('/login', async (req, res) => {
+async function startLogin(req, res, catalog) {
   try {
     const { authorizationUrl, attempt } = await login.beginLogin();
+    attempt.catalog = catalog;
     noStore(res).append('Set-Cookie', attempts.put(req, attempt)).redirect(303, authorizationUrl.href);
   } catch {
     noStore(res).sendStatus(503);
   }
-});
-// Where sign-in lands: the dashboard of the person's role (owner decision, December 5, 2026, third). Every
-// role's dashboard lives at /#/counts; the conflict resolver's lists open conflicts by count name.
-async function landing() {
-  // The marker keeps "continue where you left off" from moving the first page away from the dashboard.
-  return '/?signed-in=1#/counts';
 }
+upstream.get('/login', (req, res) => startLogin(req, res));
+upstream.get('/register', (_req, res) => {
+  if (!registrationEnabled()) return noStore(res).sendStatus(404);
+  page(res, 200, `<h1>Create your inventory</h1><p>Sign in with Google to manage your own inventory.
+    If you already have an account, you will return to it.</p>
+    <form method="post"><fieldset><legend>Starting catalog</legend>
+    <label><input type="radio" name="catalog" value="empty" checked> Empty inventory</label>
+    <label><input type="radio" name="catalog" value="sample"> Sample catalog (8 items)</label></fieldset>
+    <button>Continue with Google</button></form><a href="/welcome">Back</a>`);
+});
+// Bound anonymous registration attempts per ingress client. Only the configured
+// ingress hop is trusted for req.ip. OIDC attempts also have a global bound.
+const registrationStarts = new Map();
+upstream.post('/register', express.urlencoded({extended:false, limit:'1kb'}), (req,res) => {
+  if (!registrationEnabled()) return noStore(res).sendStatus(404);
+  if (req.get('origin') !== origin.origin || !['empty','sample'].includes(req.body?.catalog)) return rejected(res);
+  const now = Date.now();
+  for (const [ip, entry] of registrationStarts) if (entry.until <= now) registrationStarts.delete(ip);
+  const hits = registrationStarts.get(req.ip) ?? { count: 0, until: now + 60000 };
+  if (hits.count >= 30 || (!hits.count && registrationStarts.size >= 1000))
+    return noStore(res).set('Retry-After','60').sendStatus(429);
+  hits.count++;
+  registrationStarts.set(req.ip, hits);
+  return startLogin(req,res,req.body.catalog);
+});
 upstream.get('/login/callback', async (req, res) => {
   try {
     const principal = await login.completeLogin(new URL(req.originalUrl, origin).href, state => attempts.take(req, state));
-    noStore(res).append('Set-Cookie', session.issue(principal)).redirect(303, await landing(principal));
+    if (principal.choices) {
+      const state = randomUUID();
+      const selection = { ...principal, state, expiresAt: Date.now() + 300000 };
+      noStore(res).append('Set-Cookie', selections.put(req, selection));
+      return page(res, 200, `<h1>Choose your invitation</h1><form method="post" action="/login/invitation">
+        <input type="hidden" name="state" value="${state}">${principal.choices.map((row, i) =>
+          `<button name="choice" value="${i}">${escape(row.tenantId)} · ${escape(row.role)}</button>`).join('')}</form>`);
+    }
+    finishLogin(res, principal);
   } catch {
     rejected(res);
   }
+});
+// Bypass a previous build's cache-first /index.html on the first page of a
+// browser sign-in. Serve the current entry under a network-only URL, then
+// restore the normal dashboard URL before React and the shell worker start.
+const signedInEntry = (await readFile(new URL('../dist/client/index.html', import.meta.url), 'utf8'))
+  .replace('<head>', `<head><script>history.replaceState(null,'','/?signed-in=1#/counts');</script>`);
+upstream.get('/signed-in', async (req,res) => {
+  const principal = session.read(req);
+  if (!principal || !await admit(pool, principal)) return noStore(res).redirect(303,'/welcome');
+  noStore(res).type('html').send(signedInEntry);
+});
+function finishLogin(res, principal) {
+  noStore(res).append('Set-Cookie', session.issue(principal))
+    .append('Set-Cookie', contextCookie(principal)).redirect(303, '/signed-in');
+}
+upstream.post('/login/invitation', express.urlencoded({extended:false, limit:'1kb'}), async (req,res) => {
+  if (req.get('origin') !== origin.origin) return rejected(res);
+  const selection = selections.take(req, req.body?.state);
+  const choice = selection?.choices.find((_, i) => String(i) === req.body?.choice);
+  if (!choice || selection.expiresAt <= Date.now()) return rejected(res);
+  try {
+    const authenticatedAt = Date.now();
+    const account = await resolveMembership(pool, selection.identity, undefined, choice);
+    if (!account) return rejected(res);
+    finishLogin(res, { ...account, authenticatedAt, sessionId: randomUUID() });
+  } catch { rejected(res); }
 });
 // A navigation to the app without a live session goes to sign-in. Once installed, the shell worker
 // serves the entry page from its cache and this redirect no longer fires: a client link to /login
@@ -138,7 +216,7 @@ upstream.get('/welcome', async (req, res) => {
   try {
     if (principal && await admit(pool, principal)) return noStore(res).redirect(303, '/?signed-in=1#/counts');
   } catch { /* show the page */ }
-  noStore(res).type('html').send(welcomePage(iconSvg));
+  noStore(res).type('html').send(welcomePage(iconSvg, registrationEnabled()));
 });
 
 // Device enrollment (replaced by the owner's second December 5, 2026 decision: every device is qualified).
@@ -147,8 +225,13 @@ const deviceCookie = '__Host-spectov-device';
 const digest = value => createHash('sha256').update(value).digest('hex');
 // Text typed into an admin form but not yet submitted survives leaving the page: it is kept in this tab
 // (sessionStorage), restored on return with a note, and cleared once the form is submitted.
-const keepDrafts = `(() => {
-  const key = 'spectov-form:' + location.pathname;
+const keepDrafts = context => `(() => {
+  const context = ${JSON.stringify(context)};
+  const current = () => document.cookie.split('; ').includes('__Host-spectov-context=' + context);
+  const check = () => { if (!current()) { document.body.hidden = true; location.replace('/welcome'); } };
+  addEventListener('focus', check); addEventListener('pageshow', check);
+  addEventListener('storage', check); setInterval(check, 1000); check();
+  const key = 'spectov-form:' + context + ':' + location.pathname;
   const fields = () => [...document.querySelectorAll('form input:not([type=hidden]):not([type=checkbox]), form textarea')]
     .filter(field => field.name);
   let saved = {};
@@ -225,11 +308,11 @@ const profileMenu = `<div class="profile-menu"><button type="button" class="avat
 <div class="menu" role="menu" hidden><div class="menu-head"><span class="avatar large" id="avatar2">·</span><div><b id="me-name"></b><span id="me-email"></span></div></div>
 <div class="menu-facts"><div><span>Role</span><b id="me-role"></b></div><div><span>Organisation</span><b id="me-org"></b></div></div>
 <a role="menuitem" href="/#/profile">Profile and sessions</a><a role="menuitem" class="out" href="/#/profile">Sign out…</a></div></div>`;
-const profileScript = `(() => {
+const profileScript = context => `(() => {
   const button = document.getElementById('avatar'); if (!button) return;
   const menu = button.nextElementSibling; const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
   const roles = { counter: 'Counter', reviewer: 'Reviewer', resolver: 'Conflict resolver', coordinator: 'Coordinator' };
-  fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(me => { if (!me) return;
+  fetch('/api/me', { cache: 'no-store', headers: { 'x-spectov-context': ${JSON.stringify(context)} } }).then(r => r.ok ? r.json() : null).then(me => { if (!me) return;
     const ini = (me.userId.match(/[a-z0-9]+/gi) || ['?']).slice(0, 2).map(p => p[0]).join('').toUpperCase();
     set('avatar', ini); set('avatar2', ini); set('me-name', me.userId); set('me-email', me.email || ''); set('me-role', roles[me.role] || me.role); set('me-org', me.tenantId);
     button.setAttribute('aria-label', 'Account menu for ' + me.userId); }).catch(() => {});
@@ -250,11 +333,15 @@ const tableLabels = `(() => {
   }
 })();`;
 const footer = `<footer><img src="${iconUri}" width="18" height="18" alt=""> InventoryStocks · Your work saves on this device and follows you to your other devices automatically.</footer>`;
-const page = (res, status, body, active) => noStore(res).status(status).type('html')
+const page = (res, status, body, active) => {
+  body = res.locals.context ? body.replace(/<form\b[^>]*method="post"[^>]*>/gi, tag =>
+  tag + '<input type="hidden" name="pageContext" value="' + res.locals.context + '">') : body;
+  return noStore(res).status(status).type('html')
   .send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1C3A33"><title>InventoryStocks</title>
 <link rel="icon" type="image/svg+xml" href="${iconUri}"><style>${pageStyle}</style>
 <header class="topbar"><a class="brand" href="/#/counts"><img src="${iconUri}" width="34" height="34" alt=""><span><b>InventoryStocks</b><small>Stock counts <i>✦</i></small></span></a>${active ? mainnav(active) + profileMenu : ''}</header>
-${active ? `<div class="content">${backButton}<main>${body}</main>${footer}</div>` : `<div class="plain"><main>${body}</main></div>`}<script>${keepDrafts}</script>${active ? `<script>${profileScript}</script><script>${tableLabels}</script>` : ''}`);
+${active ? `<div class="content">${backButton}<main>${body}</main>${footer}</div>` : `<div class="plain"><main>${body}</main></div>`}${res.locals.context && active ? `<script>${keepDrafts(res.locals.context)}</script>` : ''}${active ? `<script>${profileScript(res.locals.context)}</script><script>${tableLabels}</script>` : ''}`);
+};
 const liveSession = async req => {
   const principal = session.read(req);
   return principal && await admit(pool, principal) ? principal : null;

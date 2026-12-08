@@ -105,7 +105,7 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
     const p: Principal = res.locals.principal;
     await inTransaction(pool, async db => {
       if (!permits('create', await countFacts(db, p, '', await current(req, p, db)))) { res.sendStatus(403); return; }
-      const { rows } = await db.query(`SELECT id, name, shelf, pack_size AS "packSize", on_hand AS "onHand" FROM catalog_item
+      const { rows } = await db.query(`SELECT ${hostedPolicy.enabled ? 'coalesce(local_code,id)' : 'id'} AS id, name, shelf, pack_size AS "packSize", on_hand AS "onHand" FROM catalog_item
         WHERE tenant_id=$1 AND name IS NOT NULL AND on_hand IS NOT NULL ORDER BY name, id`, [p.tenantId]);
       res.json({ catalog: rows });
     });
@@ -171,16 +171,16 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
     }
     await runCommand(req, res, 'create', countId, [name, items], async (db, p) => {
       const taken = await db.query(`SELECT 1 FROM shared_count WHERE tenant_id=$1 AND count_id=$2
-        UNION ALL SELECT 1 FROM stocktake_item WHERE stocktake=$2`, [p.tenantId, countId]);
+        ${hostedPolicy.enabled ? '' : 'UNION ALL SELECT 1 FROM stocktake_item WHERE stocktake=$2'}`, [p.tenantId, countId]);
       if (taken.rowCount) return { refuse: 409, body: { disposition: 'count-exists' } };
       const { rows: catalog } = await db.query(`SELECT id, name, coalesce(shelf,'') AS shelf, pack_size, on_hand FROM catalog_item
-        WHERE tenant_id=$1 AND id=ANY($2) AND name IS NOT NULL AND on_hand IS NOT NULL FOR SHARE`, [p.tenantId, items]);
+        WHERE tenant_id=$1 AND ${hostedPolicy.enabled ? 'coalesce(local_code,id)' : 'id'}=ANY($2) AND name IS NOT NULL AND on_hand IS NOT NULL FOR SHARE`, [p.tenantId, items]);
       if (catalog.length !== items.length) return { refuse: 422 };
       await db.query(`INSERT INTO shared_count(tenant_id,count_id,name,created_by) VALUES ($1,$2,$3,$4)`,
         [p.tenantId, countId, name.trim(), p.userId]);
       // The baseline and pack size are copied once here and frozen by db/008 (I7).
       for (const entry of catalog) {
-        const itemId = countId + '/' + entry.id;
+        const itemId = hostedPolicy.enabled ? crypto.randomUUID() : countId + '/' + entry.id;
         await db.query(`INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size,catalog_item_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7)`, [itemId, countId, entry.shelf, entry.name, entry.on_hand, entry.pack_size, entry.id]);
         await db.query('INSERT INTO shared_row(tenant_id,count_id,item_id) VALUES ($1,$2,$3)', [p.tenantId, countId, itemId]);
@@ -215,6 +215,11 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
           WHERE tenant_id=$1 AND user_id=$2 AND item_id=$3`, [p.tenantId, userId, itemId]);
         return { status: 200, outcome: { disposition: 'unassigned', assignments: pairs.length } };
       }
+      if (hostedPolicy.enabled) {
+        const users = [...new Set(pairs.map(pair => pair.userId))];
+        const members = await db.query('SELECT user_id FROM production_account WHERE tenant_id=$1 AND enabled AND user_id=ANY($2) FOR SHARE', [p.tenantId, users]);
+        if (members.rowCount !== users.length) return { refuse: 422 };
+      }
       for (const { itemId, userId } of pairs) {
         await db.query(`INSERT INTO count_assignment(tenant_id,user_id,item_id) VALUES ($1,$2,$3)
           ON CONFLICT (tenant_id,user_id,item_id) DO UPDATE SET assignment_active=true, can_count=true`, [p.tenantId, userId, itemId]);
@@ -243,6 +248,8 @@ export function registerCounts(app: Express, pool: Pool, current: Current, lease
       if (count.status === 'approved') return { status: 409, outcome: { disposition: 'count-approved', role, userId } };
       await db.query(`SELECT set_config('spectov.delegation_operation', $1, true), set_config('spectov.delegation_actor', $2, true)`,
         [req.body.operationId, p.userId]);
+      if (enabled && hostedPolicy.enabled && !(await db.query(
+        'SELECT 1 FROM production_account WHERE tenant_id=$1 AND user_id=$2 AND enabled FOR SHARE', [p.tenantId, userId])).rowCount) return { refuse: 422 };
       const changed = enabled
         ? await db.query(`INSERT INTO ${table}(tenant_id,count_id,actor,delegated_by) VALUES ($1,$2,$3,$4)
             ON CONFLICT (tenant_id,count_id,actor) DO UPDATE SET enabled=true, delegated_by=EXCLUDED.delegated_by

@@ -347,7 +347,7 @@ function Dashboard({ home }: { home: Home }) {
   ];
   const tile = (label: string, value: number | string, tone: string) => <div className={'tile ' + tone}><span>{label}</span><b>{value}</b></div>;
   return <section aria-labelledby="my-counts" className="page"><h1 id="my-counts">{hostedDevice() ? 'Overview' : 'Dashboard'}</h1>
-    {hostedDevice() && <p className="lead">Everything happening across your stock counts, and what needs you next.</p>}
+    {hostedDevice() && <p className="lead">Everything happening across your stock counts, and what needs you next. <a href="/?conflicts">Review delegated conflicts</a></p>}
     <Guide title="How a stock count works" steps={[
       <><b>Add your items</b> under <a href="/admin/catalog">Catalog</a>: name, shelf, pack size and the quantity you expect.</>,
       <><b>Invite your team</b> under <a href="/admin/invites">People</a> and give each person a role.</>,
@@ -370,7 +370,7 @@ function Dashboard({ home }: { home: Home }) {
         <td><Badge status={count.status} /></td><td><Progress done={count.counted} total={count.lines} /></td>
         <td className="actions"><a className="button-link" href={'#/setup/' + encodeURIComponent(count.countId)} aria-label={'Assign ' + count.name}>{hostedDevice() ? 'Manage' : 'Assign people'}</a>
           {count.status === 'approved' && <a className="button-link" href={'#/counts/' + encodeURIComponent(count.countId) + '/report'}>Report</a>}</td></tr>)}</tbody></table>
-      : <p>No counts yet. Start with <b>Counts</b> in the header.</p>}</div>
+      : <p>No counts yet. {hostedDevice() ? <>Add items in <a href="/admin/catalog">Catalog</a>, invite your team in <a href="/admin/invites">People</a>, then <a href="#/setup">set up a count</a>.</> : <>Start with <b>Counts</b> in the header.</>}</p>}</div>
   </section>;
 }
 
@@ -466,7 +466,7 @@ function ResolverHome({ home }: { home: Home }) {
       : unnamed ? <p>No open count has you as its conflict resolver yet. Your Coordinator chooses the conflict resolver for each
         count under <b>Assign people</b>; its conflicts appear here once you are chosen.</p>
       : <p className="muted">No open conflicts. You will see them here when counters disagree.</p>}
-      {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/">Settle disagreements</a></p>}</div>
+      {conflicts && conflicts.length > 0 && <p><a className="button-link" href="/?conflicts">Settle disagreements</a></p>}</div>
   </section>;
 }
 
@@ -673,7 +673,7 @@ function Delegations({ countId, scope, busy, reloadKey, change, people: pick = f
       <label>Role<select value={role} onChange={event => setRole(event.target.value as Role)}>
         <option value="reviewer">Reviewer</option><option value="resolver">Conflict resolver</option></select></label>
       <label>{hosted ? 'Person (user ID)' : 'Person'}<input value={person} list={pick ? 'people-delegate' : undefined} onChange={event => setPerson(event.target.value.trim())} /></label>
-      {pick && <PeopleList id="people-delegate" people={withRole(people, role)} />}
+      {pick && <PeopleList id="people-delegate" people={people.filter(person => person.role === role || person.role === 'coordinator' || !person.role)} />}
       <button disabled={busy || !valid} onClick={() => { finishWorkspace(scope, 'delegate:' + countId); change(role, person, true); }}>{hosted ? 'Add' : 'Delegate'}</button></fieldset>}
     {hosted ? <details className="history"><summary>Change history</summary>{historyTable()}</details>
       : <table><caption>Delegation history</caption>{historyBody()}</table>}
