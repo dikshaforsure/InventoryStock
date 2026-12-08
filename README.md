@@ -88,7 +88,7 @@ While you work, the **StateSync engine in the browser** saves your state. When t
 
 ---
 
-## Recent changes (December 8, 2026)
+## Later Changes
 
 The following capabilities were added or completed in the current release:
 
