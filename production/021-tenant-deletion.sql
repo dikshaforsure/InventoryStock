@@ -42,7 +42,7 @@ BEGIN
   EXECUTE 'SELECT EXISTS (SELECT 1 FROM pg_temp.spectov_tenant_purge_items WHERE item_id = $1)'
     INTO found_item USING candidate;
   RETURN found_item;
-END; $$;
+END $$;
 
 -- A tenant purge is the only exception to the normal immutability rule for approved
 -- observations and conflicts. Ordinary callers cannot authorize a different tenant.
@@ -69,7 +69,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RETURN OLD;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION refuse_approved_line() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -97,7 +97,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RETURN OLD;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION refuse_approved_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -125,7 +125,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RETURN OLD;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION refuse_approved_observation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -156,7 +156,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RETURN OLD;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION guard_count_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -171,7 +171,7 @@ BEGIN
     RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION guard_auth_session() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -187,7 +187,7 @@ BEGIN
     RAISE EXCEPTION 'An ended session is final' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION guard_session_revocation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -199,7 +199,7 @@ BEGIN
     RAISE EXCEPTION 'A revocation only moves forward' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION guard_approved_report() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -222,7 +222,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'An approved report snapshot is immutable' USING ERRCODE = 'check_violation';
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION guard_approved_report_line() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -234,7 +234,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'An approved report snapshot is immutable' USING ERRCODE = 'check_violation';
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION refuse_delegation_history_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -242,7 +242,7 @@ BEGIN
     RETURN OLD;
   END IF;
   RAISE EXCEPTION 'Delegation history is append-only' USING ERRCODE = 'check_violation';
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION guard_delegation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -268,7 +268,7 @@ BEGIN
     RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION refuse_approved_assignment() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -285,7 +285,7 @@ BEGIN
     RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
   END IF;
   RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION refuse_approved_journal() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -300,7 +300,7 @@ BEGIN
     RAISE EXCEPTION 'An approved count is immutable' USING ERRCODE = 'check_violation';
   END IF;
   RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-END; $$;
+END $$;
 
 CREATE OR REPLACE FUNCTION refuse_account_retirement_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

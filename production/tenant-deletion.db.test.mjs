@@ -33,10 +33,12 @@ async function sessionFor(tenantId, userId) {
     [sessionKey(principal),tenantId,userId,principal.authenticatedAt,Date.now()]);
   return principal;
 }
-async function createCount(tenantId, countId, itemId, catalogId, assignedUser) {
-  await pool.query(
-    'INSERT INTO shared_count(tenant_id,count_id,name,created_by) VALUES ($1,$2,$3,$4)',
-    [tenantId,countId,'Count ' + countId,assignedUser]);
+async function createCount(tenantId, countId, itemId, catalogId, assignedUser, existingCount = false) {
+  if (!existingCount) {
+    await pool.query(
+      'INSERT INTO shared_count(tenant_id,count_id,name,created_by) VALUES ($1,$2,$3,$4)',
+      [tenantId,countId,'Count ' + countId,assignedUser]);
+  }
   await pool.query(
     'INSERT INTO stocktake_item(id,stocktake,shelf,item,expected_quantity,frozen_pack_size,catalog_item_id) ' +
     'VALUES ($1,$2,$3,$4,20,10,$5)',
@@ -99,7 +101,7 @@ async function seedTargetInventory() {
     'INSERT INTO catalog_item(id,pack_size,name,shelf,on_hand) VALUES ($1,6,$2,$3,8)',
     ['global-catalog','Shared washers','Global shelf']);
   await createCount(tenant,'target-count','target-line','target-catalog','counter-one');
-  await createCount(tenant,'target-count','target-global-line','global-catalog','counter-one');
+  await createCount(tenant,'target-count','target-global-line','global-catalog','counter-one',true);
 
   await pool.query(
     'INSERT INTO item_acknowledgment(tenant_id,user_id,item_id,item_revision) VALUES ($1,$2,$3,1)',
