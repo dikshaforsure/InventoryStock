@@ -184,11 +184,11 @@ test('account status distinguishes disabled, enabled and missing memberships', a
   ]) {
     const calls = [];
     const status = await productionAccountStatus({ query: async (sql, params) => {
-      calls.push({ sql: sql.replace(/\\s+/g, ' ').trim(), params });
+      calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
       return { rows };
     } }, { tenantId: 'pilot', userId: 'counter-1' });
     assert.equal(status, expected);
-    assert.match(calls[0].sql, /FROM public\.production_account WHERE tenant_id=\\$1 AND user_id=\\$2/);
+    assert.match(calls[0].sql, /FROM public\.production_account WHERE tenant_id=\$1 AND user_id=\$2/);
     assert.deepEqual(calls[0].params, ['pilot', 'counter-1']);
   }
 });
@@ -196,7 +196,7 @@ test('account status distinguishes disabled, enabled and missing memberships', a
 test('disabling an account locks its verified identity before disabling and revoking sessions', async () => {
   const calls = [];
   const db = { async query(sql, params = []) {
-    const normalized = sql.replace(/\\s+/g, ' ').trim();
+    const normalized = sql.replace(/\s+/g, ' ').trim();
     calls.push({ sql: normalized, params });
     if (normalized.startsWith('SELECT issuer, subject FROM production_account')) {
       return { rowCount: 1, rows: [{ issuer: identity.issuer, subject: identity.subject }] };
