@@ -73,7 +73,8 @@ h1 span{color:#E9A23B}
   background:rgba(255,253,249,.07);color:#E9A23B;cursor:pointer;font-family:Georgia,serif;font-size:1rem;font-style:italic;font-weight:800;line-height:1;list-style:none}
 .coordinator-help>summary::-webkit-details-marker{display:none}
 .coordinator-help>summary::marker{content:""}
-.coordinator-guide{position:absolute;top:calc(100% + .55rem);right:0;z-index:30;width:min(23rem,calc(100vw - 2.4rem));padding:.9rem 1rem;
+.coordinator-guide{position:absolute;top:auto;bottom:calc(100% + .55rem);right:0;z-index:30;width:min(23rem,calc(100vw - 2.4rem));
+  max-height:min(22rem,calc(100vh - 7rem));overflow-y:auto;overscroll-behavior:contain;padding:.9rem 1rem;
   border:1px solid #E3D9C9;border-top:3px solid #E9A23B;border-radius:12px;background:#FFFDF9;color:#51483E;
   box-shadow:0 12px 32px rgba(0,0,0,.28);text-align:left;font-size:.84rem;line-height:1.45}
 .coordinator-guide h2{margin:0;color:#1C3A33;font-size:1rem}
